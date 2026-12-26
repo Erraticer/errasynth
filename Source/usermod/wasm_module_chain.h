@@ -179,6 +179,14 @@ class WasmModuleChain : public vital::UserModuleChain {
   void setHostTempo(float bpm) { host_tempo_.store(bpm, std::memory_order_relaxed); }
   float hostTempo() const { return host_tempo_.load(std::memory_order_relaxed); }
 
+  // Audio thread only. An SMF tempo is temporary. Restore both the next
+  // block's clock and the pending values exposed to UI and project saves.
+  void restoreAfterDemo(float bpm) {
+    setHostTempo(bpm);
+    for (UserModuleHost* host : active_)
+      if (host != nullptr) host->setHostTempo(bpm);
+  }
+
   // ======================= 实时电平轨迹（卡片里的波形）=======================
   //
   // ★ 2026-11-21（用户："能不能有实时的波形显示……能看出来是进行了压制，

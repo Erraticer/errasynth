@@ -143,7 +143,15 @@ void VitalEngine::pauseProcessing (bool pause)
     // edits while suspended so the audio graph matches the connection list
     // before it is rebuilt, even when no audio block ran after a disconnect.
     if (pause)
+    {
+        owner_.retireLiveDemo();
+       #if ! ERRA_FX_ONLY
+        // This Vital pause precedes a whole-sound reset (allSoundsOff).
+        // Project/undo restore does not use it and can retain real voices.
+        owner_.demoPlayer_->beforeSoundReset (owner_, *getEngine());
+       #endif
         processModulationChanges();
+    }
 }
 
 SynthGuiInterface* VitalEngine::getGuiInterface()
@@ -846,10 +854,14 @@ ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
     cancelBankTrial();
     if (bankPool_) bankPool_->removeAllJobs (true, -1);
     cancelPendingUpdate();
+    audioPrepared_.store (false);
+    stopDemoPreview();
+    retireLiveDemo();
     detachUserModuleChain();
     ERRA_TRACE ("~processor user module chain detached");
 
     controlServer.reset();
+    demoPlayer_.reset(); // join the worker before its engine and rack disappear
     ERRA_TRACE ("~processor control server destroyed");
 
     userChain.reset();
@@ -1143,6 +1155,7 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
             ~Resume() { owner.suspendProcessing (suspended); }
         } resume { *this, isSuspended() };
         suspendProcessing (true);
+        retireLiveDemo();
         // A host may supply the whole project before prepareToPlay. Initialising
         // afterwards would erase the restored controls, tables and connections.
         ensureVitalReady();
@@ -2593,10 +2606,40 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
     lastRate = sampleRate;
 }
 
+void ErraSynthAudioProcessor::releaseResources()
+{
+    const juce::ScopedLock boundary (getCallbackLock());
+    audioPrepared_.store (false);
+    recorder_.stop();
+   #if ! ERRA_FX_ONLY
+    // REAPER toggles VST2 mains when starting its transport. Do not
+    // dismantle the same rack and voices during a brief off/on pair.
+    if (demoPlayer_->parkVst2 (*this)) return;
+   #endif
+    stopDemoPreview();
+    retireLiveDemo();
+   #if ! ERRA_FX_ONLY
+    detachUserModuleChain();
+   #else
+    if (userChain != nullptr) userChain->reset();
+   #endif
+}
+
 void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    audioPrepared_.store (false);
-    stopDemoPreview();
+    {
+        const juce::ScopedLock boundary (getCallbackLock());
+        audioPrepared_.store (false);
+       #if ! ERRA_FX_ONLY
+        if (demoPlayer_->resumeVst2 (*this, sampleRate, samplesPerBlock))
+        {
+            audioPrepared_.store (true);
+            return;
+        }
+       #endif
+        stopDemoPreview();
+        retireLiveDemo();
+    }
    #if ! ERRA_FX_ONLY
     instrumentMidi_.prepare();
     bypassQuietFrames_ = 0;
@@ -2804,6 +2847,22 @@ ErraSynthAudioProcessor::DemoStart ErraSynthAudioProcessor::tryStartDemoPreview 
     return demoPlayer_->start (*this, std::move (demo), ticket, error);
 }
 
+ErraSynthAudioProcessor::DemoStart ErraSynthAudioProcessor::tryStartLiveDemoPreview (
+    errasynth::demo::Data demo, std::optional<unsigned>& ticket, juce::String& error)
+{
+    return demoPlayer_->start (*this, std::move (demo), ticket, error, true);
+}
+
+void ErraSynthAudioProcessor::retireLiveDemo()
+{
+   #if ! ERRA_FX_ONLY
+    // suspendProcessing does not retain the lock after it returns. A
+    // simultaneous editor Stop must not retire the same lease twice.
+    const juce::ScopedLock boundary (getCallbackLock());
+    demoPlayer_->retireForEngineChange (*this);
+   #endif
+}
+
 // Non-UI callers retain the original, synchronous one-shot contract.
 bool ErraSynthAudioProcessor::startDemoPreview (juce::String& error)
 {
@@ -2817,7 +2876,13 @@ bool ErraSynthAudioProcessor::startDemoPreview (juce::String& error)
     return result == DemoStart::started;
 }
 
-void ErraSynthAudioProcessor::stopDemoPreview() { demoPlayer_->stop(); }
+void ErraSynthAudioProcessor::stopDemoPreview()
+{
+    demoPlayer_->stop();
+   #if ! ERRA_FX_ONLY
+    demoPlayer_->retireStopped (*this);
+   #endif
+}
 bool ErraSynthAudioProcessor::demoPreviewActive() const { return demoPlayer_->active(); }
 juce::String ErraSynthAudioProcessor::demoPreviewStatus() const { return demoPlayer_->status(); }
 
@@ -6562,6 +6627,7 @@ bool ErraSynthAudioProcessor::renderLoadedNote (double seconds, int note, float 
             ~ResumeAudio() { owner.suspendProcessing (suspended); }
         } resumeAudio { *this, wasSuspended };
         suspendProcessing (true);
+        retireLiveDemo(); // This diagnostic renders on the real instrument.
 
         //  A measurement of the synth has to be a measurement of the synth.  The
         //  user module rack sits on the whole output, so a project that carries
@@ -6714,6 +6780,7 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
     if (! vitalInitialised || ! audioPrepared()) return;
     juce::ScopedNoDenormals noDenormals;
     samplePreview_.interruptPlayback();
+    demoPlayer_->beginLive (*this, midi, true, 0);
     demoPlayer_->mix (buffer, getSampleRate(), true); // existing non-blocking interruption
 
     // No new attacks, MIDI learn or deferred keyboard events. Keep held
@@ -6927,20 +6994,35 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
+   #if ! ERRA_FX_ONLY
+    const int demoFrames = demoPlayer_->beginLive (*this, events, isNonRealtime(), totalSamples);
+   #endif
     errasynth::MidiChunkCursor cursor (events);
     for (int offset = 0; offset < totalSamples; )
     {
-        // the engine renders fixed 128-sample blocks; chunk the host block to match
-        // or it overruns its output buffer
-        const int numSamples = juce::jmin (totalSamples - offset, (int) vital::kMaxBufferSize);
-
-        vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidiChunk (cursor, offset, numSamples);
-        vital->processAudio (&buffer, numChannels, numSamples, offset);
-
+        int numSamples = juce::jmin (totalSamples - offset, (int) vital::kMaxBufferSize);
+       #if ! ERRA_FX_ONLY
+        if (offset < demoFrames)
+        {
+            numSamples = demoPlayer_->renderLive (*this, buffer, numChannels, offset,
+                                                 juce::jmin (numSamples, demoFrames - offset));
+            if (offset + numSamples == demoFrames && demoFrames < totalSamples)
+                demoPlayer_->handOver (*this, buffer, demoFrames);
+        }
+        else
+       #endif
+        {
+            vital->getEngine()->correctToTime (lastSecondsTime);
+            vital->processMidiChunk (cursor, offset, numSamples);
+            vital->processAudio (&buffer, numChannels, numSamples, offset);
+        }
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;
     }
+   #if ! ERRA_FX_ONLY
+    if (demoFrames == totalSamples && totalSamples > 0) demoPlayer_->endLive (*this);
+    if (demoFrames < totalSamples) demoPlayer_->observeUser (*this, buffer);
+   #endif
 
     // ---- the SAMPLE page's audition ----
     //  After the engine has written the block, and before the REC tap, for the

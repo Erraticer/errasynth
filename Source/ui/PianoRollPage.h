@@ -73,17 +73,12 @@ namespace osui
                           public ostheme::SkinAware
     {
     public:
-        explicit PianoRollPage (ErraSynthAudioProcessor& p);
+        explicit PianoRollPage (ErraSynthAudioProcessor& p, std::shared_ptr<DemoTransport> transport = {});
 
         // The editor's 30 Hz timer. Re-reads the pattern when its revision moved
         // (the port, a project load, or another page wrote it) and advances the
         // playhead while the transport rolls.
         void syncFromEngine();
-        void visibilityChanged() override
-        {
-            if (! isVisible() && demo_.isVisible() && proc_.demoPreviewActive())
-                proc_.stopDemoPreview();
-        }
         bool keyPressed (const juce::KeyPress& key) override
         {
             return demo_.isVisible() && demo_.keyPressed (key);
@@ -1215,7 +1210,7 @@ namespace osui
 
         ErraSynthAudioProcessor& proc_;
 
-        PresetDemoRoll demo_ { proc_ };
+        PresetDemoRoll demo_;
         juce::TextButton demoTab_ { "DEMO" }, projectTab_ { "PROJECT" };
         void displayDemo (bool show);
 
@@ -1312,8 +1307,8 @@ namespace osui
     // ========================================================================
     //  implementation
     // ========================================================================
-    inline PianoRollPage::PianoRollPage (ErraSynthAudioProcessor& p)
-        : proc_ (p), chip_ (*this), sheet_ (*this), dismisser_ (*this), drop_ (*this)
+    inline PianoRollPage::PianoRollPage (ErraSynthAudioProcessor& p, std::shared_ptr<DemoTransport> transport)
+        : proc_ (p), demo_ (p, std::move (transport)), chip_ (*this), sheet_ (*this), dismisser_ (*this), drop_ (*this)
     {
         // The grid scrolls both ways: pitches down (always more than fit), steps
         // across (not at 32 steps in this width, but the Viewport is what keeps
@@ -1450,7 +1445,7 @@ namespace osui
         demoTab_.onClick = [this] { displayDemo (true); };
         projectTab_.onClick = [this]
         {
-            if (demo_.isVisible() && proc_.demoPreviewActive()) proc_.stopDemoPreview();
+            demo_.stopPreview();
             displayDemo (false);
         };
         refreshSkinColours();

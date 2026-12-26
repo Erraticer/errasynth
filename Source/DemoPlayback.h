@@ -3,6 +3,9 @@
 #include "PresetDemo.h"
 #include "Audio/AnalysisSnapshot.h"
 #include "smooth_value.h"
+#if ! ERRA_FX_ONLY
+#include "LiveDemo.h"
+#endif
 #include <chrono>
 #include <condition_variable>
 #include <thread>
@@ -181,7 +184,21 @@ class Player
         int rate = 0;
         unsigned id = 0;
     };
-    enum Phase { idle, waiting, preparing, ready, failed, interrupted };
+    enum Phase { idle, waiting, preparing, ready, failed, interrupted, live, inputTaken };
+   #if ! ERRA_FX_ONLY
+    Live performance;
+    // Only UI/worker own or destroy this storage (under mutex). The audio
+    // callback releases its borrow with one atomic store, even on bounce.
+    std::unique_ptr<vital::LiveDemoAccess::Spare> stock;
+    std::atomic<bool> leased { false };
+    // The processor joins this worker before tearing down the engine.
+    // All mutable performance state, including the deferred release,
+    // is serialized by the JUCE callback lock. Only poll the flag unlocked.
+    std::atomic<ErraSynthAudioProcessor*> parked { nullptr };
+    juce::uint32 parkedAt = 0;
+    int liveBlock = 0, liveChannels = 0;
+    static constexpr juce::uint32 restartMs = 100;
+   #endif
     std::atomic<Phase> phase { idle };
     std::atomic<unsigned> generation { 0 };
     std::atomic<int> cursor { 0 };
@@ -255,10 +272,30 @@ class Player
             {
                 std::unique_lock<std::mutex> lock (mutex);
                 auto work = [&] { return quitting || pending; };
-                if (! clip)
-                    wake.wait (lock, work);
-                else if (! wake.wait_for (lock, std::chrono::seconds (1), work))
+                auto storage = [&] {
+                   #if ! ERRA_FX_ONLY
+                    if (stock) return true;
+                   #endif
+                    return clip != nullptr;
+                };
+                if (! storage()) wake.wait (lock, [&] { return work() || storage(); });
+                if (! work() && ! wake.wait_for (lock, std::chrono::milliseconds (150), work))
                 {
+                   #if ! ERRA_FX_ONLY
+                    if (auto* p = parked.load())
+                    {
+                        const juce::ScopedTryLock boundary (p->getCallbackLock());
+                        if (boundary.isLocked() && parked.load() == p &&
+                            juce::Time::getMillisecondCounter() - parkedAt >= restartMs)
+                            retireForEngineChange (*p);
+                    }
+                    if (stock && ! leased.load (std::memory_order_acquire))
+                    {
+                        auto old = std::move (stock);
+                        lock.unlock();
+                        continue;
+                    }
+                   #endif
                     // The callback only marks completion. Reclaim the potentially
                     // large clip here, without waking a worker from processBlock.
                     if (phase.load() == ready) continue;
@@ -298,7 +335,7 @@ public:
     }
 
     using Start = ErraSynthAudioProcessor::DemoStart;
-    Start start (ErraSynthAudioProcessor& p, Data d, std::optional<unsigned>& ticket, juce::String& error)
+    Start start (ErraSynthAudioProcessor& p, Data d, std::optional<unsigned>& ticket, juce::String& error, bool realtime = false)
     {
         error.clear();
         // One generation for the entire click, even if the same SMF is reused
@@ -328,6 +365,58 @@ public:
         try
         {
             if (! p.audioPrepared() || p.isNonRealtime()) return fail ("Enable live host audio for preview.");
+            if (realtime)
+            {
+               #if ERRA_FX_ONLY
+                return fail ("Live examples require the instrument.");
+               #else
+                const int rate = juce::roundToInt (p.getSampleRate());
+                if (! d || rate < 8000 || rate > 192000) return fail ("Enable live host audio for preview.");
+                if (! Live::bounded (*d, rate)) return fail ("Example too dense for live playback.");
+                using Access = vital::LiveDemoAccess;
+                Access::Sizes sizes;
+                {
+                    const juce::ScopedTryLock read (p.getCallbackLock());
+                    if (! read.isLocked()) return Start::retry;
+                    if (*ticket != generation.load()) return Start::cancelled;
+                    if (p.isSuspended() || ! p.audioPrepared()) return Start::retry;
+                    if (performance.userTail()) return fail ("Let the current sound finish before preview.");
+                    sizes = Access::sizes (*p.engine().getEngine());
+                }
+                auto clean = std::make_unique<Access::Spare> (sizes);
+                std::unique_lock<std::mutex> own (mutex);
+                if (! worker.joinable()) worker = std::thread ([this] { run(); });
+                const juce::ScopedTryLock callback (p.getCallbackLock());
+                if (! callback.isLocked()) return Start::retry;
+                if (*ticket != generation.load()) return Start::cancelled;
+                if (p.presetDemo() != d) return fail ("Preset changed. Press Play again.");
+                if (! p.audioPrepared() || p.isSuspended() || p.isNonRealtime()
+                    || rate != juce::roundToInt (p.getSampleRate()))
+                    return fail ("Enable live host audio for preview.");
+                auto& engine = *p.engine().getEngine();
+                if (sizes != Access::sizes (engine)) return Start::retry;
+                if (clean->delay->getSize() != sizes[0] || clean->room->getSize() != sizes[1])
+                    return fail ("Cannot prepare live effects.");
+                if (performance.userTail()) return fail ("Let the current sound finish before preview.");
+                retire (p);
+                vital::LiveDemoAccess check;
+                if (! check.claim (engine)) return fail ("Release keys and pedals before preview.");
+                performance.prepare (std::move (d), rate);
+                const juce::SpinLock::ScopedLockType publish (gate);
+                if (*ticket != generation.load()) return Start::cancelled;
+                stock.swap (clean);
+                liveBlock = p.getBlockSize();
+                liveChannels = p.getTotalNumOutputChannels();
+                performance.access.spare = stock.get();
+                leased.store (true, std::memory_order_release);
+                wake.notify_one();
+                cursor.store (0);
+                clipRate.store (rate);
+                lastBlock.store (juce::Time::getMillisecondCounter());
+                phase.store (live);
+                return Start::started;
+               #endif
+            }
             auto job = std::make_unique<Job>();
             job->data = std::move (d);
             job->id = *ticket;
@@ -357,6 +446,118 @@ public:
         }
         catch (...) { return fail ("Cannot prepare preview."); }
     }
+   #if ! ERRA_FX_ONLY
+    void beforeSoundReset (ErraSynthAudioProcessor& p, vital::SoundEngine& engine)
+    {
+        const juce::ScopedLock boundary (p.getCallbackLock());
+        performance.lastUserId = performance.access.noteId (engine);
+        performance.userVoice = false;
+        performance.protect = performance.silence = 0;
+    }
+    bool parkVst2 (ErraSynthAudioProcessor& p)
+    {
+        if (p.wrapperType != juce::AudioProcessor::wrapperType_VST || phase.load() != live
+            || parked.load() || p.isNonRealtime() || ! performance.access.spare) return false;
+        parkedAt = juce::Time::getMillisecondCounter();
+        parked.store (&p);
+        return true;
+    }
+    bool resumeVst2 (ErraSynthAudioProcessor& p, double rate, int block)
+    {
+        if (parked.load() != &p || phase.load() != live || p.isNonRealtime()
+            || juce::Time::getMillisecondCounter() - parkedAt >= restartMs
+            || liveBlock != block || liveChannels != p.getTotalNumOutputChannels()
+            || performance.rate != juce::roundToInt (rate)) return false;
+        parked.store (nullptr);
+        return true;
+    }
+    // Call only under the callback lock, including processBlock itself.
+    // Disarm first, release the storage to the worker only after the last use.
+    void retire (ErraSynthAudioProcessor& p)
+    {
+        if (! performance.access.spare) return;
+        const bool detach = parked.exchange (nullptr) != nullptr;
+        if (performance.access.owned) performance.finish (p, *p.engine().getEngine());
+        performance.access.spare = nullptr;
+        if (detach) p.detachUserModuleChain();
+        leased.store (false, std::memory_order_release);
+    }
+    void observeUser (ErraSynthAudioProcessor& p, const Buffer& out)
+    {
+        auto* chain = p.getUserModuleChain();
+        performance.observeUser (*p.engine().getEngine(), out, juce::roundToInt (p.getSampleRate()),
+                                 chain && chain->activeModuleCount() > 0);
+    }
+    void retireStopped (ErraSynthAudioProcessor& p)
+    {
+        if (! leased.load (std::memory_order_acquire)) return;
+        const juce::ScopedTryLock callback (p.getCallbackLock());
+        if (callback.isLocked() && phase.load() != live) retire (p);
+    }
+    // Caller has suspended processing or is at a prepare/release boundary.
+    void retireForEngineChange (ErraSynthAudioProcessor& p)
+    {
+        Phase expected = live;
+        phase.compare_exchange_strong (expected, interrupted);
+        retire (p);
+    }
+    int beginLive (ErraSynthAudioProcessor& p, const juce::MidiBuffer& events, bool bounce, int frames)
+    {
+        if (phase.load() != live)
+        {
+            retire (p);
+            return 0;
+        }
+        auto& synth = *p.engine().getEngine();
+        const bool unavailable = bounce || ! p.audioPrepared()
+            || performance.rate != juce::roundToInt (p.getSampleRate());
+        if (unavailable
+            || (performance.access.owned && performance.access.noteId (synth) != performance.access.through)
+            || (! performance.access.owned && ! performance.access.claim (synth)))
+        {
+            retire (p);
+            Phase expected = live;
+            phase.compare_exchange_strong (expected, unavailable ? interrupted : inputTaken);
+            return 0;
+        }
+        const int at = Live::firstInput (events, frames);
+        if (at == 0 && frames > 0)
+        {
+            retire (p);
+            Phase expected = live;
+            phase.compare_exchange_strong (expected, inputTaken);
+        }
+        return at;
+    }
+    void handOver (ErraSynthAudioProcessor& p, Buffer& out, int position)
+    {
+        // Fade only already-rendered demo samples. At zero there is no
+        // lookahead. Never fade or move a single sample of the user's attack.
+        const int count = std::min (position, performance.rate / 2000);
+        if (count > 0)
+            out.applyGainRamp (position - count, count, 1.f - 1.f / count, -1.f / count);
+        retire (p);
+        Phase expected = live;
+        phase.compare_exchange_strong (expected, inputTaken);
+    }
+    int renderLive (ErraSynthAudioProcessor& p, Buffer& out, int channels, int offset, int frames)
+    {
+        const double bpm = p.uiBpm() > 0.0 ? p.uiBpm() : p.internalBpm();
+        return performance.render (p.engine(), out, channels, offset, frames, p.getUserModuleChain(), bpm);
+    }
+    void endLive (ErraSynthAudioProcessor& p)
+    {
+        cursor.store (performance.position);
+        lastBlock.store (juce::Time::getMillisecondCounter());
+        if (performance.ended() || phase.load() != live)
+        {
+            retire (p);
+            Phase expected = live;
+            phase.compare_exchange_strong (expected, idle);
+        }
+    }
+   #endif
+
     void stop()
     {
         const juce::SpinLock::ScopedLockType lock (gate);
@@ -366,11 +567,12 @@ public:
     bool active() const
     {
         auto s = phase.load();
-        return s == waiting || s == preparing || s == ready;
+        return s == live || s == waiting || s == preparing || s == ready;
     }
     double seconds() const
     {
-        return phase.load() == ready ? double (cursor.load()) / clipRate.load() : -1.;
+        const auto s = phase.load();
+        return s == live || s == ready ? double (cursor.load()) / clipRate.load() : -1.;
     }
     juce::String status() const
     {
@@ -380,10 +582,12 @@ public:
             case preparing: return "Rendering example...";
             case failed: return "Example render failed.";
             case interrupted: return "Preview stopped. Enable live audio and press Play.";
+            case inputTaken: return "Preview stopped for live input.";
+            case live:
             case ready:
                 if (juce::Time::getMillisecondCounter() - lastBlock.load() > 500)
                     return "Waiting for host audio. Enable audio processing.";
-                return "Example preview";
+                return phase.load() == live ? "Live example" : "Example preview";
             default: return {};
         }
     }
@@ -391,7 +595,7 @@ public:
     // Audio thread: try once. No waits, allocations, ownership changes or MIDI.
     void mix (Buffer& out, double rate, bool bounce) noexcept
     {
-        if (! active()) return;
+        if (phase.load() == live || ! active()) return;
         const juce::SpinLock::ScopedTryLockType lock (gate);
         if (! lock.isLocked() || ! active()) return;
         if (bounce || (phase.load() == ready && clipRate.load() != juce::roundToInt (rate)))

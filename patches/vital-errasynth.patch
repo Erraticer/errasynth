@@ -3321,7 +3321,14 @@
  
 --- a/src/synthesis/effects/delay.h
 +++ b/src/synthesis/effects/delay.h
-@@ -81,2 +81,16 @@
+@@ -26,4 +26,5 @@
+   template<class MemoryType>
+   class Delay : public Processor {
++    friend struct LiveDemoAccess;
+     public:
+       static constexpr mono_float kSpreadOctaveRange = 8.0f;
+@@ -80,4 +81,18 @@
+
        void hardReset() override;
 +      // Bypass only, after the last sounding voice. Advance the mirrored
 +      // ring with zero input and no feedback, never a whole-buffer clear.
@@ -3338,58 +3345,50 @@
 +      }
 +
        void setMaxSamples(int max_samples);
-@@ -95,6 +109,7 @@
-       void process(const poly_float* audio_in, int num_samples,
+
+@@ -96,4 +111,5 @@
                     poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
                     poly_float current_low_coefficient, poly_float current_high_coefficient,
 +                   poly_float current_damping_coefficient,
                     poly_float current_wet, poly_float current_dry);
- 
-       void processDamped(const poly_float* audio_in, int num_samples,
-@@ -105,11 +120,13 @@
-       void processPingPong(const poly_float* audio_in, int num_samples,
+
+@@ -106,4 +122,5 @@
                             poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
                             poly_float current_low_coefficient, poly_float current_high_coefficient,
 +                           poly_float current_damping_coefficient,
                             poly_float current_wet, poly_float current_dry);
- 
-       void processMonoPingPong(const poly_float* audio_in, int num_samples,
+
+@@ -111,4 +128,5 @@
                                 poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
                                 poly_float current_low_coefficient, poly_float current_high_coefficient,
 +                               poly_float current_damping_coefficient,
                                 poly_float current_wet, poly_float current_dry);
- 
-       poly_float tickCleanUnfiltered(poly_float audio_in, poly_float period, poly_float feedback,
-@@ -120,6 +137,7 @@
- 
+
+@@ -121,4 +139,5 @@
        poly_float tick(poly_float audio_in, poly_float period, poly_float feedback,
                        poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
 +                      poly_float damping_coefficient,
                        poly_float wet, poly_float dry);
- 
-       poly_float tickDamped(poly_float audio_in, poly_float period,
-@@ -128,10 +146,12 @@
- 
+
+@@ -129,8 +148,10 @@
        poly_float tickPingPong(poly_float audio_in, poly_float period, poly_float feedback,
                                poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
 +                              poly_float damping_coefficient,
                                poly_float wet, poly_float dry);
- 
+
        poly_float tickMonoPingPong(poly_float audio_in, poly_float period, poly_float feedback,
                                    poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
 +                                  poly_float damping_coefficient,
                                    poly_float wet, poly_float dry);
- 
-     protected:
-@@ -147,10 +167,17 @@
-       poly_float low_coefficient_;
+
+@@ -148,8 +169,15 @@
        poly_float high_coefficient_;
        poly_float filter_gain_;
 +      poly_float damping_coefficient_;
- 
+
        OnePoleFilter<> low_pass_;
        OnePoleFilter<> high_pass_;
- 
+
 +      //  The damping's own state. Separate from low_pass_ because that one is
 +      //  the band's upper edge: sharing it would make the damping coefficient
 +      //  and the filter coefficient the same filter's two settings, and every
@@ -3398,7 +3397,6 @@
 +
        JUCE_LEAK_DETECTOR(Delay)
    };
- 
 --- /dev/null
 +++ b/src/synthesis/effects/frequency_shifter.cpp
 @@ -0,0 +1,325 @@
@@ -3957,17 +3955,17 @@
      }
 --- a/src/synthesis/effects/reverb.h
 +++ b/src/synthesis/effects/reverb.h
-@@ -18,16 +18,19 @@
- 
+@@ -19,14 +19,18 @@
  #include "processor.h"
  #include "one_pole_filter.h"
 +#include "memory.h" // OpenSynth fork patch: Reverb has implicit inline dtor, needs complete type
- 
+
  namespace vital {
- 
+
 -  class StereoMemory;
- 
+
    class Reverb : public Processor {
++    friend struct LiveDemoAccess;
      public:
        static constexpr mono_float kT60Amplitude = 0.001f;
        static constexpr mono_float kAllpassFeedback = 0.6f;
@@ -3975,13 +3973,11 @@
 +      // OpenSynth fork patch: 1.0 leaves the tail as the network built it, 0.0
 +      // collapses it to mono, 2.0 is wider than the network reaches on its own.
 +      static constexpr float kMaxWidth = 2.0f;
- 
+
        static constexpr int kBaseSampleRate = 44100;
-       static constexpr int kDefaultSampleRate = 88200;
-@@ -80,3 +83,32 @@
+@@ -80,4 +84,33 @@
        void hardReset() override;
--
-+
+
 +      // Include the final stereo delay as well as the feedback network.
 +      // Its history is separate from the buffers handled by hardReset().
 +      bool discardTail(int elapsed, int count) {
@@ -4012,8 +4008,8 @@
 +      }
 +
        force_inline poly_float readFeedback(const mono_float* const* lookups, poly_float offset) {
-@@ -133,6 +165,10 @@
-       poly_float sample_delay_increment_;
+         poly_float write_offset = poly_float(write_index_) - offset;
+@@ -134,4 +167,8 @@
        poly_float dry_;
        poly_float wet_;
 +      // OpenSynth fork patch: the Input enum above has always listed
@@ -4021,8 +4017,7 @@
 +      // Serum's reverb width had to be dropped on import.
 +      poly_float width_;
        int write_index_;
- 
-       int max_allpass_size_;
+
 --- a/src/synthesis/effects_engine/effects_modulation_handler.cpp
 +++ b/src/synthesis/effects_engine/effects_modulation_handler.cpp
 @@ -67,7 +67,7 @@
@@ -4462,17 +4457,20 @@
  
 --- a/src/synthesis/framework/synth_module.h
 +++ b/src/synthesis/framework/synth_module.h
-@@ -25,6 +25,7 @@
- namespace vital {
+@@ -26,4 +26,5 @@
    class ValueSwitch;
    class SynthModule;
 +  class TempoChooser;
- 
+
    class StatusOutput {
+@@ -73,4 +74,5 @@
+
+   class SynthModule : public ProcessorRouter {
++    friend struct LiveDemoAccess;
      public:
-@@ -124,8 +125,13 @@
-                                    Output* internal_modulation = nullptr, Input* reset = nullptr);
- 
+       SynthModule(int num_inputs, int num_outputs, bool control_rate = false) :
+@@ -125,6 +127,11 @@
+
        // Creates a switch from free running frequencies to tempo synced frequencies.
 +      // OpenSynth fork patch -- chooser_out, when given, receives the TempoChooser that
 +      // produces the rate.  A module needs it because that chooser is added to this
@@ -4482,9 +4480,8 @@
 -                                    const Output* beats_per_second, bool poly, Input* midi = nullptr);
 +                                    const Output* beats_per_second, bool poly, Input* midi = nullptr,
 +                                    TempoChooser** chooser_out = nullptr);
- 
+
        void createStatusOutput(std::string name, Output* source);
- 
 --- a/src/synthesis/framework/voice_handler.cpp
 +++ b/src/synthesis/framework/voice_handler.cpp
 @@ -213,7 +213,8 @@
@@ -4567,9 +4564,10 @@
          if (sustain_[channel]) {
 --- a/src/synthesis/framework/voice_handler.h
 +++ b/src/synthesis/framework/voice_handler.h
-@@ -246,6 +246,17 @@
- 
+@@ -246,5 +246,17 @@
+
    class VoiceHandler : public SynthModule, public NoteHandler {
++    friend struct LiveDemoAccess;
      public:
 +      // Offline renders only: keep groups scheduled through the kill ramp.
 +      void beginOfflineKill() {
@@ -4583,10 +4581,8 @@
 +      //  set (local_pitch_bend_range_), because a controller that sends ±12 or
 +      //  ±24 had no way to say so and every bend came out 24x the master one.
        static constexpr mono_float kLocalPitchBendRange = 48.0f;
- 
-       enum {
-@@ -328,8 +339,14 @@
-       force_inline void setPitchWheel(mono_float value, int channel = 0) {
+
+@@ -329,6 +341,12 @@
          VITAL_ASSERT(channel < kNumMidiChannels && channel >= 0);
          pitch_wheel_values_[channel] = value;
 +        //  OpenSynth fork patch: a member channel's bend belongs to the channel,
@@ -4600,11 +4596,9 @@
 +          if (voice->state().channel == channel)
              voice->setLocalPitchBend(value);
          }
+@@ -343,4 +361,23 @@
        }
-@@ -342,6 +359,25 @@
-           zoned_pitch_wheel_values_[i] = value;
-       }
- 
+
 +      //  OpenSynth fork patch: how many semitones a member channel's bend is
 +      //  worth. Only `local_pitch_bend` scales by this; the zoned (master /
 +      //  non-MPE) path keeps using the `pitch_bend_range` parameter.
@@ -4626,16 +4620,13 @@
 +
        force_inline Output* voice_event() { return &voice_event_; }
        force_inline Output* retrigger() { return &retrigger_; }
-       force_inline Output* reset() { return &reset_; }
-@@ -466,6 +502,8 @@
-       mono_float mod_wheel_values_[kNumMidiChannels];
+@@ -467,4 +504,6 @@
        mono_float pitch_wheel_values_[kNumMidiChannels];
        mono_float zoned_pitch_wheel_values_[kNumMidiChannels];
 +      //  OpenSynth fork patch: was kLocalPitchBendRange, a constant.
 +      mono_float local_pitch_bend_range_ = kLocalPitchBendRange;
        mono_float pressure_values_[kNumMidiChannels];
        mono_float slide_values_[kNumMidiChannels];
- 
 --- a/src/synthesis/modulators/synth_lfo.cpp
 +++ b/src/synthesis/modulators/synth_lfo.cpp
 @@ -16,6 +16,9 @@
@@ -4715,10 +4706,18 @@
    }
 --- a/src/synthesis/modules/delay_module.h
 +++ b/src/synthesis/modules/delay_module.h
-@@ -33,2 +33,3 @@
+@@ -25,4 +25,5 @@
+
+   class DelayModule : public SynthModule {
++    friend struct LiveDemoAccess;
+     public:
+       static constexpr mono_float kMaxDelayTime = 4.0f;
+@@ -32,4 +33,5 @@
+
        virtual void init() override;
 +      bool discardTail(int elapsed, int count) { return delay_->discardTail(elapsed, count); }
        virtual void hardReset() override { delay_->hardReset(); }
+       virtual void enable(bool enable) override {
 --- a/src/synthesis/modules/envelope_module.h
 +++ b/src/synthesis/modules/envelope_module.h
 @@ -17,6 +17,7 @@
@@ -5449,16 +5448,24 @@
      SynthModule::init();
 --- a/src/synthesis/modules/reverb_module.h
 +++ b/src/synthesis/modules/reverb_module.h
-@@ -20,3 +20,4 @@
+@@ -19,4 +19,5 @@
+ #include "synth_constants.h"
  #include "synth_module.h"
 +#include "reverb.h"
--
-+
+
  namespace vital {
-@@ -31,2 +32,3 @@
+@@ -25,4 +26,5 @@
+
+   class ReverbModule : public SynthModule {
++    friend struct LiveDemoAccess;
+     public:
+       ReverbModule();
+@@ -30,4 +32,5 @@
+
        void init() override;
 +      bool discardTail(int elapsed, int count) { return reverb_->discardTail(elapsed, count); }
        void hardReset() override;
+       void enable(bool enable) override;
 --- a/src/synthesis/modules/sample_module.cpp
 +++ b/src/synthesis/modules/sample_module.cpp
 @@ -40,6 +40,9 @@
@@ -8402,22 +8409,25 @@
    }
 --- a/src/synthesis/synth_engine/sound_engine.h
 +++ b/src/synthesis/synth_engine/sound_engine.h
-@@ -31,6 +31,7 @@
-   class StereoMemory;
+@@ -32,4 +32,5 @@
    class SynthVoiceHandler;
    class SynthLfo;
 +  class UserModuleRack;
    class Value;
    class ValueSwitch;
-   class WaveFrame;
-@@ -58,3 +59,4 @@
+@@ -38,4 +39,5 @@
+
+   class SoundEngine : public SynthModule, public NoteHandler {
++    friend struct LiveDemoAccess;
+     public:
+       static constexpr int kDefaultOversamplingAmount = 2;
+@@ -58,4 +60,5 @@
        void setTuning(const Tuning* tuning);
--
-+
+
 +      bool advanceBypassTails(int elapsed, int frames);
        void allSoundsOff() override;
-@@ -68,11 +70,18 @@
-       void setModWheelAllChannels(mono_float value);
+       void allNotesOff(int sample) override;
+@@ -69,4 +72,9 @@
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
 +      //  OpenSynth fork patch: member-channel bend size, and the mode switch
@@ -8427,18 +8437,16 @@
 +      void beginOfflineKill();
        void disableUnnecessaryModSources();
        void enableModSource(const std::string& source);
-       void disableModSource(const std::string& source);
+@@ -74,4 +82,6 @@
        bool isModSourceEnabled(const std::string& source);
        const StereoMemory* getEqualizerMemory();
 +      const StereoMemory* getFrequencyShifterMemory();
 +      int getFrequencyShifterMemoryRate();
- 
+
        void setBpm(mono_float bpm);
-       void setAftertouch(mono_float note, mono_float value, int sample, int channel);
-@@ -97,6 +106,31 @@
- 
+@@ -98,4 +108,29 @@
        void checkOversampling();
- 
+
 +      // OpenSynth fork patch -- user module rack.
 +      // The rack is created and wired by init(), but the DSP behind it is the
 +      // host's business: it is a wasm runtime in ErraSynth and nothing at all in
@@ -8466,7 +8474,6 @@
 +
      private:
        void setOversamplingAmount(int oversampling_amount, int sample_rate);
-     
 --- a/src/unity_build/interface_editor_sections2.cpp
 +++ b/src/unity_build/interface_editor_sections2.cpp
 @@ -18,6 +18,7 @@
@@ -8528,3 +8535,19 @@
 +        if (auto* local = scratch()) return local;
          static FFT<bits> instance;
          return &instance.fourier_transform_;
+--- a/src/synthesis/modules/chorus_module.h
++++ b/src/synthesis/modules/chorus_module.h
+@@ -22,4 +22,5 @@
+ namespace vital {
+   class ChorusModule : public SynthModule {
++    friend struct LiveDemoAccess;
+     public:
+       static constexpr mono_float kMaxChorusModulation = 0.03f;
+--- a/src/synthesis/modules/distortion_module.h
++++ b/src/synthesis/modules/distortion_module.h
+@@ -26,4 +26,5 @@
+
+   class DistortionModule : public SynthModule {
++    friend struct LiveDemoAccess;
+     public:
+       DistortionModule();

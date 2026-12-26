@@ -1,0 +1,550 @@
+// Standalone native regression. Run only under an isolated profile.
+#include "PluginProcessor.h"
+#include "wavetable_creator.h"
+#include "DemoPlayback.h"
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#include <cmath>
+#include <chrono>
+using P = ErraSynthAudioProcessor;
+using M = juce::MidiMessage;
+#define REQUIRE(x) do { if (!(x)) { std::printf ("FAIL %d %s\n", __LINE__, #x); std::exit (1); } } while (false)
+namespace {
+struct Clock : juce::AudioPlayHead
+{
+    double bpm = 147., ppq = 0;
+    bool running = false;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p;
+        p.setBpm (bpm); p.setPpqPosition (ppq); p.setIsPlaying (running);
+        return p;
+    }
+};
+juce::File local (const char* s) { return juce::File::getCurrentWorkingDirectory().getChildFile (s); }
+
+struct Run
+{
+    Clock clock;
+    std::unique_ptr<P> instance = std::make_unique<P>();
+    P& p = *instance;
+    juce::AudioBuffer<float> audio;
+    juce::MidiBuffer midi;
+    int n;
+    Run (int block = 128, int rate = 48000, bool host = true) : audio (2, block), n (block)
+    {
+        if (host) p.setPlayHead (&clock);
+        p.setRateAndBufferSizeDetails (rate, n);
+        p.prepareToPlay (rate, n);
+        midi.ensureSize (8192);
+    }
+    ~Run() { p.releaseResources(); p.setPlayHead (nullptr); }
+    void set (const char* name, float value) { REQUIRE (p.setControlValue (name, value)); }
+    void make (bool chord=false)
+    {
+        p.engine().getWavetableCreator (0)->initPredefinedWaves();
+        set ("osc_1_wave_frame",0); set ("osc_1_on",1); set ("osc_2_on",0); set ("osc_3_on",0);
+        set ("osc_1_level",.45f); set ("osc_1_destination",3); set ("osc_1_random_phase",0);
+        set ("osc_1_unison_voices",1); set ("env_1_attack",.1f); set ("env_1_sustain",1);
+        set ("env_1_release",.35f); set ("polyphony",12); set ("volume",5200);
+        REQUIRE (p.savePreset (local ("plain.errasynth")));
+        auto doc = json::parse (local ("plain.errasynth").loadFileAsString().toStdString());
+        // Format 0, 96 PPQ. 120 BPM, CC1, a held C4, then 90 BPM.
+        unsigned char smf[] = { 'M','T','h','d',0,0,0,6,0,0,0,1,0,96,'M','T','r','k',0,0,0,0,
+            0,255,81,3,7,161,32, 0,176,1,103, 0,144,60,99,
+            96,255,81,3,10,44,43, 0,176,1,16, 96,128,60,32, 0,255,47,0 };
+        smf[21] = sizeof (smf) - 22;
+        std::vector<unsigned char> midiFile (smf,smf+sizeof(smf));
+        if (chord)
+        {
+            midiFile.resize(22);
+            for (int on : {1,0})
+                for (int i=0;i<24;++i)
+                    midiFile.insert (midiFile.end(),{(unsigned char)(!on && i==0 ? 96 : 0),
+                        (unsigned char)((on?144:128)+i%2), (unsigned char)(51+i/2), (unsigned char)67});
+            midiFile.insert (midiFile.end(),{0,255,47,0});
+            midiFile[21]=(unsigned char)(midiFile.size()-22);
+        }
+        doc["erra_demo"] = { {"version",1},{"smfBase64",juce::Base64::toBase64 (midiFile.data(),midiFile.size()).toStdString()} };
+        REQUIRE (local (chord ? "chord.errasynth" : "live.errasynth").replaceWithText (juce::String (doc.dump())));
+    }
+    void load()
+    {
+        REQUIRE (p.importPreset (local ("live.errasynth")));
+        REQUIRE (p.presetDemo() && std::abs (p.presetDemo()->seconds - 1.166667) < .00001);
+    }
+    P::DemoStart start()
+    {
+        juce::String error;
+        std::optional<unsigned> ticket;
+        auto s = p.tryStartLiveDemoPreview (p.presetDemo(), ticket, error);
+        if (s != P::DemoStart::started) std::printf ("start=%d %s\n", int (s), error.toRawUTF8());
+        return s;
+    }
+    void play() { REQUIRE (start() == P::DemoStart::started); }
+    float block (bool bypass = false)
+    {
+        audio.clear();
+        const auto copy = midi.data;
+        { const juce::ScopedLock guard (p.getCallbackLock());
+          if (bypass) p.processBlockBypassed (audio,midi); else p.processBlock (audio,midi); }
+        REQUIRE (copy == midi.data);
+        midi.clear();
+        const auto mag = audio.getMagnitude (0,n);
+        REQUIRE (std::isfinite (mag));
+        return mag;
+    }
+    float many (int count) { float x=0; while (count--) x=std::max (x,block()); return x; }
+    void add (M m) { midi.addEvent (m,0); }
+    int held() { return p.engine().getEngine()->getNumPressedNotes(); }
+};
+
+bool bounce (int wet, int n)
+{
+    Run r (n); r.load();
+    if (wet & 1) { r.set ("delay_on",1); r.set ("delay_dry_wet",.6f); }
+    if (wet & 2) { r.set ("reverb_on",1); r.set ("reverb_dry_wet",.55f); }
+    r.play();
+    const auto live = r.many (36000/n);
+    REQUIRE (live > .01f && r.held()==1);
+    r.p.setNonRealtime (true);
+    const auto first=r.block(), rest=r.many (48000/n);
+    std::printf ("bounce wet=%d n=%d live=%.8f first=%.9f tail=%.9f held=%d\n",wet,n,live,first,rest,r.held());
+    return !r.p.demoPreviewActive() && r.held()==0 && first < 1.e-6f && rest < 1.e-6f;
+}
+
+bool fx()
+{
+    bool clean=true;
+    for(auto name:{"chorus_on","compressor_on","distortion_on","eq_on","filter_fx_on",
+                   "flanger_on","phaser_on","frequency_shifter_on"})
+    {
+        Run r (64);r.load();r.set (name,1);
+        if (std::string(name)=="distortion_on") r.set ("distortion_filter_order",2);
+        r.play();
+        const auto peak=r.many (240);
+        r.p.setNonRealtime (true);
+        const auto first=r.block(),tail=r.many (350);
+        std::printf ("fx %s live=%.7f bounce=%.9f tail=%.9f\n",name,peak,first,tail);
+        clean &= first<1.e-6f && tail<1.e-6f;
+    }
+    return clean;
+}
+void modulation()
+{
+    Run r; r.load();r.set ("osc_1_level",.12f);
+    const int slot=r.p.connectModulation ("mod_wheel","osc_1_level");
+    REQUIRE (slot>0);
+    r.set (("modulation_"+std::to_string (slot)+"_amount").c_str(),.25f);
+    r.play(); r.many(36);
+    auto first=r.p.randomValue ("mod_wheel");
+    auto high=r.many(70);
+    r.many(148);
+    auto second=r.p.randomValue ("mod_wheel");
+    auto low=r.many(70);
+    std::printf ("modwheel status %.6f -> %.6f audio %.6f -> %.6f\n",first,second,high,low);
+    REQUIRE (std::abs(first-103.f/127)<1.e-6f && std::abs(second-16.f/127)<1.e-6f);
+    REQUIRE (high>low*1.5f);
+}
+void edge (int wet)
+{
+    Run r (64); r.load();
+    if (wet&1) r.set ("delay_on",1);
+    if (wet&2) r.set ("reverb_on",1);
+    auto sizes=vital::LiveDemoAccess::sizes(*r.p.engine().getEngine());
+    std::printf ("history %d %d %d %d\n",sizes[0],sizes[1],sizes[2],sizes[3]);
+    using Timer=std::chrono::steady_clock;
+    std::array<double,40> us {};
+    for(auto& value:us)
+    {
+        r.play();r.many (15);r.p.stopDemoPreview();
+        auto t=Timer::now();
+        auto peak=r.block();
+        value=std::chrono::duration<double,std::micro>(Timer::now()-t).count();
+        REQUIRE (!r.held() && peak<1.e-6f);
+    }
+    std::sort (us.begin(),us.end());
+    std::printf ("stop + 64 frame callback wet=%d us p50=%.1f p95=%.1f max=%.1f\n",wet,us[20],us[37],us[39]);
+}
+void chord()
+{
+    Run r (128); REQUIRE (r.p.importPreset(local ("chord.errasynth")));
+    r.set ("polyphony",3);r.block();
+    r.play(); REQUIRE (r.many (80)>.001f && r.held()==24);
+    r.p.setNonRealtime (true);
+    r.add (M::noteOn (1,60,.75f));
+    const float first=r.block();
+    REQUIRE (r.held()==1 && !r.p.demoPreviewActive() && first>.00001f);
+    const float next=r.many (40);
+    r.add (M::noteOff (1,60));r.block();r.many(320);
+    const float stopped=r.many(60);
+    std::printf ("24 keys -> bounce same pitch first=%.9f next=%.9f after=%.9f\n",first,next,stopped);
+    REQUIRE (!r.held() && stopped<1.e-6f);
+}
+void bounceNote (bool demo)
+{
+    Run r (128);r.load();
+    if(demo)r.play();
+    r.many (130);
+    r.p.setNonRealtime (true);
+    r.add (M::noteOn (1,60,.75f));
+    auto first=r.block(),next=r.many (40);
+    REQUIRE (r.held()==1 && !r.p.demoPreviewActive());
+    std::printf ("bounce note demo=%d first=%.9f next=%.9f\n",demo,first,next);
+    REQUIRE (first>.00001f && next>.001f);
+}
+void clockAndEdit()
+{
+    Run r (127);r.load();
+    auto* synth=r.p.engine().getEngine();
+    synth->setModWheel (.32f,0);
+    synth->setModWheel (.63f,5);
+    const auto original=r.p.notePattern().toString();
+    r.play();
+    double last=0; float peak=0,muted=0,again=0,release=0;
+    for(int i=0;i<1800;++i)
+    {
+        r.clock.running=(i%75)<55;
+        r.clock.ppq=(i%13)*.005;
+        if(i%13==0)
+        {
+            r.add (M::noteOff (1,60));
+            for(int cc : {64,120,121,123})r.add (M::controllerEvent (1,cc,0));
+        }
+        if(i==80)r.set ("osc_1_level",0);
+        if(i==175)r.set ("osc_1_level",.72f);
+        auto y=r.block();
+        if(i<80)peak=std::max (peak,y);
+        if(i>=136 && i<175)muted=std::max (muted,y);
+        if(i>=220 && i<350)again=std::max (again,y);
+        if(i>445 && i<500)release=std::max (release,y);
+        if(i<435)
+        {
+            REQUIRE (r.p.demoPreviewActive() && r.held()==1);
+            auto ppq=r.p.demoPreviewPpq();
+            REQUIRE (ppq>=last && std::abs (ppq-r.p.presetDemo()->ppq ((i+1)*127./48000.))<1.e-6);
+            last=ppq;
+        }
+        REQUIRE (vital::LiveDemoAccess::wheel (*synth,0)==.32f && vital::LiveDemoAccess::wheel (*synth,5)==.63f);
+        REQUIRE (std::abs (vital::LiveDemoAccess::clock (*synth)*60 -147)<.001);
+    }
+    std::printf ("loop ppq=%.5f live=%.6f mute=%.6f replay=%.6f release=%.6f\n",last,peak,muted,again,release);
+    REQUIRE (peak>.01f && muted<peak*.02f && again>.01f && release>1.e-6f);
+    REQUIRE (!r.p.demoPreviewActive() && r.held()==0 && r.p.notePattern().toString()==original);
+}
+void input()
+{
+    Run r; r.load();r.play(); r.many (20);
+    r.add (M::noteOn (1,60,.62f));r.block();
+    REQUIRE (!r.p.demoPreviewActive() && r.held()==1 && r.many (20)>.001f);
+    REQUIRE (r.start()==P::DemoStart::failed);
+    r.add (M::controllerEvent (1,64,127));r.add (M::noteOff (1,60));r.block();
+    REQUIRE (r.held()==0 && r.start()==P::DemoStart::failed);
+    r.add (M::controllerEvent (1,64,0));r.block();r.many (750);
+    r.play();r.many (30);r.p.engine().getKeyboardState()->noteOn (1,60,.6f);r.block();
+    REQUIRE (!r.p.demoPreviewActive() && r.held()==1);
+    r.p.engine().getKeyboardState()->noteOff (1,60,.5f);r.block(); REQUIRE (!r.held());
+    std::puts ("PASS same-key host, CC64 and keyboard");
+}
+void reclaimed (int expected)
+{
+   #ifdef ERRA_LIVE_TEST_HOOKS
+    auto& count=vital::LiveDemoAccess::Spare::count;
+    int polls=0;
+    while (count.load()!=expected && polls++<160) juce::Thread::sleep (10);
+    std::printf ("pool count=%d waiting polls=%d\n",count.load(),polls);
+    REQUIRE (count.load()==expected);
+   #else
+    (void) expected;
+   #endif
+}
+void multi()
+{
+    reclaimed (0);
+    Run a (64),b (127);
+    a.load(); b.load();
+    a.play();b.play();
+    reclaimed (2);
+    a.many (28);b.many (36);
+    REQUIRE (a.held()==1 && b.held()==1);
+    a.p.stopDemoPreview();
+    reclaimed (1);
+    REQUIRE (!a.held() && b.held()==1 && b.many(8)>.001f);
+    b.p.setNonRealtime (true); REQUIRE (b.block()<1.e-6f);
+    reclaimed (0);
+    a.play();a.p.stopDemoPreview(); // no callback at all
+    reclaimed (0);
+    a.add (M::noteOn (1,60,.8f));a.block();
+    REQUIRE (a.start()==P::DemoStart::failed);
+    reclaimed (0);
+    {Run c;c.load();c.play();c.block();}
+    reclaimed (0);
+    std::puts ("PASS two instances and idle worker reclamation");
+}
+void hostTail (const char* name)
+{
+    Run r (128);r.load();r.set(name,1);
+    r.add(M::noteOn(1,60,.7f));r.many(110);
+    r.add(M::noteOff(1,60));r.block();
+    for(int i=0;i<500 && r.p.engine().getEngine()->getNumActiveVoices();++i)r.block();
+    REQUIRE (!r.p.engine().getEngine()->getNumActiveVoices());
+    float before=r.many(20);
+    REQUIRE (r.start()==P::DemoStart::failed);
+    reclaimed (0);
+    r.p.setNonRealtime(true);
+    float after=r.many(240);
+    std::printf ("host tail %s before=%.8f bounce=%.8f\n",name,before,after);
+    REQUIRE (after>1.e-5f);
+    r.p.setNonRealtime(false);
+    r.many(4500);r.play();r.many(12);
+    r.p.stopDemoPreview();
+}
+void tempo()
+{
+    Run r(128);r.load();r.set("delay_on",1);r.set("delay_sync",1);
+    int slot=r.p.connectModulation("lfo_1","osc_1_level");
+    REQUIRE(slot>0);
+    r.set (("modulation_"+std::to_string(slot)+"_amount").c_str(),.15f);
+    auto file=juce::File (__FILE__).getParentDirectory().getParentDirectory()
+        .getChildFile ("faust/out/duck_shape/duck_shape.wasm");
+    auto instance=std::make_unique<errasynth::UserModuleHost>();
+    auto* host=instance.get();
+    REQUIRE (host->loadFromFile (file.getFullPathName().toStdString(),
+                                file.withFileExtension ("json").getFullPathName().toStdString()));
+    auto* chain=r.p.getUserModuleChain();
+    REQUIRE (chain && chain->addModule(std::move(instance))>=0);
+    int param=host->hostTempoParameter();
+    REQUIRE(param>=0);
+    auto& line=vital::LiveDemoAccess::delay (*r.p.engine().getEngine());
+    auto freq=[&] {return line.input(vital::StereoDelay::kFrequency)->at(0)[0];};
+    r.many(8);
+    juce::MemoryBlock start,mid;
+    r.p.getStateInformation(start);
+    r.play();r.many(42);
+    float first=freq(),phase=r.p.lfoPhase(1),t=host->parameterValue(param);
+    r.many(220);
+    float second=freq(),next=r.p.lfoPhase(1),u=host->parameterValue(param);
+    r.p.getStateInformation(mid);
+    std::printf ("LFO %.6f -> %.6f delay Hz %.6f -> %.6f rack %.4f -> %.4f pending=%.4f stateSame=%d\n",
+                 phase,next,first,second,t,u,host->pendingValue(param),int(start==mid));
+    REQUIRE(phase>=0 && next>=0 && std::abs(phase-next)>.001f);
+    REQUIRE(std::abs(second/first-.75f)<1.e-5f);
+    REQUIRE(std::abs(t-120)<.001f && std::abs(u-90)<.001f && host->pendingValue(param)==147.f);
+    REQUIRE(start==mid);
+    r.p.stopDemoPreview();r.block();
+    REQUIRE(std::abs(freq()/first-147.f/120.f)<1.e-5f && host->parameterValue(param)==147.f);
+}
+bool freshSound()
+{
+    Run r;r.load();
+    r.set ("delay_on",1); r.set ("reverb_on",1);
+    REQUIRE (r.p.savePreset (local ("wet.errasynth")));
+    r.load();
+    r.add (M::noteOn (1,60,.75f));r.many(31);
+    REQUIRE (r.held()==1);
+    REQUIRE (r.p.importPreset (local ("wet.errasynth")));
+    REQUIRE (!r.held() && r.p.presetDemo());
+    const auto s=r.start();
+    const auto peak=r.many(20);
+    std::printf ("changed sound result=%d peak=%.8f\n",int(s),peak);
+    return s==P::DemoStart::started && peak>.001f;
+}
+bool takeOverAt (int at, bool pedal)
+{
+    Run r (1024);r.load();r.play();r.many(12);
+    r.midi.addEvent(M::noteOff(1,60),0);
+    r.midi.addEvent(M::controllerEvent(1,123,0),0);
+    r.midi.addEvent(pedal ? M::controllerEvent(1,64,127) : M::noteOn(1,60,.74f),at);
+    r.block();
+    float head=at>32?r.audio.getMagnitude(0,at-32):0;
+    float edge=at ? std::abs(r.audio.getSample(0,at-1)) : 0;
+    float after=r.many(6);
+    std::printf ("takeover at=%d pedal=%d prefix=%.8f edge=%.8f after=%.8f held=%d\n",
+                 at,pedal,head,edge,after,r.held());
+    bool ok=!r.p.demoPreviewActive() && r.held()==(pedal?0:1) && (at<=32 || head>.001f)
+            && edge<1.e-5f && (pedal?after<1.e-6f:after>.001f);
+    r.add(pedal?M::controllerEvent(1,64,0):M::noteOff(1,60));r.block();
+    r.many(40);
+    return ok && !r.held() && r.block()<1.e-6f;
+}
+bool vst2Restart()
+{
+    juce::AudioProcessor::setTypeOfNextNewPlugin (P::wrapperType_VST);
+    Run r (256);
+    juce::AudioProcessor::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+    REQUIRE (r.p.wrapperType==P::wrapperType_VST);
+    r.load();r.play();r.many(60);
+    auto ppq=r.p.demoPreviewPpq();
+    r.p.releaseResources();
+    r.p.prepareToPlay (48000,256);
+    r.clock.running=true;
+    auto peak=r.block();
+    std::printf ("VST2 restart ppq=%.6f -> %.6f active=%d held=%d peak=%.8f\n",
+                 ppq,r.p.demoPreviewPpq(),int(r.p.demoPreviewActive()),r.held(),peak);
+    if (!r.p.demoPreviewActive())return false;
+    REQUIRE(r.held()==1 && peak>.001f && std::abs(r.p.demoPreviewPpq()-ppq-256./24000)<1.e-6);
+    r.p.releaseResources(); r.p.stopDemoPreview();
+    REQUIRE(!r.held());
+    r.p.prepareToPlay (48000,256); r.play();r.many(12);r.p.releaseResources();
+    juce::Thread::sleep(420);
+    {const juce::ScopedLock boundary (r.p.getCallbackLock());
+     REQUIRE(!r.p.demoPreviewActive() && !r.held());}
+    r.p.prepareToPlay(48000,256);REQUIRE(r.block()<1.e-6f);
+    r.play();r.many(12);r.p.releaseResources();
+    r.p.setNonRealtime(true);r.p.prepareToPlay(48000,256);
+    REQUIRE(!r.p.demoPreviewActive() && !r.held() && r.block()<1.e-6f);
+    r.p.setNonRealtime(false);r.play();r.many(12);r.p.releaseResources();
+    r.p.setRateAndBufferSizeDetails(96000,256);r.p.prepareToPlay(96000,256);
+    REQUIRE(!r.p.demoPreviewActive() && !r.held() && r.block()<1.e-6f);
+    return true;
+}
+void competingStop()
+{
+    Run r;r.load();r.set("reverb_on",1);r.set("delay_on",1);
+    juce::MemoryBlock saved;
+    r.p.getStateInformation(saved);
+    for(int i=0;i<12;++i)
+    {
+        r.play();r.many(15);
+        std::atomic<bool> go {false};
+        std::thread restore ([&] {
+            while (!go.load()) std::this_thread::yield();
+            r.p.setStateInformation (saved.getData(),int(saved.getSize()));
+        });
+        go=true;
+        if (i%3) std::this_thread::sleep_for (std::chrono::microseconds(i%3==1 ? 200 : 1200));
+        r.p.stopDemoPreview();
+        restore.join();
+        REQUIRE (!r.held() && !r.p.demoPreviewActive() && r.block()<1.e-6f);
+    }
+    std::puts ("PASS concurrent project restore and UI stop x12");
+}
+void lifecycle()
+{
+    Run r (511,44100);r.load();
+    auto stale=r.p.presetDemo();
+    r.play(); REQUIRE (r.many (19)>.001f);
+    juce::String error;
+    REQUIRE (!r.p.startDemoPreview (error));
+    r.p.stopDemoPreview();
+    REQUIRE (!r.p.demoPreviewActive() && r.block()<1.e-6f && !r.held());
+    r.play();r.many (12);
+    REQUIRE (r.block (true)==0 && !r.p.demoPreviewActive() && !r.held());
+    r.play();r.many (15);r.p.releaseResources();
+    REQUIRE (!r.p.demoPreviewActive() && !r.held() && r.start()==P::DemoStart::failed);
+    r.p.setRateAndBufferSizeDetails (96000,r.n);
+    r.p.prepareToPlay (96000,r.n);
+    r.play(); REQUIRE (r.many (10)>.001f && std::abs (r.p.demoPreviewPpq()-5110./48000)<1.e-6);
+    REQUIRE (r.p.importPreset (local ("plain.errasynth")));
+    REQUIRE (!r.p.demoPreviewActive() && !r.p.presetDemo() && r.block()<1.e-6f && !r.held());
+    std::optional<unsigned> ticket;
+    REQUIRE (r.p.tryStartLiveDemoPreview (stale,ticket,error)==P::DemoStart::failed);
+    r.load();r.play();r.block();
+    juce::MemoryBlock saved;
+    r.p.getStateInformation (saved);
+    r.p.setStateInformation (saved.getData(),int (saved.getSize()));
+    REQUIRE (r.p.presetDemo() && !r.p.demoPreviewActive() && r.block()<1.e-6f && !r.held());
+    r.p.setNonRealtime (true); REQUIRE (r.start()==P::DemoStart::failed);
+    r.p.setNonRealtime (false);
+    REQUIRE (r.p.startDemoPreview (error));
+    REQUIRE (r.start()==P::DemoStart::failed);
+    float peak=0;
+    for(int i=0;i<600 && r.p.demoPreviewActive();++i)
+    {
+        peak=std::max (peak,r.block());
+        REQUIRE (r.held()==0);
+        juce::Thread::sleep (2);
+    }
+    REQUIRE (peak>.001f && !r.p.demoPreviewActive());
+    std::puts ("PASS stop, bypass, reprepare, stale, restore, offline isolation");
+}
+void project()
+{
+    Run r (64,48000,false);r.load();r.p.setInternalRunning (false);
+    errasynth::NotePattern pat; pat.count=1;pat.notes[0].pitch=60;pat.notes[0].length=48;
+    r.p.setNotePattern (pat);
+    r.block();
+    juce::MemoryBlock before, during;
+    r.p.getStateInformation (before);
+    r.play();r.many (470); REQUIRE (r.held()==1);
+    r.p.getStateInformation (during);
+    REQUIRE (before==during);
+    r.p.setInternalRunning (true);
+    r.block();
+    REQUIRE (r.held()==1 && !r.p.demoPreviewActive() && r.p.notePattern().count==1);
+    r.many (260);REQUIRE (!r.held());
+    std::puts ("PASS standalone PROJECT takeover, byte-identical state");
+}
+void mpe()
+{
+    Run r;r.load();r.set ("mpe_enabled",1);r.p.syncMpeFromControls();
+    r.add (M::controllerEvent (1,64,127));r.block();
+    REQUIRE (r.start()==P::DemoStart::failed);
+    r.add (M::controllerEvent (1,64,0));r.block();
+    r.play();r.many (20);
+    r.add (M::noteOn (2,60,.75f));r.add (M::noteOn (3,60,.73f));r.block();
+    REQUIRE (r.held()==2 && !r.p.demoPreviewActive());
+    r.add (M::controllerEvent (1,64,127));r.add (M::noteOff (2,60));r.block();
+    REQUIRE (r.held()==1);
+    r.add (M::noteOff (3,60)); r.block();
+    REQUIRE (!r.held() && r.many (40)>.001f);
+    r.add (M::controllerEvent (1,64,0));r.block();r.many (240);
+    REQUIRE (!r.p.engine().getEngine()->getNumActiveVoices());
+    std::puts ("PASS MPE master pedal, equal-pitch members");
+}
+void rack (bool demo, bool noise)
+{
+    Run r;r.load();
+    auto file=juce::File (__FILE__).getParentDirectory().getParentDirectory()
+        .getChildFile ("faust/out/lofi_tape/lofi_tape.wasm");
+    auto instance=std::make_unique<errasynth::UserModuleHost>();
+    auto* host=instance.get();
+    REQUIRE (host->loadFromFile (file.getFullPathName().toStdString(),
+                                file.withFileExtension ("json").getFullPathName().toStdString()));
+    auto* chain=r.p.getUserModuleChain();
+    REQUIRE (chain && chain->addModule (std::move (instance))>=0);
+    if (!noise)
+        for (int i=0;i<host->numParameters();++i)
+            if (host->parameterInfo(i).shortname=="noise") host->setParameter(i,0);
+    if (demo) r.play();
+    const auto out=r.many (50);
+    REQUIRE (!demo || out>.001f);
+    float scope[1024] {};
+    int samples=host->readScope (scope,1024);
+    float peak=0;
+    for(int i=0;i<samples;++i) peak=std::max (peak,std::abs (scope[i]));
+    std::printf ("rack blocks=%u scope peak=%.7f bpm=%.3f\n",host->scopeGeneration(),peak,chain->hostTempo());
+    REQUIRE (host->scopeGeneration() && (!demo || peak>.001f) && chain->hostTempo()==147.f);
+    r.p.setNonRealtime (true);
+    const auto first=r.block(),tail=r.many (180);
+    std::printf ("rack demo=%d noise=%d bounce first=%.9f tail=%.9f\n",demo,noise,first,tail);
+    if (!noise) REQUIRE (first<1.e-6f && tail<1.e-6f);
+    REQUIRE (!r.held() && !r.p.demoPreviewActive());
+}
+}
+int main()
+{
+    std::setvbuf (stdout,nullptr,_IONBF,0);
+    REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
+    juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
+    {Run r;r.make();r.make(true);}
+    bool revised=freshSound();
+    for (int frame:{0,1,127,128,129,1000,1023}) revised &= takeOverAt(frame,false);
+    revised &= takeOverAt(1000,true);
+    revised &= vst2Restart();
+    REQUIRE(revised);
+    competingStop();
+    multi();hostTail("delay_on");hostTail("reverb_on");tempo();
+    for(int wet=0;wet<4;++wet) edge(wet);
+    bounceNote(false);bounceNote(true);chord();
+    const auto clean=fx();modulation();
+    bool ok=true;
+    for(int wet=0;wet<4;++wet) ok &= bounce (wet,127);
+    clockAndEdit();input(); REQUIRE (ok);
+    rack(false,true);rack(true,true);rack(false,false);rack(true,false);
+    project();mpe();lifecycle();
+    REQUIRE (clean);
+    reclaimed(0);
+    std::puts ("PASS live demo");
+}

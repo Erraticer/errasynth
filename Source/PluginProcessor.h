@@ -152,6 +152,8 @@ public:
     enum class DemoStart { started, retry, cancelled, failed };
     DemoStart tryStartDemoPreview (std::shared_ptr<const PresetDemo>, std::optional<unsigned>& ticket,
                                    juce::String& error);
+    DemoStart tryStartLiveDemoPreview (std::shared_ptr<const PresetDemo>, std::optional<unsigned>& ticket,
+                                       juce::String& error);
     void stopDemoPreview();
     bool demoPreviewActive() const;
     double demoPreviewPpq() const;
@@ -163,24 +165,7 @@ public:
     // saying "rolling" with nobody filling it would hold the REC button down for
     // ever. stop() is what lets the page finish the take off; the samples already
     // captured are kept, because they are real audio.
-    void releaseResources() override
-    {
-        audioPrepared_.store (false);
-        stopDemoPreview();
-        recorder_.stop();
-#if ! ERRA_FX_ONLY
-        // The rack is a synth-side wire: the effects SoundEngine has no
-        // oscillators and therefore no UserModuleRack to hand back.
-        detachUserModuleChain();
-#else
-        //  There is no rack to detach, but a device change still has to drop
-        //  delay lines and filter memories - prepareToPlay() will be called
-        //  again, and a chain that kept state across a rate change would ring
-        //  at the old speed for as long as it takes to decay.
-        if (userChain != nullptr)
-            userChain->reset();
-#endif
-    }
+    void releaseResources() override;
     bool audioPrepared() const noexcept { return audioPrepared_.load(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 #if ! ERRA_FX_ONLY
@@ -1416,6 +1401,8 @@ public:
     static int presetLibraryGeneration() noexcept;
 
 private:
+    friend class VitalEngine; // retire the live demo before replacing the sound
+    friend class errasynth::demo::Player; // finish a deferred VST2 rack detach
     void setUpHostParameters();                // one ValueBridge per engine control
     void ensureVitalReady (double sampleRate = 0.0);
     void ensureControlServer();
@@ -1430,6 +1417,7 @@ private:
     bool failImport (const juce::String& why);
     bool succeedImport (const juce::String& what, std::shared_ptr<const PresetDemo> demo = {},
                         VitalEngine::Tags tags = {});
+    void retireLiveDemo();
     void replaceDemo (std::shared_ptr<const PresetDemo>);
     //  The one door that writes lastImportMessage, so the bar's copy of it cannot
     //  drift out of step with the message itself. `spoken` is whether the preset

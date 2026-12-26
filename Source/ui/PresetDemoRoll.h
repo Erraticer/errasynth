@@ -2,13 +2,14 @@
 
 #include "../PluginProcessor.h"
 #include "PianoRollParts.h"
+#include "DemoTransport.h"
 #include <memory>
 
 namespace osui
 {
     // A projection of the preset's SMF, deliberately separate from Grid:
     // no note entry, audition keys, selection, clipboard or project undo.
-    class PresetDemoRoll final : public juce::Component, private juce::Timer
+    class PresetDemoRoll final : public juce::Component
     {
         using Processor = ErraSynthAudioProcessor;
         using Snapshot = std::shared_ptr<const Processor::PresetDemo>;
@@ -91,38 +92,32 @@ namespace osui
         };
 
     public:
-        explicit PresetDemoRoll (Processor& p) : proc_ (p)
+        explicit PresetDemoRoll (Processor& p, std::shared_ptr<DemoTransport> transport = {})
+            : proc_ (p), transport_ (transport ? std::move (transport) : std::make_shared<DemoTransport> (p))
         {
             setComponentID ("rollDemoGrid");
             setWantsKeyboardFocus (true);
+            play_.setWantsKeyboardFocus (false);
+            play_.setMouseClickGrabsKeyboardFocus (false);
             play_.setComponentID ("rollDemoPlay");
             play_.setTooltip ("Preview this phrase once, independently of host transport and loop length.");
             play_.onClick = [this]
             {
-                if (! canPreview()) return;
+                if (! isVisible() || ! getParentComponent() || ! getParentComponent()->isVisible()) return;
                 error_.clear();
-                stopTimer();
-                ticket_.reset();
-                if (proc_.demoPreviewActive()) proc_.stopDemoPreview();
-                else
-                {
-                    clickedAt_ = juce::Time::getMillisecondCounter();
-                    retries_ = 6;
-                    attemptStart();
-                }
+                transport_->toggle (data_);
                 poll();
             };
             addAndMakeVisible (play_);
             addAndMakeVisible (midi_);
         }
 
-        ~PresetDemoRoll() override { stopTimer(); stopIfActive(); }
+        void stopPreview() { transport_->stop(); poll(); }
 
         bool refresh()
         {
             const auto next = proc_.presetDemo();
             if (data_ == next) return false;
-            stopTimer();
             data_ = next;
             stem_ = data_ ? juce::File::createLegalFileName (proc_.getProgramName (0)).trim() : juce::String();
             if (stem_.isEmpty() || stem_ == "." || stem_ == "..") stem_ = "Demo";
@@ -142,13 +137,6 @@ namespace osui
 
         bool keyPressed (const juce::KeyPress& key) override
         {
-            if (key == juce::KeyPress::escapeKey && proc_.demoPreviewActive())
-            {
-                stopTimer();
-                proc_.stopDemoPreview();
-                poll();
-                return true;
-            }
             if (key.isKeyCode (juce::KeyPress::deleteKey) || key.isKeyCode (juce::KeyPress::backspaceKey)) return true;
             if (! key.getModifiers().isCommandDown()) return false;
             int code = key.getKeyCode();
@@ -168,7 +156,7 @@ namespace osui
                 play_.setToggleState (busy, juce::dontSendNotification);
                 play_.setName (busy ? "Stop demo" : "Preview demo");
             }
-            const auto current = error_.isEmpty() ? proc_.demoPreviewStatus() : error_;
+            const auto current = busy || error_.isEmpty() ? transport_->status() : error_;
             if (current != status_)
             {
                 status_ = current;
@@ -277,54 +265,6 @@ namespace osui
         }
 
     private:
-        bool canPreview() const
-        {
-            if (! data_ || data_ != proc_.presetDemo() || ! getParentComponent()) return false;
-            for (auto* c = static_cast<const juce::Component*> (this); c; c = c->getParentComponent())
-                if (! c->isVisible()) return false;
-            auto* peer = getPeer();
-            return ! peer || ! peer->isMinimised();
-        }
-
-        // Only lock contention is retryable. Use a one-shot message timer,
-        // bounded both by attempts and by wall time if the host stalls the UI.
-        void attemptStart()
-        {
-            using Start = Processor::DemoStart;
-            const auto result = proc_.tryStartDemoPreview (data_, ticket_, error_);
-            if (result != Start::retry) return;
-            if (retries_ > 0)
-            {
-                --retries_;
-                startTimer (14);
-                return;
-            }
-            proc_.stopDemoPreview();
-            error_ = "Instrument busy. Try again.";
-        }
-
-        void timerCallback() override
-        {
-            stopTimer();
-            if (! proc_.demoPreviewActive()) { poll(); return; }
-            if (! canPreview())
-                stopIfActive();
-            else if (juce::Time::getMillisecondCounter() - clickedAt_ >= 160)
-            {
-                stopIfActive();
-                error_ = "Instrument busy. Try again.";
-            }
-            else attemptStart();
-            poll();
-        }
-        std::optional<unsigned> ticket_;
-        juce::uint32 clickedAt_ = 0;
-        int retries_ = 0;
-
-        void stopIfActive()
-        {
-            if (data_ && proc_.demoPreviewActive()) proc_.stopDemoPreview();
-        }
         int head (double pos) const
         {
             const double f = juce::jlimit (0., 1., pos * Pattern::kPpq / data_->pattern.clampedLength());
@@ -358,6 +298,7 @@ namespace osui
                 });
         }
         Processor& proc_;
+        std::shared_ptr<DemoTransport> transport_;
         Snapshot data_;
         juce::String status_, error_, stem_;
         double ppq_ = -1;

@@ -14,6 +14,7 @@
 // pull it in.
 #include "../PluginProcessor.h"
 #include "ErraSynthTheme.h"
+#include "DemoTransport.h"
 #include "NeuStyle.h"
 #include "Theme.h"
 
@@ -179,8 +180,8 @@ namespace osui
     {
     public:
         explicit PresetBrowserPage (ErraSynthAudioProcessor& p,
-                                    std::shared_ptr<PresetSelection> selection = std::make_shared<PresetSelection>());
-        ~PresetBrowserPage() override { stopAudition(); }
+                                    std::shared_ptr<PresetSelection> selection = std::make_shared<PresetSelection>(),
+                                    std::shared_ptr<DemoTransport> transport = {});
 
         void syncFromEngine();
         void setLibraryEditing (bool editing)
@@ -262,7 +263,7 @@ namespace osui
                 auto ink = findColour (active ? textColourOnId : textColourOffId);
                 if (kind_ == play)
                 {
-                    const auto fill = juce::Colour (kAccentOsc.base).interpolatedWith (kHeadingText, down ? 0.24f : over ? 0.10f : 0.0f);
+                    const auto fill = ! isEnabled() ? juce::Colour (kWidgetBg) : juce::Colour (kAccentOsc.base).interpolatedWith (kHeadingText, down ? 0.24f : over ? 0.10f : 0.0f);
                     g.setColour (fill);
                     g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 4.0f);
                     ink = ostheme::captionOn (fill, kWidgetBg);
@@ -304,7 +305,8 @@ namespace osui
                 }
                 if (kind_ == play)
                 {
-                    path.addTriangle (12, cy - 5, 12, cy + 5, 20, cy);
+                    if (active) path.addRectangle (11.f, cy - 4, 8.f, 8.f);
+                    else path.addTriangle (12, cy - 5, 12, cy + 5, 20, cy);
                     g.fillPath (path);
                     area.removeFromLeft (15);
                 }
@@ -487,48 +489,86 @@ namespace osui
         ErraSynthAudioProcessor& proc_;
 
         PrimaryButton folderMode_ { "Folders" }, recent_ { "Recent" };
-        BrowserButton previous_ { "PREV", BrowserButton::previous }, audition_ { "PLAY", BrowserButton::play },
+        BrowserButton previous_ { "PREV", BrowserButton::previous }, audition_ { "DEMO", BrowserButton::play },
                       next_ { "NEXT", BrowserButton::next };
         bool browseStyles_ = false, restoreListFocus_ = false;
         bool outsideResults_ = false, mixedLibraries_ = false;
         int folderTotal_ = 0;
         std::map<juce::String, int> folderCounts_;
-        PrimaryButton lower_ { "-" }, pitch_ { "C4" }, higher_ { "+" };
-        int auditionPitch_ = 60, heldPitch_ = -1;
-        void setAuditionPitch (int note)
+        std::shared_ptr<DemoTransport> transport_;
+        struct Phrase : juce::Component, juce::SettableTooltipClient
         {
-            stopAudition();
-            auditionPitch_ = juce::jlimit (24, 84, note);
-            const auto name = juce::MidiMessage::getMidiNoteName (auditionPitch_, true, true, 4);
-            pitch_.setButtonText (name);
-            lower_.setEnabled (auditionPitch_ > 24);
-            higher_.setEnabled (auditionPitch_ < 84);
-            audition_.setTooltip ("Hold to play the loaded sound at " + name + ". Release to stop.");
+            std::shared_ptr<const ErraSynthAudioProcessor::PresetDemo> data;
+            float progress = -1;
+            juce::String message;
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope scope (*this);
+                auto r = getLocalBounds().reduced (2, 1);
+                if (! data || message.isNotEmpty())
+                {
+                    g.setFont (labelFont (11.f));
+                    g.setColour (kBodyText);
+                    g.drawFittedText (! data ? "No demo\nUse keyboard below" : message,
+                                      r, juce::Justification::centredLeft, 3, .85f);
+                    return;
+                }
+                const auto& pat = data->pattern;
+                const auto ticks = (float) pat.clampedLength();
+                int lo = 127, hi = 0;
+                for (int i = 0; i < pat.count; ++i)
+                {
+                    lo = juce::jmin (lo, pat.notes[i].pitch);
+                    hi = juce::jmax (hi, pat.notes[i].pitch);
+                }
+                const auto box = r.toFloat();
+                const auto accent = juce::Colour (kAccentOsc.base);
+                const float head = box.getX() + progress * box.getWidth();
+                g.reduceClipRegion (r);
+                for (int i = 0; i < pat.count; ++i)
+                {
+                    const auto& n = pat.notes[i];
+                    const float x = box.getX() + box.getWidth() * n.start / ticks;
+                    const float y = hi == lo ? box.getCentreY() - 1.f
+                        : box.getY() + (box.getHeight()-2.f) * (hi - n.pitch) / (hi - lo);
+                    g.setColour (x <= head ? accent : kBodyText.withAlpha (.68f));
+                    g.fillRect (x, y, juce::jmax (1.5f, box.getWidth() * n.length / ticks - .8f), 2.f);
+                }
+                if (progress >= 0)
+                {
+                    g.setColour (accent);
+                    g.fillRect (juce::jmin (box.getRight()-1.5f, head), box.getY(), 1.5f, box.getHeight());
+                }
+            }
+        } phrase_;
+
+        void syncDemo()
+        {
+            const auto data = proc_.presetDemo();
+            const bool active = proc_.demoPreviewActive();
+            const double ppq = active ? proc_.demoPreviewPpq() : -1.;
+            const float progress = data && ppq >= 0 ? DemoTransport::fraction (*data, ppq) : -1.f;
+            const auto message = ppq < 0 && data ? transport_->status() : juce::String();
+            audition_.setEnabled (data != nullptr || active);
+            if (active != audition_.getToggleState() || phrase_.data != data || audition_.getTooltip().isEmpty())
+            {
+                audition_.setToggleState (active, juce::dontSendNotification);
+                audition_.setButtonText (active ? "STOP" : "DEMO");
+                audition_.setTooltip (active ? "Stop demo (Esc)" : data ? "Play the loaded preset's MIDI demo once"
+                                                                         : "No demo. Play the keyboard below.");
+            }
+            if (phrase_.data == data && phrase_.message == message && phrase_.progress == progress) return;
+            phrase_.data = data;
+            phrase_.progress = progress;
+            phrase_.message = message;
+            phrase_.setTooltip (message.isNotEmpty() ? message : data ? "Notes in the loaded preset's demo"
+                                                                       : "Play the keyboard below");
+            phrase_.repaint();
         }
+
         juce::StringArray history_, recentOrder_, styles_;
         std::map<juce::String, int> styleCounts_;
         int unstyled_ = 0;
-
-        void stopAudition()
-        {
-            if (heldPitch_ < 0) return;
-            const auto note = heldPitch_;
-            heldPitch_ = -1;
-            pitch_.setToggleState (false, juce::dontSendNotification);
-            if (auto* keys = proc_.engine().getKeyboardState())
-                keys->noteOff (1, note, 0.0f);
-        }
-
-        void audition()
-        {
-            if (! audition_.isDown()) return stopAudition();
-            if (heldPitch_ >= 0 || ! isVisible()) return;
-            auto* keys = proc_.engine().getKeyboardState();
-            if (! keys || keys->isNoteOnForChannels (0xffff, auditionPitch_)) return;
-            heldPitch_ = auditionPitch_;
-            keys->noteOn (1, heldPitch_, 0.65f);
-            pitch_.setToggleState (true, juce::dontSendNotification);
-        }
 
         PrimaryButton clearSearch_ { "Clear search" }, allFolders_ { "Search all folders" };
         BrowserButton favoritesOnly_ { "FAVORITES", BrowserButton::favorites }, clearField_ { "Clear", BrowserButton::clear };
@@ -744,8 +784,10 @@ namespace osui
     }
 
     inline PresetBrowserPage::PresetBrowserPage (ErraSynthAudioProcessor& p,
-                                                   std::shared_ptr<PresetSelection> selection)
-        : proc_ (p), selection_ (std::move (selection))
+                                                   std::shared_ptr<PresetSelection> selection,
+                                                   std::shared_ptr<DemoTransport> transport)
+        : proc_ (p), transport_ (transport ? std::move (transport) : std::make_shared<DemoTransport> (p)),
+          selection_ (std::move (selection))
     {
         addAndMakeVisible (search_);
         search_.setComponentID ("presetSearch");
@@ -764,6 +806,11 @@ namespace osui
         addAndMakeVisible (folderMode_);
         addAndMakeVisible (recent_);
         addAndMakeVisible (audition_);
+        addAndMakeVisible (phrase_);
+        audition_.setComponentID ("presetDemoPlay");
+        previous_.setComponentID ("presetDemoPrev");
+        next_.setComponentID ("presetDemoNext");
+        phrase_.setComponentID ("presetDemoNotes");
         folderMode_.setToggleState (true, juce::dontSendNotification);
         folderMode_.setTooltip ("Switch the sidebar between folders and styles");
         folderMode_.onClick = [this] { toggleRailMode(); };
@@ -774,24 +821,23 @@ namespace osui
             recentOrder_ = history_;
             refilter();
         };
-        for (juce::TextButton* b : std::array<juce::TextButton*, 5> { &previous_, &next_, &lower_, &pitch_, &higher_ })
+        for (juce::TextButton* b : std::array<juce::TextButton*, 2> { &previous_, &next_ })
         {
             addAndMakeVisible (*b);
             b->setMouseClickGrabsKeyboardFocus (false);
         }
         previous_.setTooltip ("Previous filtered result (Up)");
         next_.setTooltip ("Next filtered result (Down)");
-        lower_.setTooltip ("Audition one octave lower");
-        higher_.setTooltip ("Audition one octave higher");
-        pitch_.setTooltip ("Reset audition pitch to middle C (C4)");
         previous_.onClick = [this] { step (-1); };
         next_.onClick = [this] { step (1); };
-        lower_.onClick = [this] { setAuditionPitch (auditionPitch_ - 12); };
-        higher_.onClick = [this] { setAuditionPitch (auditionPitch_ + 12); };
-        pitch_.onClick = [this] { setAuditionPitch (60); };
-        setAuditionPitch (60);
+        audition_.setWantsKeyboardFocus (false);
         audition_.setMouseClickGrabsKeyboardFocus (false);
-        audition_.onStateChange = [this] { audition(); };
+        audition_.onClick = [this]
+        {
+            if (isVisible()) transport_->toggle (phrase_.data);
+            syncDemo();
+        };
+        syncDemo();
         addChildComponent (clearField_);
         clearField_.setTooltip ("Clear search (Esc)");
         addChildComponent (clearSearch_);
@@ -899,7 +945,7 @@ namespace osui
                 ostheme::skinColour (*b, juce::TextButton::textColourOffId, neu::on() ? kBodyText : kHeadingText);
             }
 
-        for (auto* b : std::array<juce::TextButton*, 4> { &favoritesOnly_, &folderMode_, &recent_, &pitch_ })
+        for (auto* b : std::array<juce::TextButton*, 3> { &favoritesOnly_, &folderMode_, &recent_ })
         {
             ostheme::skinColour (*b, juce::TextButton::buttonOnColourId, kHeadingText);
             ostheme::skinColour (*b, juce::TextButton::textColourOnId, kHeadingBg);
@@ -912,7 +958,7 @@ namespace osui
 
     inline void PresetBrowserPage::visibilityChanged()
     {
-        if (! isShowing()) stopAudition();
+        if (isVisible()) syncDemo();
         //  The scan is 750 ms, so it is paid where a user asked for the page
         //  rather than on a timer. Switching tabs hides and shows the content
         //  component, so this fires on every return to the tab - which is also
@@ -948,7 +994,6 @@ namespace osui
 
         readFavorites();
         selection_->sync (proc_);
-        if (seenRevision_ != selection_->revision()) stopAudition();
         resolveLoaded();
         markDuplicates();
 
@@ -1592,7 +1637,6 @@ namespace osui
 
     inline void PresetBrowserPage::loadFile (const juce::File& file, ErraSynthAudioProcessor::BankApproval approved)
     {
-        stopAudition();
         selection_->load (proc_, file, [safe = juce::Component::SafePointer<PresetBrowserPage> (this), file]
                           (bool loaded, bool cancelled)
         {
@@ -1609,6 +1653,7 @@ namespace osui
             return;
         }
         error_.clear();
+        syncDemo();
         const auto path = file.getFullPathName();
         history_.removeString (path);
         history_.insert (0, path);
@@ -1644,6 +1689,7 @@ namespace osui
 
     inline void PresetBrowserPage::syncFromEngine()
     {
+        if (isVisible()) syncDemo();
         //  The scan is owed until it is paid, and visibilityChanged() is not
         //  enough on its own to notice that it is owed. It fires when *this*
         //  component's visibility changes - which covers a tab switch - but a
@@ -1660,7 +1706,6 @@ namespace osui
         selection_->sync (proc_);
         if (seenRevision_ == selection_->revision()) return;
 
-        stopAudition();
         error_.clear();
         resolveLoaded();
         keepLoadedRowVisible();
@@ -1747,12 +1792,10 @@ namespace osui
         auto controls = foot.withHeight (28).withCentre (foot.getCentre());
         const int side = compact ? 29 : 36;
         previous_.setBounds (controls.removeFromLeft (side).reduced (2, 0));
-        audition_.setBounds (controls.removeFromLeft (70).reduced (2, 0));
+        audition_.setBounds (controls.removeFromLeft (78).reduced (2, 0));
         next_.setBounds (controls.removeFromLeft (side).reduced (2, 0));
         controls.removeFromLeft (compact ? 4 : 11);
-        lower_.setBounds (controls.removeFromLeft (side).reduced (2, 0));
-        pitch_.setBounds (controls.removeFromLeft (compact ? 44 : 52).reduced (2, 0));
-        higher_.setBounds (controls.removeFromLeft (side).reduced (2, 0));
+        phrase_.setBounds (controls.removeFromLeft (compact ? 102 : 122).withSizeKeepingCentre (compact ? 102 : 122, 40));
         detail_->setBounds (foot.withLeft (controls.getX() + (compact ? 14 : 26)));
         locate_.setBounds (controls.removeFromRight (99).reduced (2, 1));
 

@@ -10,6 +10,7 @@
 #include "Diagnostics.h"            // the SETTINGS page's bundle preview needs Options
 #include "ErraSynthLookAndFeel.h"
 #include "ErraSynthTheme.h"
+#include "DemoTransport.h"
 #include "ImportReportPanel.h"
 #include "MascotPack.h"
 #include "ModDock.h"
@@ -246,6 +247,7 @@ namespace osui
     {
     public:
         explicit PresetBar (ErraSynthAudioProcessor& proc);
+        std::shared_ptr<DemoTransport> demoTransport() const { return demo_; }
         std::shared_ptr<PresetSelection> selection() const { return selection_; }
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -434,6 +436,8 @@ namespace osui
         //  The bar's trailing strip: empty at rest, and for four seconds after a
         //  load that failed or landed incomplete it says one word in the colour
         //  of how bad it was. See updateNotice.
+        std::shared_ptr<DemoTransport> demo_ { std::make_shared<DemoTransport> (proc_) };
+        DemoStop demoStop_;
         juce::Label notice_;
         juce::TextButton report_ { "REPORT" };
         juce::TextButton mascot_ { "MASCOT" };

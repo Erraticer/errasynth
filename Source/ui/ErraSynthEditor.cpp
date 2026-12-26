@@ -1783,6 +1783,8 @@ namespace osui
         report_.setTooltip ("Review the last import for missing or changed sounds");
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
+        addChildComponent (demoStop_);
+        demoStop_.onClick = [this] { demo_->stop(); refresh(); };
 
         // The faces last, once, for every button on the bar: they are the one
         // colour here that no slot can record (see barButtonFace), so they are
@@ -2197,6 +2199,19 @@ namespace osui
 
     void PresetBar::refresh()
     {
+        const bool playing = proc_.demoPreviewActive();
+        if (playing != demoStop_.isVisible())
+        {
+            demoStop_.setVisible (playing);
+            resized();
+            repaint (presetGroup_);
+        }
+        if (playing)
+        {
+            const auto data = proc_.presetDemo();
+            const auto ppq = proc_.demoPreviewPpq();
+            demoStop_.showProgress (data && ppq >= 0 ? DemoTransport::fraction (*data, ppq) : -1.f);
+        }
         const juce::String name = proc_.engine().getPresetName();
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);
@@ -2451,6 +2466,8 @@ namespace osui
         prev_.setBounds (presetField_.removeFromLeft (arrow));
         next_.setBounds (presetField_.removeFromRight (arrow));
         presetField_.reduce (kGap, 0);
+        if (demoStop_.isVisible())
+            demoStop_.setBounds (presetField_.removeFromLeft (58));
         preset_.setBounds (presetField_);
 
         r.removeFromLeft (kGapGroup);
@@ -7232,6 +7249,9 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
 ErraSynthEditor::~ErraSynthEditor()
 {
     ERRA_TRACE ("~ErraSynthEditor enter");
+    const auto* owner = proc_.getActiveEditor();
+    if (owner == this || (! owner && bar_.demoTransport()->requestedHere()))
+        bar_.demoTransport()->stop();
     stopTimer();
     tabs_.getTabbedButtonBar().removeChangeListener (this);
     setLookAndFeel (nullptr);
@@ -7739,7 +7759,7 @@ void ErraSynthEditor::buildPages()
     // ---- ROLL ---------------------------------------------------------------
     //  The step grid and its sequencer. Ahead of REC, because a take is
     //  something you record *of* the part you wrote.
-    rollPage_ = new osui::PianoRollPage (proc_);
+    rollPage_ = new osui::PianoRollPage (proc_, bar_.demoTransport());
     ostheme::tagSection ((*rollPage_), ostheme::SectionId::roll);
 
 #endif  // !ERRA_FX_ONLY -- nothing to record or sequence in an effect
@@ -7753,7 +7773,7 @@ void ErraSynthEditor::buildPages()
     //  where a user looks to see what is loaded. The two-level PopupMenu behind
     //  it stays: the page pays a 750 ms scan to open and a menu does not, so the
     //  menu is still the quick path for "one preset away from here".
-    presetsPage_ = new osui::PresetBrowserPage (proc_, bar_.selection());
+    presetsPage_ = new osui::PresetBrowserPage (proc_, bar_.selection(), bar_.demoTransport());
     presetsPage_->onImport = [this] { chooseAndImport(); };
     ostheme::tagSection ((*presetsPage_), ostheme::SectionId::presets);
 
@@ -8158,6 +8178,22 @@ void ErraSynthEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 //  claimed even when there is nothing to undo.
 bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
 {
+    // Escape bubbles here only after the page has declined it. Leave modal
+    // surfaces, editors and host shortcuts alone, including unmodified Space.
+    if (key == juce::KeyPress::escapeKey && proc_.demoPreviewActive())
+    {
+        const auto shown = [] (const auto& p) { return p && p->isVisible(); };
+        if (juce::Component::getCurrentlyModalComponent() || shown (settingsPanel_)
+            || shown (reportPanel_) || shown (startupCard_) || shown (skinDesigner_)
+            || shown (wtEditor_) || shown (zoneOverlay_) || shown (notesPanel_) || shown (valueEntry_))
+            return false;
+        for (auto* c = juce::Component::getCurrentlyFocusedComponent(); c; c = c->getParentComponent())
+            if (dynamic_cast<juce::TextEditor*> (c)) return false;
+        bar_.demoTransport()->stop();
+        bar_.refresh();
+        return true;
+    }
+
     const auto mods = key.getModifiers();
 
     //  Read once: this is the diagnostic that found the Ctrl+Z key code, and it
