@@ -60,6 +60,15 @@
 -  data["settings"] = settings_data;
 +  data["settings"] = std::move(settings_data);
    return data;
+@@ -209,7 +214,7 @@
+   for (const json& wavetable : wavetables) {
+     WavetableCreator* wavetable_creator = synth->getWavetableCreator(i);
+     wavetable_creator->jsonToState(wavetable);
+-    wavetable_creator->render();
++    // jsonToState already renders both native tables and legacy line sources.
+     i++;
+   }
+ }
 @@ -429,15 +434,52 @@
    }
  
