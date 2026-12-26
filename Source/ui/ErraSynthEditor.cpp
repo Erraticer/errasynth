@@ -1,6 +1,8 @@
 #include "ErraSynthEditor.h"
 #if JUCE_WINDOWS
 #include "AgentPanel.h"
+#elif JUCE_LINUX
+#include "LinuxAgentPanel.h"
 #endif
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include "../WavetableFileFormat.h" // errawt::pickerPattern - what the browser counts
@@ -3284,7 +3286,11 @@ namespace osui
         //  out of the row, SAVE BUNDLE is what the row is for. Three identical
         //  grey slabs said neither. The weight is resolved in refreshSkinColours().
         saveDiag_.getProperties().set ("primary", true);
+       #if JUCE_LINUX
+        openLogs_.setTooltip ("Open the log folder in the file manager");
+       #else
         openLogs_.setTooltip ("open the log folder in Explorer / Finder");
+       #endif
         saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
 
         openLogs_.onClick = [this]
@@ -3305,9 +3311,14 @@ namespace osui
         // SAVE BUNDLE opens the preview rather than a file chooser: what would go
         // into the archive is the thing that has to be agreed to before the file
         // naming, not after it.
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_LINUX
         agentButton_.onClick = [this] {
+           #if JUCE_LINUX
+            agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer(),
+                                                        ErraSynthAudioProcessor::erraSynthFactoryModulesDir());
+           #else
             agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer());
+           #endif
             agentPanel_->setBounds (card_.reduced (2));
             addAndMakeVisible (*agentPanel_);
             agentPanel_->toFront (true);
@@ -3453,6 +3464,12 @@ namespace osui
         //  state by changing its own label, the same trick the import badge uses.
         checkUpdates_.setLookAndFeel (&controls_);
         ostheme::skinColour (checkUpdates_, juce::TextButton::textColourOffId, osui::kBodyText, 0.75f);
+       #if JUCE_LINUX
+        checkUpdates_.setButtonText ("UPDATES OFF");
+        checkUpdates_.setTooltip ("This Linux test build has no update channel.");
+        checkUpdates_.setEnabled (false);
+        addAndMakeVisible (checkUpdates_);
+       #else
         checkUpdates_.onClick = [this]
         {
             //  A newer build is the only state in which the button's meaning is
@@ -3484,6 +3501,7 @@ namespace osui
                 if (safe != nullptr)
                     safe->checkForUpdates();
             });
+       #endif
     }
 
     //  Which page each panel belongs to, in the order they were added: the
@@ -4209,7 +4227,7 @@ namespace osui
             portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
             controlPort_.setBounds (portRow.removeFromLeft (120));
             portRow.removeFromLeft (Layout::blockGap);
-           #if JUCE_WINDOWS
+           #if JUCE_WINDOWS || JUCE_LINUX
             agentButton_.setBounds (portRow.removeFromRight (110));
            #endif
             controlPortNote_.setBounds (portRow);

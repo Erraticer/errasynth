@@ -3077,6 +3077,8 @@ def run_session(argv):
                     "Reuse this exact command prefix including port and ID. The patch is included. Append get_status for full details.",
                     "Append --describe TOOL for JSON arguments, or --guide design|frames|wavetable|feedback|full for instructions.",
                     "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
+                    "On Linux run the Python bridge with --session PORT ID wavetable --stdin and supply a JSON object."
+                    if sys.platform == "linux" else
                     "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
                     "For WAVs from supported audition, phrase or grid calls, add wavDir (existing absolute directory). For a WAV plus preset use export_result (pauses audio).",
                     "Success is exit code 0. Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
@@ -3143,12 +3145,20 @@ def main() -> int:
         print(json.dumps(_discovery(cli=True)))
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--skill" and sys.argv[2] in ("install", "remove", "status"):
+        if sys.platform == "linux" and not Path(__file__).with_name("agent_skill.py").is_file():
+            print("Use the Linux Settings panel to copy the MCP server configuration.", file=sys.stderr)
+            return 2
         import agent_skill
         return agent_skill.main(sys.argv[2])
     if sys.argv[1:] and sys.argv[1] in ("--skill", "--discover"):
         print("Use --discover or --skill install|status|remove", file=sys.stderr)
         return 2
     if sys.argv[1:] in (["--help"], ["-h"]):
+        if sys.platform == "linux":
+            print(f"ErraSynth Linux Bridge {SERVER_VERSION}. No arguments starts stdio MCP. "
+                  "Use --discover to list instances, then --session PORT INSTANCE_ID get_status. "
+                  "Copy the MCP configuration from Settings > AI AGENT.")
+            return 0
         print(f"ErraSynth Agent Bridge {SERVER_VERSION}. No arguments starts stdio MCP. --version prints Bridge version. "
               "Start with --discover for instances and the single-target patch, --skill install|status|remove for Codex. "
               + ("Use --draft --file PLAN.json for a new offline sound. " if draft.worker_path() else "")

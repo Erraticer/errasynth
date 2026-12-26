@@ -1,0 +1,139 @@
+name: ErraSynth Ubuntu index and DEMO test
+"on":
+  push:
+    branches: [ci/linux-0424-index]
+permissions: {}
+concurrency:
+  group: erra-linux-0424-index
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-index' && github.event.created == true && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CC: clang
+      CXX: clang++
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_ALLOW_PROTOCOL: https
+      VST3: 'true'
+    steps:
+      - name: Check platform and prepare disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl binutils pkg-config \
+            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
+      - name: Fetch the selected public commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export HOME="$(mktemp -d "$RUNNER_TEMP/fetch.XXXXXXXX")"
+          git init -q
+          git fetch -q --no-tags --depth=8 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA" refs/tags/v0.4.23:refs/tags/v0.4.23
+          git sparse-checkout set --no-cone '/*' '!/site/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/lib/' '!/resources/models/'
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "e05211ed877e09834d257bedeb6a4239fce0848f"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "0de232443dd73da0b4e76ff07336aa58a6ea7339"
+          test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime/lib
+          test ! -e resources/models && test ! -e site
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD~7)" = "$(git rev-parse 'refs/tags/v0.4.23^{commit}')"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          grep -Fxq 'project(ErraSynth VERSION 0.4.23)' CMakeLists.txt
+      - name: Compile and verify ELF files
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          run=$(mktemp -d "$RUNNER_TEMP/linux.XXXXXXXX")
+          export HOME="$run/home" TMPDIR="$run/tmp" XDG_CONFIG_HOME="$run/config" XDG_CACHE_HOME="$run/cache" XDG_DATA_HOME="$run/data"
+          mkdir -p "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+          unset ERRA_MODULE_KIT_NPM_CACHE ERRA_WASMTIME_DIR JUCE_PATH VITAL_SRC
+          python3 -I -B scripts/linux_smoke/kit_check.py "$run/模块 test" | tee -a "$GITHUB_STEP_SUMMARY"
+          flags=(--jobs 3)
+          if [[ $VST3 == true ]]; then flags+=(--vst3); fi
+          rc=0
+          xvfb-run -a python3 -I -B scripts/linux_first.py --output "$run" "${flags[@]}" >"$run/build.log" 2>&1 || rc=$?
+          python3 -I -B - "$run" "$rc" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, re, sys
+          run = pathlib.Path(sys.argv[1])
+          data = {"exit":int(sys.argv[2]), "stage":"bootstrap", "native_audio":"pending", "host":"pending"}
+          for path in run.glob("erra-linux-*/status.json"):
+              meta = json.loads(path.read_bytes())
+              for key in ("stage", "status", "Standalone", "VST3"):
+                  if key in meta:
+                      data[key] = meta[key]
+          log = (run/"build.log").read_text(errors="replace")
+          hit = re.search(r'([A-Za-z0-9_.-]+[.](?:h|cpp|cc|hpp):[0-9]+:[0-9]+): (?:fatal )?error:', log)
+          if hit:
+              data["first_error"] = hit[1]
+          print("```json\n" + json.dumps(data, indent=2) + "\n```")
+          PY
+          if (( rc )); then
+            tail -n 70 "$run/build.log" | sed 's/^/  /'
+            python3 -I -B - "$run" <<'PY'
+          from pathlib import Path
+          import json, re, sys
+          root = Path(sys.argv[1])
+          stage = next((json.loads(p.read_text()).get('stage') for p in root.glob('erra-linux-*/status.json')), 'bootstrap')
+          lines = (root/'build.log').read_text(errors='replace').splitlines()
+          compiler = [i for i, line in enumerate(lines) if re.search(r"error:|undefined reference", line) and not line.startswith("subprocess.")]
+          errors = compiler or [i for i, line in enumerate(lines) if re.search(r'(?:fatal )?error:|Error at |Error:|undefined reference|not found|FAILED:|Killed', line, re.I)]
+          if errors:
+              excerpt = ' | '.join(lines[i][:300] for i in errors[:5])
+              if compiler:
+                  excerpt += ' | ' + ' | '.join(x[:280] for x in lines[compiler[0]+1:compiler[0]+18] if 'note:' in x)
+          else:
+              excerpt = ' | '.join(line[:300] for line in lines[-6:])
+          print('::error title=Linux build failed::' + str(stage) + ' ' + excerpt.replace('%','%25').replace('\r','%0D').replace('\n','%0A'))
+          PY
+          fi
+          if (( rc )); then exit "$rc"; fi
+          shopt -s nullglob
+          dirs=("$run"/erra-linux-*/)
+          [[ ${#dirs[@]} == 1 ]]
+          for elf in "${dirs[0]}build/ErraSynth_artefacts/Release/Standalone/ErraSynth" \
+                     "${dirs[0]}build/ErraSynth_artefacts/Release/VST3/ErraSynth.vst3/Contents/x86_64-linux/ErraSynth.so"; do
+            echo "ELF dependencies for $(basename "$elf")" | tee -a "$GITHUB_STEP_SUMMARY"
+            LC_ALL=C readelf -d "$elf" | awk '/NEEDED/ {print $NF}' | tee -a "$GITHUB_STEP_SUMMARY"
+            LC_ALL=C ldd "$elf" > "$run/linked.txt"
+            if grep -q 'not found' "$run/linked.txt"; then echo "::error::Missing shared library"; exit 1; fi
+          done
+          export CMAKE_BUILD_PARALLEL_LEVEL=2
+          deps="${dirs[0]}"
+          cmake -S scripts/linux_smoke/tide -B "$run/tide" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DJUCE_PATH="${deps}JUCE" -DWASMTIME_DIR="${deps}wasmtime" -DWASMTIME_LIB="${deps}wasmtime/lib/libwasmtime.a"
+          cmake --build "$run/tide" --target TideCheck --parallel 2
+          xvfb-run -a "$run/tide/TideCheck_artefacts/Release/TideCheck" "$run/模块 test/faust/out" | tee -a "$GITHUB_STEP_SUMMARY"
+          cmake -S scripts/linux_smoke/host -B "$run/player" -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_PATH="${dirs[0]}JUCE"
+          cmake --build "$run/player" --target ErraLinuxHost --parallel 2
+          export ERRA_SMOKE_HOST="$run/player/ErraLinuxHost_artefacts/Release/ErraLinuxHost"
+          test -x "$ERRA_SMOKE_HOST"
+          bash scripts/linux_smoke/run-xvfb.sh "${dirs[0]}" both "$run" >"$run/smoke.log" 2>&1 || rc=$?
+          python3 -I -B - "$run" "$rc" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          reports = list(root.glob('linux-smoke-*/summary.json'))
+          if len(reports) != 1:
+              print("::error title=Linux check::No single result from Xvfb")
+              sys.exit(1)
+          result = json.loads(reports[0].read_bytes())
+          proof = {k: {name: result.get(k, {}).get(name) for name in ('result','stage','reason')} for k in ('Standalone','VST3')}
+          proof.update(result=result.get('result'), stage=result.get('stage'), real_device='pending', DAW='pending', native_wayland='pending')
+          print("```json\n" + json.dumps(proof, indent=2) + "\n```")
+          if int(sys.argv[2]) or proof['result'] != 'passed' or any(proof[k]['result'] != 'passed' for k in ('Standalone','VST3')):
+              print('::error title=Linux runtime check::' + json.dumps(proof))
+              sys.exit(1)
+          PY
+          python3 -I -B scripts/linux_smoke/candidate.py "$run" "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q '^build ErraPresetIndex:' "$deps/build/build.ninja"; then exit 1; fi
+          cmake --build "$deps/build" --target ErraLinuxIndex ErraLiveDemoTest --parallel 2
+          timeout -k 10s 600s xvfb-run -a python3 -I -B scripts/linux_smoke/regression.py "$deps/build" "$run" | tee -a "$GITHUB_STEP_SUMMARY"

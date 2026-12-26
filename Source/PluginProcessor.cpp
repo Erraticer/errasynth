@@ -95,7 +95,7 @@
  #include <windows.h>
 #endif
 
-#if JUCE_MAC
+#if JUCE_MAC || JUCE_LINUX
  #include <dlfcn.h>     // dladdr - which file is this code in (erraSynthFactoryModulesDir)
 #endif
 
@@ -3134,7 +3134,9 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     // Reentrant by construction, not by luck: the seeding exchanges its own
     // once-only flag before it asks for this folder, so the inner call returns
     // immediately and the outer call then finds `dir` already resolved.
+   #if ! JUCE_LINUX
     ensureFactorySkin();
+   #endif
 
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
@@ -3222,6 +3224,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
                 return juce::File (juce::String (path))
                            .getParentDirectory()
                            .getChildFile ("Modules");
+        }
+#elif JUCE_LINUX
+        // The host executable is not the VST3 bundle. Only use the loaded image.
+        if (juce::JUCEApplicationBase::isStandaloneApp())
+            return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                       .getSiblingFile ("Modules");
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info)
+            && info.dli_fname && info.dli_fname[0] == '/')
+        {
+            const auto contents = juce::File (juce::String::fromUTF8 (info.dli_fname))
+                                      .getParentDirectory().getParentDirectory();
+            if (contents.getFileName() == "Contents")
+                return contents.getChildFile ("Resources").getChildFile ("Modules");
         }
 #elif JUCE_MAC
         // dladdr is the macOS answer to GetModuleHandleEx: hand it an address
@@ -3766,16 +3782,14 @@ namespace
         juce::int64 modifiedMs = 0;
     };
 
-    //  Forward slashes, lower case.  The two paths being compared come from
-    //  different places - a root as the settings or the default spelled it, a
-    //  link target as the filesystem resolved it - and on Windows one side is
-    //  '\' while the other may not be.  Comparing without folding them is the
-    //  same mistake that made every '..' climb look like an escape in the
-    //  wavetable resolver, where Python could not see it and the real machine
-    //  could.
+    // Preserve distinct native names on case-sensitive volumes.
     juce::String canonicalPath (const juce::File& f)
     {
+       #if JUCE_LINUX
+        return f.getFullPathName();
+       #else
         return f.getFullPathName().replaceCharacter ('\\', '/').toLowerCase();
+       #endif
     }
 
     //  File::getRelativePathFrom() parses both paths and walks their parent
@@ -3790,7 +3804,11 @@ namespace
         const auto full = file.getFullPathName();
         const auto rootFull = root.getFullPathName();
 
+       #if JUCE_LINUX
+        if (! full.startsWith (rootFull + "/"))
+       #else
         if (! full.startsWithIgnoreCase (rootFull))
+       #endif
             return file.getRelativePathFrom (root);      // not under it: ask properly
 
         auto rest = full.substring (rootFull.length());
@@ -3942,7 +3960,11 @@ namespace
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
+                  #if JUCE_LINUX
+                   .getChildFile ("fxp-meta-exact.json");
+                  #else
                    .getChildFile ("fxp-meta.json");
+                  #endif
     }
 
     // Serialize cache-file access across simultaneous library requests.
@@ -4064,7 +4086,7 @@ namespace
     std::vector<PresetEntry> scanPresetLibraryNow (
         const juce::String& key,
         const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-        int gen, bool menuOnly);
+        int gen, bool menuOnly, bool reread = false);
 }
 
 //  At global scope, not with the table: a member of a class can only be defined
@@ -4090,6 +4112,15 @@ bool ErraSynthAudioProcessor::isPresetStyle (const juce::String& style)
 
 std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool menuOnly)
 {
+   #if JUCE_LINUX
+    return scanPresetLibraryLinux (menuOnly, false);
+}
+
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibraryLinux (bool menuOnly, bool reread)
+{
+   #else
+    constexpr bool reread = false;
+   #endif
     const auto roots = presetRoots();
 
     juce::String key;
@@ -4104,14 +4135,14 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
         const juce::ScopedLock sl (c.lock);
         gen = c.generation.load();
 
-        if (c.key == key && (menuOnly || ! c.menuOnly)
+        if (! reread && c.key == key && (menuOnly || ! c.menuOnly)
             && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
             return c.entries;
     }
 
     // The request owns all disk work. No file opens or metadata workers
     // remain for the host to drain on editor close or JUCE shutdown.
-    return scanPresetLibraryNow (key, roots, gen, menuOnly);
+    return scanPresetLibraryNow (key, roots, gen, menuOnly, reread);
 }
 
 namespace
@@ -4130,7 +4161,7 @@ namespace
 std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     const juce::String& key,
     const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-    int gen, bool menuOnly)
+    int gen, bool menuOnly, bool reread)
 {
     //  One flat list of what the walk found, tagged with the root each file came
     //  from.  The assembly can no longer happen during the walk itself: the
@@ -4168,9 +4199,10 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     //  The metadata cache, read once per scan. `metaSeen` is rebuilt from what
     //  this scan actually finds, so a deleted preset drops out of the cache
     //  instead of lingering in it for ever.
-    const auto metaCache = menuOnly ? decltype (loadMetaCache()){} : loadMetaCache();
+    // A manual refresh must see edits even when size and mtime survived a copy.
+    const auto metaCache = (menuOnly || reread) ? decltype (loadMetaCache()){} : loadMetaCache();
     std::map<juce::String, MetaCacheEntry> metaSeen;
-    bool metaCacheDirty = false;
+    bool metaCacheDirty = reread;
 
     //  The entries whose metadata is not in the cache, by index into `out`, and
     //  the key each answer is written back under.  Two vectors rather than a map

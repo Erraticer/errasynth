@@ -648,7 +648,7 @@ namespace ossample
 
         //  Same cap as the wavetable drop: the analysis is O(n log n) on an FFT
         //  of the whole signal, and a half-hour file would hold the caller.
-        const int numSamples = (int) juce::jmin<juce::int64> (reader->lengthInSamples,
+        const int numSamples = (int) std::min<juce::int64> (reader->lengthInSamples,
                                                               (juce::int64) (1 << 24));
         juce::AudioBuffer<float> buffer ((int) reader->numChannels, numSamples);
         buffer.clear();

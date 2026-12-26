@@ -1394,6 +1394,9 @@ public:
     // The preset bar only needs file names, paths and ordering. Full
     // browser requests still read metadata and refresh the disk cache.
     static std::vector<PresetEntry> scanPresetLibrary (bool menuOnly = false);
+   #if JUCE_LINUX
+    static std::vector<PresetEntry> scanPresetLibraryLinux (bool menuOnly, bool reread);
+   #endif
 
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.
