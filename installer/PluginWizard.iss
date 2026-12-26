@@ -1,7 +1,12 @@
 // Common to synth and FX. Each product keeps its existing AppId and VST2 key.
 var
+  HostLoaded: String;
+#ifdef NoVst2
+  LegacyBase: String;
+#else
   Vst2Page: TInputDirWizardPage;
-  HostLoaded, Vst2HintSource: String;
+  Vst2HintSource: String;
+#endif
 
 function ProgramsBase(Param: String): String;
 begin
@@ -24,6 +29,7 @@ begin
   Result := ExpandConstant('{autodesktop}');
 end;
 
+#ifndef NoVst2
 function Vst2BaseDir(Param: String): String;
 begin
   Result := Trim(Vst2Page.Values[0]);
@@ -108,6 +114,7 @@ begin
   else
     Result := ExpandConstant('{localappdata}\Programs\Common\VST2');
 end;
+#endif
 
 function ExistingInstall: Boolean;
 begin
@@ -115,6 +122,7 @@ begin
     ExpandConstant('{#SetupSetting("AppId")}') + '_is1');
 end;
 
+#ifndef NoVst2
 procedure InitializeWizard;
 var
   Previous, Folder: String;
@@ -145,11 +153,36 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := (PageID = Vst2Page.ID) and not WantVst2;
 end;
+#endif
+
+#ifdef NoVst2
+procedure InitializeWizard;
+begin
+  // Carry the saved value verbatim. Do not probe DAW settings or invent a path.
+  LegacyBase := GetPreviousData('{#Vst2Key}', '');
+end;
+
+function OverlapsLegacy(Path: String): Boolean;
+var
+  OldDir, NewDir: String;
+begin
+  // Also reject an old plug-in folder selected directly via /DIR, even if
+  // a pre-components installer left no usable previous-data entry.
+  Result := FileExists(AddBackslash(Path) + '{#AppName}.dll');
+  if Result or (LegacyBase = '') then Exit;
+  OldDir := Uppercase(AddBackslash(ExpandFileName(AddBackslash(LegacyBase) + '{#AppName}')));
+  NewDir := Uppercase(AddBackslash(ExpandFileName(Path)));
+  Result := (Pos(OldDir, NewDir) = 1) or (Pos(NewDir, OldDir) = 1);
+end;
+#endif
 
 function HasFormat: Boolean;
 begin
   Result := WizardIsComponentSelected('standalone') or
-            WizardIsComponentSelected('vst3') or WantVst2;
+            WizardIsComponentSelected('vst3');
+#ifndef NoVst2
+  Result := Result or WantVst2;
+#endif
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -166,7 +199,11 @@ procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   // Inno remembers selected components separately. Keep the last usable path
   // so switching a format off and back on does not discard a custom location.
+#ifdef NoVst2
+  if LegacyBase <> '' then SetPreviousData(PreviousDataKey, '{#Vst2Key}', LegacyBase);
+#else
   SetPreviousData(PreviousDataKey, '{#Vst2Key}', Vst2BaseDir(''));
+#endif
 end;
 
 function Vst3Binary(const Folder: String): String;
@@ -210,7 +247,9 @@ end;
 function Locations: String;
 begin
   Result := LocationLine('vst3', 'VST3', Vst3Dir('') + '\{#AppName}.vst3') +
+#ifndef NoVst2
             LocationLine('vst2', 'VST2', AddBackslash(Vst2BaseDir('')) + '{#AppName}') +
+#endif
             LocationLine('standalone', CustomMessage('Standalone'), ExpandConstant('{app}\{#AppExeName}'));
 #ifdef HasBridge
   Result := Result + LocationLine('bridge', 'Agent Bridge', ExpandConstant('{app}\AgentBridge'));
@@ -221,6 +260,9 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
   MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
   Result := Vst3Advice() + Locations() + NewLine + MemoDirInfo + NewLine + MemoTasksInfo;
+#ifdef NoVst2
+  Result := CustomMessage('LegacyNotice') + NewLine + Result;
+#endif
   if ExistingInstall then
     Result := CustomMessage('KeepOld') + NewLine + Result;
 end;
@@ -270,7 +312,11 @@ begin
   Memo.ScrollBars := ssVertical;
   Memo.WordWrap := True;
   Text := Locations() + Vst3Advice();
+#ifdef NoVst2
+  if WizardIsComponentSelected('vst3') then
+#else
   if WizardIsComponentSelected('vst3') or WantVst2 then
+#endif
     Text := CustomMessage('Rescan') + #13#10 + Text;
   Memo.Text := Text;
 end;

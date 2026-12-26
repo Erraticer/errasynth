@@ -6,7 +6,7 @@
 
 ErraSynth Sessions
 ------------------
-勾选安装预设后，安装器会把 420 份含 MIDI 的预设添加到当前账户的内容库。
+勾选安装预设后，安装器会把含 MIDI 的预设添加到当前账户的内容库。
 在 PRESETS 查找 ErraSynth Sessions。已有同名文件会保留。导入中断或要给
 另一账户添加预设时，用目标账户普通权限运行安装目录里的 Sessions\AddSessions.exe。
 请编辑个人库中的副本。程序目录中的模板会在升级时更新，卸载时移除。
@@ -52,13 +52,10 @@ Windows 合成器首次安装默认勾选 Agent Bridge 和当前用户技能注�
                 Contents\，而 Contents\x86_64-win\Modules\ 必须留在主程序
                 旁边，否则出厂效果器会消失。
 
-  VST2 插件     仅在选中 VST2 时安装。它被放进那个目录下的
-                ErraSynth\ 子目录，连同它需要的 Modules\。
-                （FL Studio：选项 > 文件设置 —— 确认那个目录在 VST 搜索
-                路径里，然后重新扫描。）
+  VST2  仅在安装器提供并选中时安装。旧工程请保留原插件及其整个目录。
 
   MSVC 运行库     MSVCP140.dll、VCRUNTIME140.dll 和 VCRUNTIME140_1.dll 就放在
-                每个主程序旁边 —— 三种格式各自带一份。请不要删：Windows 会
+                每个主程序旁边 —— 已装格式各自带一份。请不要删：Windows 会
                 从插件自己的目录加载它们，正因如此，即使这台机器从没装过
                 Visual C++ 运行库，本版本也照样能用。它们不是垃圾文件，
                 也不是残留。
@@ -121,10 +118,10 @@ ErraSynth 是 GNU GPL 第 3 版下的自由软件。它内嵌 JUCE 8（AGPLv3）
   licences\NOTICE.md      其余全部，逐组件列出
   SOURCE.md               本构建对应的源码从哪来
 
-界面使用小米的 MiSans Latin 绘制（版权所有 (c) 2020-2024 北京小米移动软件
-有限公司），按小米的字体许可使用 —— 完整条款见 licences\MiSans-LICENSE.txt。
-另随附一款 Lato（SIL OFL 1.1），可由皮肤切换使用。两款字体都不作为独立
-文件安装，而是编进了可执行文件。
+界面使用 Lato 常规和粗体，中文等缺少的字形由系统字体提供。
+程序与插件内嵌的 Lato、Montserrat 使用 SIL 开放字体许可 1.1，
+Droid Sans Mono 使用 Apache 许可 2.0。
+署名及许可全文见 licences\NOTICE.md、licences\OFL-1.1.txt 和 licences\Apache-2.0.txt。
 
 分发这个目录就意味着要一并分发那些许可 —— 请把 licences\ 目录留在原处。
 

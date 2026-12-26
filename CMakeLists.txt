@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.23)
+project(ErraSynth VERSION 0.4.24)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -182,28 +182,18 @@ endif()
 add_subdirectory("${ERRA_JUCE_DIR}" JUCE)
 
 # ---- plugin formats ----
-#   Windows: VST3 + a plain .dll VST2 + standalone.
+#   Windows: VST3 and standalone. Local VST2 builds require explicit opt-in.
 #   macOS:   VST3 + AU + standalone, and deliberately no VST2 - new hosts there
 #            read VST3 and Logic/GarageBand read AU only, so a plain .dll would
 #            reach nothing, and leaving it out also keeps Steinberg's
 #            non-redistributable headers out of the macOS bundle.
 set(ERRA_PLUGIN_FORMATS VST3 AU Standalone)
+option(ERRA_BUILD_VST2 "Enable local VST2 targets when SDK headers are available" OFF)
 set(ERRA_VST2_ENABLED OFF)   # macOS: no VST2 by design; Windows sets it below
 
-if(NOT APPLE)
-    # ---- VST2 SDK (for the plain-.dll build) ----
-    # JUCE stopped bundling the VST2 interface headers in 5.4.0 and Steinberg no longer
-    # licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  That call
-    # creates the `juce_vst2_sdk` target, which is the only thing that makes FORMATS
-    # accept VST below.  MUST come before juce_add_plugin.
-    # See third_party/vst2sdk/README.md - do NOT publish those headers.
-    #
-    # The headers are gitignored, so a fresh clone has the directory but not the three
-    # files.  Detecting them here - instead of making VST2 an option whose default is
-    # either ON (fresh clone fails to configure) or OFF (this machine loses its .dll)
-    # - means one tree builds correctly in both cases: the developer who has the SDK
-    # gets all three formats with no extra flag, and the one who does not gets VST3 +
-    # Standalone and a message saying what is missing.  This is the public-clone path.
+if(NOT APPLE AND ERRA_BUILD_VST2)
+    # Register a developer-supplied SDK before juce_add_plugin. The headers
+    # stay outside Git and release packages. See third_party/vst2sdk/README.md.
     set(ERRA_VST2_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk/pluginterfaces/vst2.x")
     if(EXISTS "${ERRA_VST2_HEADERS}/aeffect.h" AND EXISTS "${ERRA_VST2_HEADERS}/aeffectx.h")
         juce_set_vst2_sdk_path("${CMAKE_CURRENT_SOURCE_DIR}/third_party/vst2sdk")
@@ -579,10 +569,7 @@ message (STATUS "ErraSynth build stamp: ${ERRA_GIT_COMMIT}${ERRA_GIT_DIRTY_NAME}
 target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # ---- binary resources the interface needs (fonts, icons, presets, tunings, skin) ----
-# Vital's GUI loads these through BinaryData::* symbols. The symbol name is derived
-# from the filename by *deleting* characters outside [A-Za-z0-9_] after mapping
-# space and '.' to '_' - so "Lato-Light.ttf" becomes `LatoLight_ttf`, which is what
-# the interface code refers to. Keep the original filenames; do not "fix" the hyphens.
+# List UI weights and Vital look-and-feel dependencies explicitly.
 #
 # resources/presets/ is the factory preset library.  The plugin writes it into the
 # user's own Documents\ErraSynth\Presets on first run (ensureFactoryPreset in
@@ -595,12 +582,22 @@ target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/genera
 #  beside it is the shell icon juceaide builds, and the *_source.png is the
 #  working file the icon was cut from, neither of which any code wants.
 file(GLOB ERRA_SYNTH_RESOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
+list(APPEND ERRA_SYNTH_RESOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Lato-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Lato-Bold.ttf"
+    # Also referenced by Vital's Fonts constructor in interface_look_and_feel.cpp.
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Lato-Light.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Montserrat-Light.otf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Montserrat-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/DroidSansMono.ttf"
+    # Keep the corresponding licence texts embedded as well as packaged.
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Apache-2.0.txt")
 
 # ---- the AI agent's knowledge: its persona and the documents it can load ----
 #
@@ -1372,28 +1369,8 @@ endforeach ()
 #     mandatory rather than optional, which is what the BusesProperties change in
 #     PluginProcessor.cpp pairs with.
 #
-# Standalone only for now.  VST3/VST come once the shell is known to load and
-# pass audio; building three formats to discover a compile error three times is
-# the wrong order.
-# Standalone and VST3 first.  The standalone is the fastest smoke test (no host
-# to install into); VST3 is what the P1 acceptance criteria actually need - a
-# plugin with an input bus has to be loaded by something that can feed it.
-#
-# VST2 followed, and for a host-side reason rather than an audio one: FL Studio
-# only searches for .vst3 inside the paths it has registered as VST3 paths
-# (plugclass=7 in HKCU\Software\Image-Line\Shared\Plugin search paths\List), and
-# all three of those live under C:\Program Files, which needs elevation to write
-# to.  Its plugclass=0 folders are on the user's own drives, and a plain .dll
-# dropped in one loads with no privileges at all - so this build is also the
-# only one that can be installed on this machine without a UAC prompt.
 if(ERRA_FX_PLUGIN)
-    # Same three formats as the synth on each platform: VST3 + VST2 + standalone
-    # on Windows, VST3 + AU + standalone on macOS.
-    #
-    # VST2 stays Windows-only for the reason given at the top of the file: the
-    # vendored VST2 SDK is registered under `if(NOT APPLE)`, so asking for VST on
-    # a Mac would fail the configure instead of producing an artefact.
-    #
+    # Match the instrument's platform formats and local VST2 opt-in.
     # AU is not optional on macOS.  Logic Pro and GarageBand read Audio Units and
     # nothing else, so without it the FX product simply does not exist for them -
     # and because AU_MAIN_TYPE below was already declared, nothing looked wrong:
@@ -1603,6 +1580,10 @@ if(WIN32)
         endif()
     endforeach()
     erra_processor_probe(ErraDraft tools/draft_worker.cpp)
+    foreach(helper IN ITEMS ErraPresetIndex ErraDraft)
+        configure_file(cmake/ErraHelper.rc.in "${CMAKE_CURRENT_BINARY_DIR}/${helper}.rc" @ONLY)
+        target_sources(${helper} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${helper}.rc")
+    endforeach()
 endif()
 if(MSVC)
     # This probe instantiates the AI page and its undo planner alongside the browser tests.

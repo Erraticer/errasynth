@@ -1,5 +1,6 @@
 """Build the Windows stdio bridge with an isolated Python + PyInstaller."""
 import argparse
+from bridge_version import write_version
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ def build(dest, worker=None):
         stage = Path(tmp)
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--onedir", "--console", "--noupx",
+            "--version-file", str(write_version(root, stage)),
             "--name", "ErraSynthBridge", "--log-level", "WARN",
             "--distpath", str(stage), "--workpath", str(stage / "work"),
             "--specpath", str(stage), "--icon", str(root / "resources/branding/ErraSynth.ico"),

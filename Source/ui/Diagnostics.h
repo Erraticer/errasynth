@@ -361,14 +361,7 @@ namespace diagnostics
         s << field ("ui scale", juce::String (UiSettings::get().uiScale(), 2));
         s << field ("theme", UiSettings::get().themeName());
 
-        //  MiSans's licence allows embedding only if the software says that it
-        //  does, and these two lines are where it says so - see NOTICE.md and
-        //  resources/fonts/MiSans-LICENSE.txt. They name whichever family is in
-        //  force, because a skin can switch the typeface and a summary that
-        //  credited MiSans while drawing Lato would be the one wrong statement
-        //  in a file whose whole job is to be accurate. They sit next to the
-        //  theme because both are "what this window looks like", which is the
-        //  first thing to rule out when a report says the interface looks wrong.
+        // Report the resolved family, including for legacy skin preferences.
         s << field ("typeface", uifont::currentLabel() + " (" + uifont::currentId() + ")");
         //  The size correction, because "the text is too big / too small" is a
         //  report this file is asked to settle, and the number that decides it

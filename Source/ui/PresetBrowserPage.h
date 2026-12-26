@@ -1411,7 +1411,14 @@ namespace osui
                                                         const juce::String& text,
                                                         float maxWidth)
     {
-        if (text.isEmpty() || font.getStringWidthFloat (text) <= maxWidth)
+        // Font::getStringWidthFloat measures the primary face only. Use the
+        // same fallback glyphs as drawText so mixed-script suffixes survive.
+        const auto widthOf = [&font] (const juce::String& s)
+        {
+            return juce::GlyphArrangement::getStringWidth (font, s);
+        };
+
+        if (text.isEmpty() || widthOf (text) <= maxWidth)
             return text;
 
         //  From a code point rather than a literal, for the reason the middle
@@ -1433,7 +1440,7 @@ namespace osui
         {
             const auto leaf = parts[parts.size() - 1];
             const auto gap  = "/" + ellipsis + "/";
-            const auto gapAndLeaf = font.getStringWidthFloat (gap + leaf);
+            const auto gapAndLeaf = widthOf (gap + leaf);
 
             //  The head gets a fixed share of the width, not everything the leaf
             //  leaves over. Given the leftover, two folders in the same library
@@ -1444,11 +1451,11 @@ namespace osui
             //  whole instead of being cut short to make room it does not need.
             const auto room = juce::jmin (maxWidth * 0.48f, maxWidth - gapAndLeaf);
 
-            if (room > font.getStringWidthFloat (ellipsis))
+            if (room > widthOf (ellipsis))
             {
                 //  Whole segment when it fits, otherwise a tail-cut of it: a
                 //  library is recognised from its start, unlike a leaf.
-                if (font.getStringWidthFloat (parts[0]) <= room)
+                if (widthOf (parts[0]) <= room)
                     return parts[0] + gap + leaf;
 
                 int lo = 1, hi = parts[0].length();
@@ -1458,7 +1465,7 @@ namespace osui
                 {
                     const int mid = (lo + hi) / 2;
 
-                    if (font.getStringWidthFloat (parts[0].substring (0, mid) + ellipsis)
+                    if (widthOf (parts[0].substring (0, mid) + ellipsis)
                           <= room)
                     {
                         best = mid;
@@ -1489,7 +1496,7 @@ namespace osui
             const auto candidate = text.substring (0, head) + ellipsis
                                      + text.substring (text.length() - tail);
 
-            if (font.getStringWidthFloat (candidate) <= maxWidth)
+            if (widthOf (candidate) <= maxWidth)
             {
                 best = candidate;
                 lo = keep + 1;
@@ -2113,11 +2120,7 @@ namespace osui
                 g.drawText (style, styleCell, juce::Justification::centredLeft, true);
             }
 
-            //  The name keeps the plain face even when it is the loaded one.
-            //  valueFont() is MiSans Heavy, which is cut for headings: at this
-            //  height its stems touch and the row it marks reads as smudged
-            //  rather than as emphasised. The 2px bar on the leading edge and the
-            //  tinted row behind it already say "this is the one".
+            // The leading bar and row tint identify the loaded preset.
             g.setFont (labelFont (metrics::kFontTitle));
             g.setColour (loaded ? kBodyText : kBodyText.withAlpha (0.9f));
             g.drawText (elideMiddle (g.getCurrentFont(), leafName (e.name), (float) nameCell.getWidth() - 3.0f),
@@ -2199,7 +2202,7 @@ namespace osui
         auto area = getLocalBounds().reduced (0, 4);
         if (owner_.locate_.isVisible()) area.removeFromRight (104);
         const auto caption = labelFont (11.0f);
-        const auto title = valueFont (13.0f);
+        const auto title = uifont::font (14.75f, true);
         const auto& selection = *owner_.selection_;
         const auto name = entry ? leafName (entry->name) : selection.name();
         if (name.isEmpty() && owner_.error_.isEmpty())

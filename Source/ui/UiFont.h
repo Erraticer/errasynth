@@ -14,56 +14,15 @@
 //  UiFont - the faces the interface draws with, and the one place a family is
 //  chosen.
 //
-//  History, because it explains the shape. Until 2026-10-17 every string was
-//  drawn in whatever the platform calls its default sans-serif: not one of the
-//  ~140 font constructions in Source/ named a family, so
-//  `juce::FontOptions (10.0f)` became "<Sans-Serif>" and DirectWrite answered
-//  with Arial. resources/fonts/ had carried Lato and Montserrat since the fork,
-//  but nothing referenced their BinaryData symbols - they were compiled in and
-//  never drawn. The first fix swept all of it through a single `font()` call;
-//  this file is the second pass, which turned that single entry point into a
-//  *table*, so a skin can say which family it wants.
-//
-//  Where the choice is written
-//  ---------------------------
-//  In the skin: `style.font` in a .erratheme file. An unrecognised name falls
-//  back to the default family rather than to nothing, which is the same
-//  contract a mistyped colour already has. ERRA_SYNTH_FONT=<id> overrides it
-//  for one process, so two families can be photographed without editing a skin
-//  and without touching settings.json.
+//  style.font and ERRA_SYNTH_FONT still accept legacy IDs. They resolve to
+//  bundled Lato without modifying the stored preference or loading font files.
 //
 //  The first editor selects the family at startup. Live skin changes refresh
 //  the active family and cached labels and single-line fields in each editor.
 //
-//  Why no CJK face
-//  ---------------
-//  MiSans Latin is Xiaomi's Latin-only subset (213 KB per weight against a
-//  23 MB binary) and Lato is Latin-only by definition. A CJK face is 10-19 MB,
-//  so Chinese is left to the platform. JUCE replaces glyphs missing from the
-//  main typeface by walking setPreferredFallbackFamilies() and then the system
-//  fallback - and fallback is on by default (juce_Font.h:198). The names below
-//  are not load-bearing; they exist so that Windows does not answer Chinese in
-//  a serif face, which it otherwise does.
-//
-//  Why each weight is its own Typeface::Ptr
-//  ----------------------------------------
-//  MiSans does not use the OpenType weight scale: its Regular is 330 and its
-//  Heavy is 700, where the spec expects 400 and 700. Asking JUCE for
-//  "MiSans Latin" + bold searches by name and style and finds whatever Windows
-//  registered, not what is compiled in here. Handing over the faces as pointers
-//  skips the lookup, which is why bold is a second Typeface::Ptr and not a
-//  style flag - and why every family in the table has to name both, even when
-//  the two happen to be the same file.
-//
-//  Licence
-//  -------
-//  MiSans is free for commercial use and may be embedded, on the condition that
-//  the software names MiSans as a typeface (Xiaomi's FAQ, hyperos.mi.com/font/faq).
-//  It is NOT under the OFL, and its download ships with no licence text of its
-//  own. resources/fonts/MiSans-LICENSE.txt is that text. Lato is under the SIL
-//  OFL 1.1 (resources/fonts/OFL.txt). pack-release.sh copies both into every
-//  release's licences/ folder, and the Diagnostics page names the family in
-//  force, which is the in-software half of the MiSans requirement.
+//  Lato is embedded as two separate faces. Missing CJK glyphs are resolved
+//  through the existing ordered fallback list and then by the platform.
+//  Keep the bundled face credit in sync with the Diagnostics page.
 // ============================================================================
 namespace osui::uifont
 {
@@ -86,37 +45,17 @@ namespace osui::uifont
         int         regularSize;
         const void* bold;
         int         boldSize;
-        // The credit this family's licence asks for, printed by the Diagnostics
-        // page. It is a field rather than a constant next to the Diagnostics
-        // code because only the family in force has to be credited - printing
-        // MiSans's notice while drawing Lato would be a false statement in a
-        // file whose whole job is to be accurate.
+        // Credit the resolved family in Diagnostics.
         const char* notice;
     };
 
-    /** Every family the binary carries.
+    inline constexpr std::size_t kFamilyCount = 1;
+    inline constexpr const char* kDefaultId = "lato";
 
-        Adding one is three edits and no code: drop the two faces into
-        resources/fonts/, re-run configure (that glob has no CONFIGURE_DEPENDS),
-        and add a row here.
-    */
-    inline const std::array<Family, 2>& families()
+    inline const std::array<Family, kFamilyCount>& families()
     {
-        static const std::array<Family, 2> table {{
-            // MiSans Latin ships ten weights; the two here are the ones the
-            // editor draws with. Heavy, not Bold: MiSans's Bold is 630, which
-            // reads a step lighter than the 700 every other font on the OS
-            // calls bold, and value text is 10-11.5 px where that shows.
-            { "misans", "MiSans Latin",
-              BinaryData::MiSansLatinRegular_ttf, BinaryData::MiSansLatinRegular_ttfSize,
-              BinaryData::MiSansLatinHeavy_ttf,   BinaryData::MiSansLatinHeavy_ttfSize,
-              "MiSans, (c) 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd. "
-              "See licences/MiSans-LICENSE.txt." },
-
-            // The stock alternative: a humanist sans with a taller x-height and
-            // a slightly narrower fit (124 px against MiSans's 132 for the same
-            // 17-character caption at 10 px).
-            { "lato", "Lato",
+        static const std::array<Family, kFamilyCount> table {{
+            { kDefaultId, "Lato",
               BinaryData::LatoRegular_ttf, BinaryData::LatoRegular_ttfSize,
               BinaryData::LatoBold_ttf,    BinaryData::LatoBold_ttfSize,
               "Lato, (c) 2010-2015 tyPoland Lukasz Dziedzic, "
@@ -125,26 +64,6 @@ namespace osui::uifont
         return table;
     }
 
-    /** The family a skin gets when it names one that is not in the table, and
-        the one the interface has worn since 2026-10-17.
-    */
-    inline constexpr const char* kDefaultId = "misans";
-
-    // ---- making a size mean the same thing in every family ------------------
-    //  A JUCE font height is not the em. juce_Typeface.h:99-104 says it
-    //  outright: ascent and descent are normalised so that they sum to 1 of
-    //  the height, and "the sum of the ascent and descent will normally differ
-    //  from the em size". So the glyphs a family paints at height h are as big
-    //  as its (ascent + descent) / em allows, and a family whose vertical
-    //  metrics are generous paints *smaller* letters at the same number.
-    //
-    //  That is what happened when the default became MiSans. Its win metrics
-    //  are 1044 + 282 over 1000 units per em (1.326), Lato's 1974 + 426 over
-    //  2000 (1.200), Arial's 1854 + 434 over 2048 (1.117). At one height the
-    //  three come out as different sizes, and the difference at the top of the
-    //  scale is visible without a ruler - the FX module names shrank by a
-    //  measured 6.7% against Lato, 14% against the Arial they were designed on.
-    //
     //  The reference is Arial, because that is what was drawing when the five
     //  sizes in ErraSynthTheme.h were judged: 1.1172, so a height of h is an em
     //  of h * 0.8951. Every family is scaled so its em comes out the same.
@@ -160,6 +79,8 @@ namespace osui::uifont
 
     inline std::size_t indexOf (const juce::String& id)
     {
+        // Preserve the stored preference and resolve legacy skins at draw time.
+        if (id.equalsIgnoreCase ("misans")) return 0;
         const auto& t = families();
         for (std::size_t i = 0; i < t.size(); ++i)
             if (id.equalsIgnoreCase (t[i].id))
@@ -174,7 +95,7 @@ namespace osui::uifont
 
     /** Consulted before the platform fallback, in order, for any glyph the
         chosen face does not carry - in practice every CJK character, since
-        both families are Latin subsets. A name that is not installed is
+        the bundled faces are Latin subsets. A name that is not installed is
         skipped silently.
     */
     inline const juce::StringArray& cjkFallbacks()
@@ -293,15 +214,15 @@ namespace osui::uifont
             float scale = 1.0f;
         };
 
-        inline std::array<Faces, 2>& storage()
+        inline std::array<Faces, kFamilyCount>& storage()
         {
-            static std::array<Faces, 2> f;      // null until load() runs
+            static std::array<Faces, kFamilyCount> f;      // null until load() runs
             return f;
         }
 
-        inline std::array<std::once_flag, 2>& flags()
+        inline std::array<std::once_flag, kFamilyCount>& flags()
         {
-            static std::array<std::once_flag, 2> f;
+            static std::array<std::once_flag, kFamilyCount> f;
             return f;
         }
 
@@ -367,24 +288,8 @@ namespace osui
     // ========================================================================
     //  Figures at one advance.
     //
-    //  MiSans Latin's digits are proportional - "1" is 40/1000 em and "0" is 63 -
-    //  so a readout that goes from 0.111 to 0.888 is a different width even
-    //  though the string is the same length. Centred, the whole number slides
-    //  sideways while a dial is dragged; right-aligned, it grows leftwards, which
-    //  is also what makes a bubble that measures itself from its text change
-    //  size mid-drag.
-    //
-    //  A tabular figure would fix this at the face, and the face cannot: JUCE
-    //  8.0.6 hard-codes hb_shape's feature list to the ligature kill-switches
-    //  (juce_Typeface.cpp:608-620), so there is no way to ask for `tnum` without
-    //  forking it. MiSans does carry the table; nothing can turn it on.
-    //
-    //  So the advance is imposed here instead: every digit is given the widest
-    //  digit's width, which is the same trade a tabular cut makes, and the
-    //  punctuation keeps its own. One character per drawText call - fine at the
-    //  eight or nine characters a readout holds, and it is already what the
-    //  preset browser's date column has been doing since 2026-11-19.
-    // ========================================================================
+    //  Keep digit advances stable during drags even with proportional
+    //  system fallback faces. Punctuation keeps its natural width.
     //  The widest digit in the face. Everything drawn at one advance asks this
     //  once and reuses it: a readout is eight characters, and a digit printed
     //  narrower than the widest would shift the ones after it.

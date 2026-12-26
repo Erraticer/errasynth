@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -352,8 +353,8 @@ def check_batch_surfaces(client, rpc, command):
     env = dict(os.environ, PYTHONUTF8="1")
     env.pop("ERRA_SYNTH_PORT", None)
 
-    def invoke(cmd, expected=0, payload=None):
-        proc = subprocess.run(cmd, input=json.dumps(payload), encoding="utf-8", env=env,
+    def invoke(cmd, expected=0, payload=None, *, environment=env):
+        proc = subprocess.run(cmd, input=json.dumps(payload), encoding="utf-8", env=environment,
                               capture_output=True, timeout=15)
         assert proc.returncode == expected, (cmd, proc.stdout, proc.stderr)
         return json.loads(proc.stdout)
@@ -367,6 +368,19 @@ def check_batch_surfaces(client, rpc, command):
     guide = invoke(cli + ["info"] + address)["cli"]
     assert "--strict" in guide["batch"] and "performance" in guide
     assert invoke(cli + ["performance", "start"], 2)["code"] == "BAD_ARGUMENT"
+    if sys.platform == "win32":
+        # Keep the live probe's Roaming card. Add a second card in a private
+        # Local directory for just this invocation, with no listener on its port.
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as spare:
+            spare.bind(("127.0.0.1", 0))
+            cards = Path(tmp) / "ErraSynth" / "instances"
+            cards.mkdir(parents=True)
+            (cards / "99123456.json").write_text(json.dumps(
+                dict(pid=99123456, port=spare.getsockname()[1])), encoding="utf-8")
+            result = invoke(cli + ["performance", "start"], 2, environment=dict(env, LOCALAPPDATA=tmp))
+            assert result["code"] == "AMBIGUOUS_INSTANCE", result
+        assert invoke(cli + ["performance", "start"], 2)["code"] == "BAD_ARGUMENT"
+        print("PASS unpinned performance: single probe, extra inactive card, single probe")
     assert not invoke(cli + ["performance"] + address)["enabled"]
     assert invoke(cli + ["performance", "start"] + address)["enabled"]
     try:

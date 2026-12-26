@@ -127,12 +127,12 @@ int main()
     field.setText ("Studio", false);
     field.setHighlightedRegion ({ 1, 4 });
     const auto height = l1.getFont().getHeight();
-    for (auto id : { "lato", "misans" })
+    for (auto id : { "lato", "misans", "MiSaNs", "user-face", "" })
     {
         baseStyle().font = id;
         first->reapplySkin();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (180);
-        if (osui::uifont::currentId() != id) return 19;
+        if (osui::uifont::currentId() != "lato" || baseStyle().font != id) return 19;
         if (field.getFont().getTypefacePtr() != osui::uifont::font (12).getTypefacePtr()
             || field.getHighlightedText() != "tud") return 23;
         if (l1.getFont().getTypefacePtr() != osui::uifont::font (13, true).getTypefacePtr()) return 20;

@@ -545,7 +545,7 @@ namespace fxpedals
             g.fillRoundedRectangle (lamp, 1.5f);
             const auto caption = pad.withTop (lamp.getBottom() + 3.0f).withHeight (15.0f);
             g.setColour (ostheme::captionOn (face, lit ? juce::Colour (0xff112330) : ink.withAlpha (0.78f)));
-            g.setFont (osui::valueFont (12.5f));
+            g.setFont (osui::uifont::font (14.75f, true));
             g.drawFittedText (getButtonText(), caption.toNearestInt().reduced (2, 0), juce::Justification::centred, 1);
         }
 
@@ -918,7 +918,7 @@ namespace fxpedals
                         juce::Justification::centredLeft, false);
 
             g.setColour (osui::kHeadingText);
-            g.setFont (osui::valueFont (11.5f));
+            g.setFont (osui::uifont::font (13.25f, true));
             g.drawText (readout(), head, juce::Justification::centredRight, false);
 
             const auto track = trackFor (r);

@@ -13,6 +13,7 @@ english.Standalone=Standalone app
 chinesesimplified.Standalone=独立版
 english.ModernPlugin=VST3 plug-in
 chinesesimplified.ModernPlugin=VST3 插件
+#ifndef NoVst2
 english.LegacyPlugin=VST2 plug-in for older hosts and projects
 chinesesimplified.LegacyPlugin=VST2 插件（兼容旧宿主和工程）
 english.NeedFormat=Select the standalone app or at least one plug-in format.
@@ -29,6 +30,16 @@ english.PriorPath=your previous installation
 chinesesimplified.PriorPath=上次安装
 english.StandardPath=common installation locations
 chinesesimplified.StandardPath=常用安装位置
+#endif
+
+#ifdef NoVst2
+english.NeedFormat=Select the standalone app or VST3.
+chinesesimplified.NeedFormat=请至少选择独立版或 VST3。
+english.LegacyOverlap=The destination overlaps a previous VST2 folder. Choose a separate folder.
+chinesesimplified.LegacyOverlap=目标与原有 VST2 目录重叠，请选择独立目录。
+english.LegacyNotice=This installer does not include VST2. Keep the old folder for existing projects. Earlier files may remain after uninstall.
+chinesesimplified.LegacyNotice=本安装包不含 VST2。请为旧工程保留原目录。卸载后旧版文件可能保留。
+#endif
 english.Vst3Caution=Some hosts may miss per-user VST3 plug-ins. For FL Studio, use all-users setup (/ALLUSERS).
 chinesesimplified.Vst3Caution=部分宿主可能找不到当前用户的 VST3。使用 FL Studio 时建议为所有用户安装（/ALLUSERS）。
 english.OtherCopy=Another VST3 copy exists. Your host may load it first. Setup leaves it in place.
@@ -51,7 +62,10 @@ Name: "custom"; Description: "{cm:CustomFormats}"; Flags: iscustom
 [Components]
 Name: "standalone"; Description: "{cm:Standalone}"; Types: full
 Name: "vst3"; Description: "{cm:ModernPlugin}"; Types: full
+#ifndef NoVst2
 Name: "vst2"; Description: "{cm:LegacyPlugin}"; Types: full
+#endif
+
 #ifdef HasBridge
 Name: "bridge"; Description: "Agent Bridge"; Types: full
 #endif

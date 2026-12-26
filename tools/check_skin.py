@@ -84,8 +84,8 @@ def check(data):
             elif key in ("light", "dark"):
                 colour(v, path)
             elif key == "font":
-                if prefix or v not in ("misans", "lato"):
-                    warnings.append(f"{path} use misans or lato at the top level")
+                if prefix or not isinstance(v, str) or v.lower() not in ("misans", "lato"):
+                    warnings.append(f"{path} use lato at the top level (legacy misans resolves to lato)")
             elif key == "shape":
                 if str(v).lower() not in ("neu", "flat"):
                     errors.append(f"{path} expected neu or flat")

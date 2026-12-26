@@ -29,13 +29,11 @@ Where things went
                     it needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory modules vanish.
 
-  VST2 plug-in      only if you selected VST2. It went into an
-                    "ErraSynth FX\" subfolder of that folder, together with its
-                    Modules\. (FL Studio: Options > File settings - make sure
-                    that folder is in the VST search path, then rescan.)
+  VST2  Installed only when offered and selected. Keep the entire previous
+        plug-in folder for projects that use that version.
 
   MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
-                    beside each binary - all three formats carry their own.
+                    beside each binary - all installed formats carry their own.
 
 What the four pages are
 -----------------------

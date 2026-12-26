@@ -36,6 +36,15 @@
 ;  * An [UninstallDelete] section, same as the synth: the user's Documents\ and
 ;    %APPDATA%\ trees are theirs.
 
+#ifndef NoVst2
+  #error Use ERRA_PACK_VST2=0. Legacy distribution is disabled.
+#endif
+#ifdef SessionsDir
+  #error Sessions are only available for the instrument
+#endif
+#ifdef SessionsHelper
+  #error Sessions are only available for the instrument
+#endif
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
 #endif
@@ -53,6 +62,11 @@
 #define Vst2Key "FxVst2Dir"
 
 [Setup]
+#ifdef NoVst2
+; Keep the legacy unins*.dat outside the new log chain.
+UninstallFilesDir={app}\Uninstall-Standalone-VST3
+UninstallLogMode=append
+#endif
 ; New GUID on purpose. See decision 1 at the top; the synth's AppId is
 ; 8E3A2C41-5B7D-4F2A-9C63-1D4E7B20A5F8 and must never be reused here.
 AppId={{47773CD7-A2BC-48B0-8C13-DAC1EFE2D10E}
@@ -185,6 +199,7 @@ Source: "{#ReleaseDir}\VST3\ErraSynth FX.vst3\*"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; VST2, into a folder of its own so its Modules\ and mascots\ stay with it.
+#ifndef NoVst2
 Source: "{#ReleaseDir}\VST\ErraPresetIndex.exe"; DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\ErraSynth FX.dll"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; \
@@ -207,6 +222,7 @@ Source: "{#ReleaseDir}\VST\mascots\*"; \
 Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; \
     Excludes: "ErraSynth.dll,ErraSynth FX.dll,onnxruntime.dll"; \
     Flags: ignoreversion; Components: vst2
+#endif
 
 ; GPLv3 §6: the licence and the corresponding-source pointer travel with the
 ; binary. Same files as the synth's install - one product family, one licence.
@@ -372,8 +388,11 @@ begin
   // GetTempDir, not {tmp}: see the note in ErraSynth.iss.
   OutFile := GetTempDir + 'errasynth-fx-loaded.csv';
   Result := ScanTasklist('/m "ErraSynth FX.vst3"', OutFile);
+#ifndef NoVst2
   if Result = '' then
     Result := ScanTasklist('/m "ErraSynth FX.dll"', OutFile);
+#endif
+
   Log('LoadedByHost -> [' + Result + ']');
 end;
 
@@ -400,8 +419,11 @@ begin
     Candidates[0] := ExpandConstant('{app}\ErraSynth FX.exe');
   if WizardIsComponentSelected('vst3') then
     Candidates[1] := Vst3Binary(Vst3Dir(''));
+#ifndef NoVst2
   if WantVst2 then
     Candidates[2] := Vst2BaseDir('') + '\ErraSynth FX\ErraSynth FX.dll';
+#endif
+
   for I := 0 to GetArrayLength(Candidates) - 1 do
     if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
     begin
@@ -419,6 +441,14 @@ var
 begin
   NeedsRestart := False;
   Result := '';
+#ifdef NoVst2
+  if OverlapsLegacy(ExpandConstant('{app}')) or
+     (WizardIsComponentSelected('vst3') and OverlapsLegacy(Vst3Dir('') + '\{#AppName}.vst3')) then
+  begin
+    Result := CustomMessage('LegacyOverlap');
+    Exit;
+  end;
+#endif
   if not HasFormat then
   begin
     Result := CustomMessage('NeedFormat');

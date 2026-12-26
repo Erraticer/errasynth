@@ -6,6 +6,7 @@
 #
 #   bash pack-installer.sh                  # newest release folder, both wizards
 #   bash pack-installer.sh <release-dir>    # a specific one
+#   ERRA_PACK_VST2=0 bash pack-installer.sh --check-only <release-dir>  # ISCC /O-
 #   bash pack-installer.sh --synth-only     # the synth's wizard only
 #   bash pack-installer.sh --fx-only        # the FX wizard only (fails if absent)
 #   ISCC=/path/to/ISCC.exe bash pack-installer.sh    # non-default compiler
@@ -37,13 +38,15 @@ fi
 # flag, and getopts cannot say "either".
 WANT_SYNTH=1
 WANT_FX=1
+CHECK_ONLY=0
 REL=""
 for arg in "$@"; do
   case "$arg" in
+    --check-only) CHECK_ONLY=1 ;;
     --synth-only) WANT_SYNTH=1; WANT_FX=0 ;;
     --fx-only|--fx) WANT_SYNTH=0; WANT_FX=1 ;;
     -h|--help)
-      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     -*) echo "unknown option: $arg"; exit 2 ;;
     *)  REL="$arg" ;;
@@ -62,6 +65,33 @@ fi
 # file at a time; the synth's `Standalone\*` glob hid it by matching nothing.
 REL="$(cd "$REL" && pwd)"
 
+if [ "${ERRA_PACK_VST2:-}" != 0 ]; then
+  echo "Explicit ERRA_PACK_VST2=0 required. Legacy distribution is disabled." >&2
+  exit 1
+fi
+FORMAT_ARGS=("/DNoVst2=1")
+FORMAT_TAG="_no-vst2"
+"${ERRA_BRIDGE_PYTHON:-python}" -B "$ROOT/tools/check_no_vst2.py" "$REL"
+SESSION_ARGS=()
+BANK_TAG=""
+if [ "$WANT_SYNTH" = 1 ]; then
+  case "${ERRA_PACK_SESSIONS-1}" in
+    1) [ -d "${ERRA_SESSIONS_DIR:-}" ] && [ -f "${ERRA_SESSIONS_HELPER:-}" ] ||
+         { echo "Full installer requires the verified bank and AddSessions.exe" >&2; exit 1; }
+       count="${ERRA_SESSIONS_COUNT-420}"
+       catalog=()
+       if [[ -n "${ERRA_SESSIONS_CATALOG:-}${ERRA_SESSIONS_CATALOG_SHA256:-}" ]]; then
+         catalog=(--catalog "${ERRA_SESSIONS_CATALOG:-}" --catalog-sha "${ERRA_SESSIONS_CATALOG_SHA256:-}")
+       fi
+       "${ERRA_BRIDGE_PYTHON:-python}" -B "$ROOT/tools/check_sessions.py" "$ERRA_SESSIONS_DIR" "$ERRA_SESSIONS_HELPER" --count "$count" "${catalog[@]}"
+       if [[ "$count" != 420 ]]; then BANK_TAG="_sessions$count"; fi
+       SESSION_ARGS=("/DSessionsCount=$count" "/DSessionsDir=$(cygpath -aw "$ERRA_SESSIONS_DIR")" "/DSessionsHelper=$(cygpath -aw "$ERRA_SESSIONS_HELPER")") ;;
+    0) [ -z "${ERRA_SESSIONS_DIR:-}${ERRA_SESSIONS_HELPER:-}" ] ||
+         { echo "Clear Sessions inputs for the lite installer" >&2; exit 1; }
+       SESSION_ARGS=("/DLiteInstrument=1"); BANK_TAG="_lite" ;;
+    *) echo "ERRA_PACK_SESSIONS must be 0 or 1" >&2; exit 1 ;;
+  esac
+fi
 CHECK_ARGS=(--package "$REL")
 if [ "$WANT_SYNTH" = 0 ]; then CHECK_ARGS+=(--fx-only); fi
 "${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$ROOT/tools/check_release.py" "${CHECK_ARGS[@]}"
@@ -94,6 +124,7 @@ for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
          "VST3/ErraSynth.vst3/Contents/x86_64-win/vcruntime140_1.dll" \
          "VST/vcruntime140.dll" \
          "VST/vcruntime140_1.dll"; do
+  if [[ -n "$FORMAT_TAG" && "$f" == VST/* ]]; then continue; fi
   [ -e "$REL/$f" ] || MISSING="$MISSING\n  $f"
 done
 if [ -n "$MISSING" ]; then
@@ -130,6 +161,7 @@ if [ "$WANT_FX" = 1 ]; then
              "VST3/ErraSynth FX.vst3/Contents/x86_64-win/msvcp140.dll" \
              "VST3/ErraSynth FX.vst3/Contents/x86_64-win/vcruntime140.dll" \
              "VST/vcruntime140.dll"; do
+      if [[ -n "$FORMAT_TAG" && "$f" == VST/* ]]; then continue; fi
       [ -e "$REL/$f" ] || FX_MISSING="$FX_MISSING\n  $f"
     done
     if [ -n "$FX_MISSING" ]; then
@@ -199,31 +231,33 @@ OUT_DIR="$ROOT/releases"
 # and the only copy of a shipped installer was the one on whatever desktop it had
 # been sent to. Name the file after the tree it came from and the history keeps
 # itself.
-OUT_NAME="ErraSynth_Setup_v${VERSION}_${HASH}${SUFFIX}"
-FX_OUT_NAME="ErraSynth_FX_Setup_v${VERSION}_${HASH}${SUFFIX}"
+OUT_NAME="ErraSynth_Setup_v${VERSION}_${HASH}${FORMAT_TAG}${BANK_TAG}${SUFFIX}"
+FX_OUT_NAME="ErraSynth_FX_Setup_v${VERSION}_${HASH}${FORMAT_TAG}${SUFFIX}"
 
 echo "release:  $BASE"
 echo "version:  $VERSION   commit: $HASH"
 echo "compiler: $ISCC"
-if [ "$WANT_SYNTH" = 1 ]; then echo "output:   $OUT_DIR/$OUT_NAME.exe"; fi
-if [ "$WANT_FX" = 1 ];    then echo "output:   $OUT_DIR/$FX_OUT_NAME.exe"; fi
+if [ "$CHECK_ONLY" = 1 ]; then
+  echo "Check only, output disabled."
+else
+  if [ "$WANT_SYNTH" = 1 ]; then echo "output:   $OUT_DIR/$OUT_NAME.exe"; fi
+  if [ "$WANT_FX" = 1 ];    then echo "output:   $OUT_DIR/$FX_OUT_NAME.exe"; fi
+fi
 
 # Git Bash rewrites anything that looks like a Unix path, including the /D and
 # /O switches below. Opt out for both calls.
 export MSYS2_ARG_CONV_EXCL='*'
 
 build_iss() { # <iss file name> <output base name>
-  local sessions=()
-  if [ "$1" = ErraSynth.iss ] && [ -n "${ERRA_SESSIONS_DIR:-}" ]; then
-    [ -d "$ERRA_SESSIONS_DIR" ] && [ -f "${ERRA_SESSIONS_HELPER:-}" ] || { echo "Missing Sessions folder or importer" >&2; exit 1; }
-    sessions=("/DSessionsDir=$(cygpath -aw "$ERRA_SESSIONS_DIR")" "/DSessionsHelper=$(cygpath -aw "$ERRA_SESSIONS_HELPER")")
-  fi
-  "$ISCC" "${sessions[@]}" "/DReleaseDir=$(cygpath -w "$REL")" \
+  local sessions=() output=("/O$(cygpath -w "$OUT_DIR")" "/F$2")
+  if [ "$CHECK_ONLY" = 1 ]; then output=("/O-"); fi
+  if [ "$1" = ErraSynth.iss ]; then sessions=("${SESSION_ARGS[@]}"); fi
+  "$ISCC" "${FORMAT_ARGS[@]}" "${sessions[@]}" "/DReleaseDir=$(cygpath -w "$REL")" \
           "/DAppVersion=$VERSION" \
           "/DAppHash=$HASH" \
-          "/O$(cygpath -w "$OUT_DIR")" \
-          "/F$2" \
+          "${output[@]}" \
           "$(cygpath -w "$ROOT/installer/$1")"
+  if [ "$CHECK_ONLY" = 1 ]; then return 0; fi
   ls -la "$OUT_DIR/$2.exe" | awk '{printf "built: %.1f MB  %s\n", $5/1048576, $9}'
 }
 
@@ -237,5 +271,6 @@ if [ "$WANT_FX" = 1 ]; then
 fi
 
 echo
+if [ "$CHECK_ONLY" = 1 ]; then exit 0; fi
 echo "Note: the installers are not code-signed, so Windows SmartScreen will warn"
 echo "whoever runs them. Tell them to use 'More info' > 'Run anyway'."

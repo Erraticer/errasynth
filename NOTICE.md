@@ -127,39 +127,21 @@ licence text has to accompany them.
 
 ## 4. Fonts
 
-The interface fonts are **not** covered by ErraSynth's GPLv3 grant; each stays
-under its own licence, and every licence requires the text to travel with the
-font — including when the font is embedded in a binary, which is the case here
-(they are compiled in through `juce_add_binary_data`).
+The application embeds the following unmodified font files. Their own licences and
+copyright notices apply separately from the application code.
 
-| File | Family | Licence | Text |
-|---|---|---|---|
-| `MiSansLatin-Regular.ttf`, `MiSansLatin-Heavy.ttf` | MiSans Latin v4.007, © 2020–2024 Beijing Xiaomi Mobile Software Co.,Ltd. | **Xiaomi's own terms** — free for commercial use; embedding allowed **provided the software names MiSans**. Not OFL. | `resources/fonts/MiSans-LICENSE.txt` |
-| `Lato-Regular.ttf`, `Lato-Bold.ttf` | Lato (Reserved Font Name "Lato"), © tyPoland Łukasz Dziedzic | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
-| `DroidSansMono.ttf` | Droid Sans Mono Regular | **Apache License 2.0** | `resources/fonts/Apache-2.0.txt` |
-| `Lato-Light.ttf` | Lato Light | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
-| `Montserrat-Light.otf`, `Montserrat-Regular.ttf` | Montserrat | **SIL OFL 1.1** | `resources/fonts/OFL.txt` |
+| Files | Copyright and attribution | Licence |
+|---|---|---|
+| Lato-Regular.ttf, Lato-Light.ttf | Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic with Reserved Font Name "Lato" | SIL OFL 1.1 |
+| Lato-Bold.ttf | Copyright (c) 2011-2015 by tyPoland Lukasz Dziedzic (http://www.typoland.com/) with Reserved Font Name "Lato" | SIL OFL 1.1 |
+| Montserrat-Light.otf, Montserrat-Regular.ttf | Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat) | SIL OFL 1.1 |
+| DroidSansMono.ttf | Digitized data copyright © 2007, Google Corporation. | Apache License 2.0 |
 
-**The attribution MiSans asks for** is carried in four places: the `typeface` and
-`font credit` lines of the diagnostics summary the plugin itself writes
-(`Source/ui/Diagnostics.h`), this file, the `MiSans-LICENSE.txt` copied into
-every release's `licences/`, and the installer's licence page
-(`installer/LICENCE-NOTICE.txt` and its `.zh-CN` twin), which names MiSans Latin
-by version and copyright holder before anything is installed. The two summary
-lines name whichever family is in force — a report that credited MiSans while
-drawing Lato would be the one wrong statement in a file whose job is to be
-accurate. The fonts are embedded only — no release package contains a loose font
-file.
-
-**Two of these families are selectable; four are not.** The interface draws in
-`misans` (default) or `lato`, chosen per skin by `style.font` — see
-`docs/SKIN_FORMAT.md` §3.3 and `Source/ui/UiFont.h`. `Lato-Light`,
-`DroidSansMono` and both Montserrat faces are compiled in but referenced by
-nothing. They are kept because removing them is a packaging decision, not a code
-one.
-
-Copyright notices, per-font licence strings, md5s and the measured properties
-the code relies on are recorded in `resources/fonts/README.md`.
+See resources/fonts/OFL.txt and resources/fonts/Apache-2.0.txt in source,
+or licences/OFL-1.1.txt and licences/Apache-2.0.txt in the installation.
+The editor uses Lato Regular and Bold with system glyph fallback. Vital's Fonts
+constructor also references Lato Light, both Montserrat faces and Droid Sans Mono.
+System fallback fonts are provided by the operating system.
 
 ## 5. Preset-import parameter tables
 

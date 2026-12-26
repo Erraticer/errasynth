@@ -172,13 +172,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_PATH="<patched-ju
 cmake --build build --target ErraSynth_All ErraSynthFX_All
 ```
 
-The Windows build configures Standalone and VST3 without the VST2 SDK.
-To build VST2, supply your own Steinberg headers under
-`third_party/vst2sdk/pluginterfaces/vst2.x/` and reconfigure. The headers are
-excluded from this repository. [VST2 SDK setup](third_party/vst2sdk/README.md)
+Windows builds Standalone and VST3 by default, even if local VST2 headers exist.
+For a local VST2 build, supply your own Steinberg headers under
+`third_party/vst2sdk/pluginterfaces/vst2.x/` and configure with `-DERRA_BUILD_VST2=ON`.
+For release builds use a fresh build directory, `-DERRA_BUILD_VST2=OFF` and
+`ERRA_PACK_VST2=0` for both packaging scripts. Existing CMake caches retain their settings. [VST2 SDK setup](third_party/vst2sdk/README.md)
 
-For local development installs, review the paths and options in
-[sync-build.sh](sync-build.sh) before running it.
+The local [sync-build.sh](sync-build.sh) workflow expects VST2 artefacts. Review its paths and options before use.
 
 ### macOS
 

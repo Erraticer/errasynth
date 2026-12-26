@@ -116,6 +116,24 @@
 ;
 ; 11. PluginWizard.iss shows format paths before and after installation.
 
+#ifndef NoVst2
+  #error Use ERRA_PACK_VST2=0. Legacy distribution is disabled.
+#endif
+#ifdef SessionsDir
+  #ifndef SessionsCount
+    #error Missing SessionsCount
+  #endif
+  #ifndef SessionsHelper
+    #error Missing SessionsHelper
+  #endif
+#else
+  #ifndef LiteInstrument
+    #error Full installer requires SessionsDir and SessionsHelper
+  #endif
+  #ifdef SessionsHelper
+    #error Missing SessionsDir
+  #endif
+#endif
 #ifndef ReleaseDir
   #error ReleaseDir is not defined - pass /DReleaseDir=<path to a packed release folder>
 #endif
@@ -137,6 +155,11 @@
 #define Vst2Key "Vst2Dir"
 
 [Setup]
+#ifdef NoVst2
+; Keep the legacy unins*.dat outside the new log chain.
+UninstallFilesDir={app}\Uninstall-Standalone-VST3
+UninstallLogMode=append
+#endif
 ; Stable AppId: the same GUID across versions is what lets a newer installer
 ; replace an older install instead of sitting beside it in Add/Remove Programs.
 AppId={{8E3A2C41-5B7D-4F2A-9C63-1D4E7B20A5F8}
@@ -258,8 +281,8 @@ chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如
 
 [CustomMessages]
 #ifdef SessionsDir
-english.SessionsTask=Add 420 Sessions presets with MIDI to my library (keep existing files)
-chinesesimplified.SessionsTask=添加 420 份含 MIDI 的 Sessions 预设到我的内容库，保留同名文件
+english.SessionsTask=Add {#SessionsCount} Sessions presets with MIDI to my library (keep existing files)
+chinesesimplified.SessionsTask=添加 {#SessionsCount} 份含 MIDI 的 Sessions 预设到我的内容库，保留同名文件
 english.SessionsFailed=Sessions import incomplete. Run Sessions\AddSessions.exe in the installation folder as the intended user without elevation.
 chinesesimplified.SessionsFailed=预设导入未完成。请用目标账户普通权限运行安装目录内的 Sessions\AddSessions.exe。
 #endif
@@ -344,6 +367,7 @@ Source: "{#ReleaseDir}\VST3\ErraSynth.vst3\*"; DestDir: "{code:Vst3Dir}\ErraSynt
     Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; The VST2 build, into its own subfolder so the modules stay with it.
+#ifndef NoVst2
 Source: "{#ReleaseDir}\VST\ErraPresetIndex.exe"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
     Flags: ignoreversion; Components: vst2
@@ -387,6 +411,7 @@ Source: "{#ReleaseDir}\VST\*.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
 ; - the kind of difference nobody thinks to check, because it is one installer.
 Source: "{#ReleaseDir}\VST\models\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\models"; \
     Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Components: vst2
+#endif
 
 ; GPLv3 section 6 says the licence and the corresponding-source pointer travel
 ; with the binary. They are small; they go next to it. Note this is the release's
@@ -599,8 +624,11 @@ begin
     Candidates[0] := ExpandConstant('{app}\ErraSynth.exe');
   if WizardIsComponentSelected('vst3') then
     Candidates[1] := Vst3Binary(Vst3Dir(''));
+#ifndef NoVst2
   if WantVst2 then
     Candidates[2] := Vst2BaseDir('') + '\ErraSynth\ErraSynth.dll';
+#endif
+
   for I := 0 to GetArrayLength(Candidates) - 1 do
     if (Candidates[I] <> '') and FileIsHeld(Candidates[I]) then
     begin
@@ -634,8 +662,11 @@ begin
   // The plain %TEMP% root has no such trouble.
   OutFile := GetTempDir + 'errasynth-loaded.csv';
   Result := ScanTasklist('/m "ErraSynth.vst3"', OutFile);
+#ifndef NoVst2
   if Result = '' then
     Result := ScanTasklist('/m "ErraSynth.dll"', OutFile);
+#endif
+
   Log('LoadedByHost -> [' + Result + ']');
 end;
 
@@ -675,6 +706,14 @@ var
 begin
   NeedsRestart := False;
   Result := '';
+#ifdef NoVst2
+  if OverlapsLegacy(ExpandConstant('{app}')) or
+     (WizardIsComponentSelected('vst3') and OverlapsLegacy(Vst3Dir('') + '\{#AppName}.vst3')) then
+  begin
+    Result := CustomMessage('LegacyOverlap');
+    Exit;
+  end;
+#endif
   if not HasFormat then
   begin
     Result := CustomMessage('NeedFormat');

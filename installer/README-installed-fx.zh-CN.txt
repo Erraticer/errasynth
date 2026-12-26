@@ -27,13 +27,10 @@ ErraSynth FX — 已安装
                     它需要自己的 Contents\，而 Contents\x86_64-win\Modules\ 必须
                     待在二进制旁边，否则出厂模块会消失。
 
-  VST2 插件         仅在选中 VST2 时安装。它被放进那个目录下的
-                    "ErraSynth FX\" 子目录，连同它的 Modules\ 一起。
-                    （FL Studio：选项 > 文件设置，确认该目录在 VST 搜索路径里，
-                    然后重新扫描。）
+  VST2  仅在安装器提供并选中时安装。旧工程请保留原插件及其整个目录。
 
   MSVC 运行库       MSVCP140.dll、VCRUNTIME140.dll、VCRUNTIME140_1.dll 就在每个
-                    二进制旁边，三种格式各自带一份。
+                    二进制旁边，已装格式各自带一份。
 
 四个页面分别是什么
 ------------------

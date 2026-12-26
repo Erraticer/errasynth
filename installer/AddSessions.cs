@@ -55,7 +55,12 @@ class AddSessions
                     files.Add(key, line.Substring(0, 64));
                 }
             }
-            if (files.Count != 420) throw new InvalidDataException();
+#if SESSIONS_BUILD
+            const int expected = SessionsBuild.Count;
+#else
+            const int expected = 420; // Previous verified build recipe only.
+#endif
+            if (files.Count != expected) throw new InvalidDataException();
             int added = 0;
             using (var sha = SHA256.Create())
             foreach (var item in files)

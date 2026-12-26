@@ -362,7 +362,7 @@ namespace ostheme
         //  mistyped colour already has.
         //
         //  Synchronised by the editor on startup and on live skin changes.
-        juce::String font       { "misans" };
+        juce::String font       { "lato" };
     };
 
     // ------------------------------------------------------------------------

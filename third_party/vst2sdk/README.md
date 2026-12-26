@@ -5,7 +5,8 @@
 
 ## Windows 构建
 
-没有 VST2 SDK 时，仍可构建独立版（Standalone）和 VST3。
+默认只生成独立版（Standalone）和 VST3。即使存在本地头文件，VST2 也需显式开启。
+本地构建 VST2 时，请在配置命令中添加 `-DERRA_BUILD_VST2=ON`。已配置目录保留原缓存值。
 [项目 CMake 配置](../../CMakeLists.txt) 仅在 `pluginterfaces/vst2.x/` 下同时检测到
 `aeffect.h` 和 `aeffectx.h` 时，才为乐器添加 VST2 目标（JUCE 格式名为 `VST`）。
 启用 ErraSynth FX 时，FX 也沿用这一判断。

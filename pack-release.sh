@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Collect release artefacts into releases/ErraSynth_v<version>_<hash>_<date>/
 # Run AFTER a successful build (and optionally sync-build.sh). Never overwrites.
+# Configure with -DERRA_BUILD_VST2=OFF and set ERRA_PACK_VST2=0 for both packaging scripts.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +30,7 @@ DATE=$(date +%Y-%m-%d)
 # "dirty" out loud instead of implying a provenance the hash cannot back up.
 #
 # One path is exempt: site/, the marketing website. Nothing under it is copied
-# into a release folder - the payload is the three format folders, the factory
+# into a release folder - the payload is the selected format folders, the factory
 # modules and the licences, all assembled further down this script - so a
 # half-written page there cannot make the folder's contents disagree with its
 # commit hash, which is the only thing this marker warns about. Every other
@@ -54,7 +55,20 @@ case "${UI_RAW:-OFF}" in
   ON|1|TRUE|true) UI_TAG="_officialui"; UI_NAME="vital editor (vital's FullInterface)" ;;
   *)              UI_TAG="";            UI_NAME="ErraSynth editor (Source/ui/ErraSynthEditor)" ;;
 esac
-DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${DIRTY}"
+# Check the configured formats explicitly, even in a reused build directory.
+PACK_VST2="${ERRA_PACK_VST2:-}"
+[ "$PACK_VST2" = 0 ] || { echo "Explicit ERRA_PACK_VST2=0 required" >&2; exit 1; }
+case "$PACK_VST2" in
+  1) FORMAT_TAG=""; FORMATS="Standalone VST3 VST2"
+     if grep -Eq '^ERRA_BUILD_VST2:BOOL=OFF[[:space:]]*$' "$CACHE"; then
+       echo "VST2 disabled in CMake. Set ERRA_PACK_VST2=0." >&2; exit 1
+     fi ;;
+  0) FORMAT_TAG="_no-vst2"; FORMATS="Standalone VST3"
+     grep -Eq '^ERRA_BUILD_VST2:BOOL=OFF[[:space:]]*$' "$CACHE" ||
+       { echo "Configure a clean build with -DERRA_BUILD_VST2=OFF" >&2; exit 1; } ;;
+  *) echo "ERRA_PACK_VST2 must be 0 or 1" >&2; exit 1 ;;
+esac
+DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${FORMAT_TAG}${DIRTY}"
 
 if [ -e "$DIR" ]; then
   echo "REFUSING to overwrite existing release folder:"
@@ -96,7 +110,7 @@ check_artifact() {
   fi
 }
 check_artifact "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
-check_artifact "$ART/VST/ErraSynth.dll"
+if [ "$PACK_VST2" = 1 ]; then check_artifact "$ART/VST/ErraSynth.dll"; fi
 check_artifact "$ART/Standalone/ErraSynth.exe"
 INDEX_EXE="${ERRA_BUILD_TREE:-C:/osb}/ErraPresetIndex.exe"
 check_artifact "$INDEX_EXE"
@@ -104,7 +118,7 @@ check_artifact "${ERRA_BUILD_TREE:-C:/osb}/ErraDraft.exe"
 if [ "$PACK_FX" = "1" ]; then
   check_artifact "$FX_EXE_SRC"
   check_artifact "$FX_VST3_BIN"
-  check_artifact "$FX_VST2_SRC"
+  if [ "$PACK_VST2" = 1 ]; then check_artifact "$FX_VST2_SRC"; fi
 fi
 
 # ---- transcribe deps, checked before anything is written --------------------
@@ -149,7 +163,8 @@ fi
 VST3_SRC="$ART/VST3/ErraSynth.vst3"
 VST3_DST="$DIR/VST3/ErraSynth.vst3"
 mkdir -p "$VST3_DST/Contents/x86_64-win" "$VST3_DST/Contents/Resources" \
-         "$DIR/VST" "$DIR/Standalone"
+         "$DIR/Standalone"
+if [ "$PACK_VST2" = 1 ]; then mkdir -p "$DIR/VST"; fi
 cp "$VST3_SRC/Contents/x86_64-win/ErraSynth.vst3" "$VST3_DST/Contents/x86_64-win/"
 # The ErraSynth.map beside it is the linker's symbol table (~38 MB) and is not
 # part of the plugin. Deliberately left behind.
@@ -158,7 +173,7 @@ if [ -f "$VST3_SRC/Contents/Resources/moduleinfo.json" ]; then
 else
   echo "WARNING: no moduleinfo.json in $VST3_SRC (hosts still load the plugin)"
 fi
-cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"
+if [ "$PACK_VST2" = 1 ]; then cp "$ART/VST/ErraSynth.dll"       "$DIR/VST/"; fi
 cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 
 # ---- the FX product ----------------------------------------------------------
@@ -183,7 +198,10 @@ cp "$ART/Standalone/ErraSynth.exe" "$DIR/Standalone/"
 # Which format folders receive the shared payload (CRT, Modules, mascots). The
 # synth's three stay first and in the same order as before, so ERRA_PACK_FX=0
 # produces byte-for-byte the package this script has always produced.
-FORMAT_DIRS=("VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone")
+SYNTH_DIRS=("VST3/ErraSynth.vst3/Contents/x86_64-win")
+if [ "$PACK_VST2" = 1 ]; then SYNTH_DIRS+=("VST"); fi
+SYNTH_DIRS+=("Standalone")
+FORMAT_DIRS=("${SYNTH_DIRS[@]}")
 
 if [ "$PACK_FX" = "1" ]; then
   FX_VST3_DST="$DIR/VST3/ErraSynth FX.vst3"
@@ -195,9 +213,9 @@ if [ "$PACK_FX" = "1" ]; then
     echo "WARNING: no moduleinfo.json in $FX_VST3_SRC"
   fi
   cp "$FX_EXE_SRC"  "$DIR/Standalone/ErraSynth FX.exe"
-  cp "$FX_VST2_SRC" "$DIR/VST/ErraSynth FX.dll"
+  if [ "$PACK_VST2" = 1 ]; then cp "$FX_VST2_SRC" "$DIR/VST/ErraSynth FX.dll"; fi
   FORMAT_DIRS+=("VST3/ErraSynth FX.vst3/Contents/x86_64-win")
-  echo "FX product: ErraSynth FX.exe + ErraSynth FX.vst3 + ErraSynth FX.dll"
+  echo "FX product: $FORMATS"
 fi
 
 # Standalone and VST are shared. Each VST3 has its own module directory.
@@ -219,7 +237,7 @@ done
 # So the three DLLs travel *beside each binary*. Windows resolves an import from
 # the directory of the module being loaded before it looks in System32, so the
 # local copy wins and the package needs nothing installed first. They go into
-# all three format folders for the same reason the factory modules do: each
+# both format folders for the same reason the factory modules do: each
 # format looks next to the binary it was loaded from, so a copied VST3 bundle
 # has to carry its own.
 #
@@ -316,7 +334,7 @@ fi
 # created (see "transcribe deps, checked before anything is written"). They are
 # copied here because this is the point where the format folders exist.
 if [ -f "$ORT_DLL" ] && [ -f "$MODEL" ]; then
-  for d in "VST3/ErraSynth.vst3/Contents/x86_64-win" "VST" "Standalone"; do
+  for d in "${SYNTH_DIRS[@]}"; do
     cp "$ORT_DLL" "$DIR/$d/onnxruntime.dll"
     mkdir -p "$DIR/$d/models"
     cp "$MODEL" "$DIR/$d/models/basic_pitch.onnx"
@@ -373,7 +391,7 @@ fi
 # ---- licence texts -----------------------------------------------------------
 # A folder you cannot hand to a stranger is not a release. GPLv3 §6 requires the
 # licence and the corresponding source to travel with the binary; OFL 1.1 and
-# Apache-2.0 require the same for the five fonts baked into it. Copy them all.
+# Apache-2.0 require the same for the six fonts baked into it. Copy them all.
 LICE="$DIR/licences"
 mkdir -p "$LICE"
 
@@ -396,7 +414,7 @@ copy_licence "$SRC_TREE/NOTICE.md"                               "NOTICE.md"
 copy_licence "$JUCE_DIR/LICENSE.md"                              "JUCE-AGPLv3.md"
 copy_licence "$SRC_TREE/resources/fonts/OFL.txt"                 "OFL-1.1.txt"
 copy_licence "$SRC_TREE/resources/fonts/Apache-2.0.txt"          "Apache-2.0.txt"
-copy_licence "$SRC_TREE/resources/fonts/MiSans-LICENSE.txt"      "MiSans-LICENSE.txt"
+
 copy_licence "$SRC_TREE/third_party/wasmtime/LICENSE"            "wasmtime-Apache-2.0-LLVM-exception.txt"
 # onnxruntime.dll is copied beside each format below (TRANSCRIBE loads it at
 # run time, not at link time). MIT requires its notice to travel with every
@@ -454,6 +472,7 @@ version:    $VERSION
 git commit: $HASH ($BRANCH)${DIRTY:+  [working tree had uncommitted changes]}
 built:      $BUILD_TIME
 products:   $PRODUCT_LINE
+formats:    $FORMATS
 interface:  $UI_NAME  (ERRA_SYNTH_OFFICIAL_UI=${UI_RAW:-OFF})
 config:     ${BUILD_TYPE:-unknown}
 source:     see SOURCE.md in this folder
@@ -487,6 +506,9 @@ ErraSynth - installation
    Contents\ folder, and Contents\x86_64-win\Modules\ and \mascots\ must stay
    beside the binary or the factory effects and characters disappear.
 
+EOF
+if [ "$PACK_VST2" = 1 ]; then
+  cat >> "$DIR/README.txt" <<'EOF'
 2. VST\ErraSynth.dll  ->  copy the whole VST\ folder (the dll and its
    Modules\ and mascots\ together) into a folder your host scans.
    (FL Studio: Options > File settings > add the folder to the
@@ -494,11 +516,16 @@ ErraSynth - installation
    VST2 has no standard install location, so this one is the only part you
    have to place yourself.
 
+EOF
+else
+  echo "2. No VST2 plug-ins are included. Keep previous VST2 folders for older projects." >> "$DIR/README.txt"
+fi
+cat >> "$DIR/README.txt" <<'EOF'
 3. Standalone\ErraSynth.exe  ->  keep the folder together and double-click
    the exe. It looks for Modules\ and mascots\ beside itself too.
 
 4. MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll  ->  already in place.
-   These are the Visual C++ runtime, and each of the three folders above
+   These are the Visual C++ runtime, and each format folder above
    carries its own copy next to its binary. Leave them there: Windows loads
    them out of the plugin's own folder, which is what lets this build run on
    a machine that has never had a Visual C++ redistributable installed.
@@ -512,10 +539,14 @@ This folder also carries ErraSynth FX - the same effects engine as a standalone
 effect: no oscillators, no voices, and four pages (FX, MODULES, MATRIX,
 PRESETS). It is a separate plug-in with its own installer and its own Add/Remove
 entry, so uninstalling one leaves the other alone. By hand, the destinations are
-the same three, under its own name:
+the same formats, under its own name:
 
   VST3\ErraSynth FX.vst3\      ->  C:\Program Files\Common Files\VST3\
-  VST\ErraSynth FX.dll         ->  the folder your host scans for VST2
+EOF
+if [ "$PACK_VST2" = 1 ]; then
+  echo '  VST\ErraSynth FX.dll         ->  the folder your host scans for VST2' >> "$DIR/README.txt"
+fi
+cat >> "$DIR/README.txt" <<'EOF'
   Standalone\ErraSynth FX.exe  ->  keep the folder together, double-click it
 
 It reads Modules\ and mascots\ beside its own binary, exactly like the synth, and
@@ -665,6 +696,9 @@ if [ "${ERRA_RELEASE_SOURCE:-0}" = "1" ]; then
   echo "source archive attached: $(du -h "$DIR/source/ErraSynth-${HASH}-source.tar.gz" | cut -f1)"
 fi
 
+if [ "$PACK_VST2" = 0 ]; then
+  "${ERRA_BRIDGE_PYTHON:-python}" -B "$ROOT/tools/check_no_vst2.py" "$DIR"
+fi
 echo "Packed: $DIR"
 ls -lR "$DIR"
 

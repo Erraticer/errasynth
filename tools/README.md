@@ -182,6 +182,9 @@ The offline check also runs `check_surface.py` against the source.
   commit so the pair can be retested after a website commit. It still
   requires the current CMake version. The stamp identifies the configure
   step and cannot prove that every binary was rebuilt.
+  Each Windows smoke command uses a disposable profile under the build
+  directory. The workflow creates its own multi-frame wavetable and tests
+  discovery with and without a leftover instance card. No user bank is needed.
 
 ```sh
 python -B -X utf8 tools/check_release.py --build-dir "$BUILD" --package "$REL" --smoke

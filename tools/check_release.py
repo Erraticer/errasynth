@@ -145,10 +145,6 @@ def check_published(site, downloads):
     print("PASS GitHub latest, five assets and both public update feeds")
 
 
-def run(*args):
-    subprocess.run(args, cwd=ROOT, check=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path)
@@ -164,6 +160,16 @@ def main():
         parser.error("--smoke requires --build-dir and --package")
     if args.downloads and not args.published:
         parser.error("--downloads requires --published")
+
+    def run(*cmd):
+        if args.smoke:
+            if sys.platform != "win32":
+                parser.error("--smoke requires Windows")
+            from release_smoke import run as isolated
+            isolated(args.build_dir.resolve(), ROOT, *cmd)
+        else:
+            subprocess.run(cmd, cwd=ROOT, check=True)
+
     python = [sys.executable, "-B", "-X", "utf8"]
     run(*python, "tools/check_surface.py")
     dev, site = check_facts()

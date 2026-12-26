@@ -5313,7 +5313,7 @@ juce::String ErraSynthAudioProcessor::presetWriteReason()
 {
     return juce::SystemStats::getUserLanguage().startsWithIgnoreCase ("zh")
         ? juce::String::fromUTF8 ("正在写入自动化，结束后重按")
-        : "Automation is being written. End writing, then retry.";
+        : "Stop writing automation. Retry.";
 }
 
 vital::Value* ErraSynthAudioProcessor::playingReadVolume() const

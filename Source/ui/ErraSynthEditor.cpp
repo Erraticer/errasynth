@@ -1822,12 +1822,10 @@ namespace osui
         //
         // The field is one hit target with two meanings: mouseDown splits it at
         // the chevron (2026-10-15).
-        preset_.setFont (osui::valueFont (13.0f));
+        preset_.setFont (osui::uifont::font (14.75f, true));
         ostheme::skinColour (preset_, juce::Label::textColourId, osui::kHeadingText);
-        // Was 0.6, squeezed to fit the status text next to it - which no longer
-        // spells out the file name as well, so the name does not have to be
-        // squashed to make room for it.
-        preset_.setMinimumHorizontalScale (0.8f);
+        // Elide long titles without squeezing mixed CJK and Latin glyphs.
+        preset_.setMinimumHorizontalScale (1.0f);
         preset_.setJustificationType (juce::Justification::centred);
         preset_.setBorderSize (juce::BorderSize<int> (0, 16, 0, 16));
         preset_.setTooltip ("Preset: click the name to browse the library in a page; the chevron opens the quick menu; the arrows step through it");

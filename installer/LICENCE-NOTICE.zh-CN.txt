@@ -10,20 +10,10 @@ ErraSynth 是自由软件：在 GNU 通用公共许可证第 3 版的条款下�
     JUCE 8                       GNU AGPL 第 3 版
     wasmtime、zstd                见 licences\NOTICE.md
 
-界面绘制使用的是小米的字体 MiSans Latin：
-
-    MiSans Latin v4.007
-    版权所有 (c) 2020-2024 北京小米移动软件有限公司
-    按小米的字体许可使用：允许嵌入，但要求在软件中注明所用字体
-    —— 本页与程序自己的诊断报告就是注明之处。
-    完整条款：licences\MiSans-LICENSE.txt
-
-另随附一款 Lato，供皮肤切换使用：
-
-    Lato (c) 2010-2015 tyPoland Lukasz Dziedzic
-    SIL 开放字体许可 1.1 —— licences\OFL-1.1.txt
-
-字体不作为独立文件安装，两款都已编入可执行文件。
+界面使用 Lato 常规和粗体，中文等缺少的字形由系统字体提供。
+程序与插件内嵌的 Lato、Montserrat 使用 SIL 开放字体许可 1.1，
+Droid Sans Mono 使用 Apache 许可 2.0。
+署名及许可全文见 licences\NOTICE.md、licences\OFL-1.1.txt 和 licences\Apache-2.0.txt。
 
 以上每一项的完整许可文本都随程序分发，放在程序旁边的 licences\ 目录里。
 本页只是一份声明 —— 真正生效的许可是那个目录里的那些文件。

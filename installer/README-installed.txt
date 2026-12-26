@@ -6,7 +6,7 @@ copy by hand - just restart your DAW and rescan plug-ins.
 
 ErraSynth Sessions
 ------------------
-The optional Sessions task adds 420 presets with embedded MIDI to the
+The optional Sessions task adds presets with embedded MIDI to the
 current user's content library. Open PRESETS and look for ErraSynth Sessions.
 Existing files are kept. To add missing presets for another account or retry
 an interrupted import, run Sessions\AddSessions.exe from the installation
@@ -57,13 +57,11 @@ Where things went
                     needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory effects vanish.
 
-  VST2 plug-in      only if you selected VST2. It went into an
-                    ErraSynth\ subfolder of that folder, together with its
-                    Modules\. (FL Studio: Options > File settings - make sure
-                    that folder is in the VST search path, then rescan.)
+  VST2  Installed only when offered and selected. Keep the entire previous
+        plug-in folder for projects that use that version.
 
   MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
-                    beside each binary - all three formats carry their own
+                    beside each binary - all installed formats carry their own
                     copy. Leave them there: Windows loads them out of the
                     plug-in's own folder, which is what lets this install work
                     on a machine that has never had a Visual C++
@@ -133,11 +131,11 @@ libraries listed in licences\. See:
   licences\NOTICE.md      everything else, component by component
   SOURCE.md               where the source for this exact build comes from
 
-The interface is drawn in MiSans Latin (c) 2020-2024 Beijing Xiaomi Mobile
-Software Co.,Ltd., used under Xiaomi's font licence - the full text is
-licences\MiSans-LICENSE.txt. A second family, Lato (SIL OFL 1.1), ships as a
-skin-selectable alternative. Neither is installed as a loose font file; both
-are compiled into the binaries.
+The editor uses Lato Regular and Bold with system font fallback.
+Lato and Montserrat are supplied under the SIL Open Font License 1.1.
+Droid Sans Mono is supplied under the Apache License 2.0.
+See licences\NOTICE.md, licences\OFL-1.1.txt and licences\Apache-2.0.txt.
+These fonts are embedded in the application and plug-ins.
 
 Distributing this folder means distributing those licences with it - leave
 the licences\ folder where it is.
