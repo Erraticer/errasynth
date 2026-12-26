@@ -2991,13 +2991,19 @@ namespace osui
 
             const auto ch = changes_[(std::size_t) i];
 
-            // a change on a section means "show me the page it belongs to"
+            // History identifies a scope as well as a colour. Never redirect
+            // an unavailable section to the current page or the whole skin.
             if (ch.section != ostheme::SectionId::none)
-                for (int p = 0; p < (int) pages_.size(); ++p)
-                    if (pages_[(std::size_t) p].section == ch.section)
-                    { setPage (p); break; }
+            {
+                int page = 0;
+                while (page < (int) pages_.size() && sectionOfPage (page) != ch.section)
+                    ++page;
+                if (page == (int) pages_.size()) return;
+                setPage (page);
+            }
 
-            selectSlot (ch.slot);
+            range_ = ch.section;
+            pickPaletteSlot (ch.slot);
         }
 
         // --------------------------------------------------------------------

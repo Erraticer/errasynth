@@ -865,6 +865,7 @@ namespace ostheme
     // Returns true and writes `out` when `v` is a usable colour string.
     inline bool colourFromVar (const juce::var& v, juce::Colour& out)
     {
+        if (! v.isString()) return false;
         const auto s = normaliseHex (v.toString());
         if (s.isEmpty())
             return false;
@@ -888,10 +889,18 @@ namespace ostheme
         juce::String detail;   // one line, for the UI
     };
 
+    // A missing group inherits defaults. An explicitly malformed one is a failed edit.
+    inline const juce::DynamicObject* skinGroup (const juce::DynamicObject& parent,
+                                                 const juce::Identifier& key, int& refused)
+    {
+        auto* group = parent.getProperty (key).getDynamicObject();
+        if (! group && parent.hasProperty (key)) ++refused;
+        return group;
+    }
+
     // Applies a skin file over the *defaults* (not over whatever was loaded
     // before), so a missing key falls back to the stock look rather than to the
-    // previous skin. Failing leaves the table on defaults - a half-applied skin
-    // is worse than none, because it looks deliberate.
+    // previous skin. A rejected file leaves the live skin untouched.
     // One colour parser for both levels.
     //
     // The top-level sections and a `sections.<name>` block have the *same*
@@ -905,7 +914,7 @@ namespace ostheme
     {
         for (const auto* sectionName : { "palette", "editor", "accents" })
         {
-            auto* sec = container.getProperty (sectionName).getDynamicObject();
+            auto* sec = skinGroup (container, sectionName, refused);
             if (sec == nullptr)
                 continue;
 
@@ -1091,17 +1100,23 @@ namespace ostheme
     // Likewise one `style` parser. `out` is passed in so the top level patches
     // the global shape and a section patches its own copy.
     //
-    // A key it cannot read is skipped rather than refused, which is what the
-    // per-key code used to do by hand and what makes a file written against a
-    // later build lossy in one key rather than unloadable.
-    inline void applyStyle (const juce::DynamicObject& st, StyleParams& out)
+    // Ignore unknown keys. Count invalid known keys without losing usable siblings.
+    inline bool applyStyle (const juce::DynamicObject& st, StyleParams& out, int& refused)
     {
+        bool applied = false;
         for (int i = 0; i < (int) StyleKey::count; ++i)
         {
             const auto k = (StyleKey) i;
-            if (st.hasProperty (styleKeyName (k)))
-                setStyleKey (out, k, st.getProperty (styleKeyName (k)));
+            const auto key = styleKeyName (k);
+            if (! st.hasProperty (key)) continue;
+            const auto& value = st.getProperty (key);
+            if ((k == StyleKey::font && ! value.isString()) || ! setStyleKey (out, k, value))
+                ++refused;
+            // Preserve font IDs for fallback, but a font hint alone cannot rescue bad colours.
+            else if (k != StyleKey::font)
+                applied = true;
         }
+        return applied;
     }
 
     // ------------------------------------------------------------------------
@@ -1170,26 +1185,25 @@ namespace ostheme
             return r;
         }
 
-        // From here the file is acceptable, so clear the table to the stock
-        // values and overlay what the file actually names.
-        resetToDefaults();
-
+        // Parse off the live table so a failed import also preserves unsaved edits.
+        auto colours = defaultTable();
+        StyleParams style;
+        std::array<SectionOverride, kSectionCount> overrides {};
+        bool hasStyle = false;
         int applied = 0, refused = 0;
 
         bool cardNamed = false;
         applyColours (*obj, [&] (ColorId id, juce::Colour c)
                       {
-                          table()[(std::size_t) id] = c;
+                          colours[(std::size_t) id] = c;
                           if (id == ColorId::cardBg)
                               cardNamed = true;
                       },
                       applied, refused);
 
-        applyCardFallback (cardNamed);
-
         // ---- style: the shape half ----
-        if (auto* st = obj->getProperty ("style").getDynamicObject())
-            applyStyle (*st, baseStyle());
+        if (auto* st = skinGroup (*obj, "style", refused))
+            hasStyle = applyStyle (*st, style, refused);
 
         // ---- sections: the same skeleton, per region ----
         //
@@ -1202,7 +1216,7 @@ namespace ostheme
         //  exactly how vital writes "no override here", and a reader that calls
         //  it an error would reject files that are correct.
         int sectionsUsed = 0, sectionsUnknown = 0;
-        if (auto* secs = obj->getProperty ("sections").getDynamicObject())
+        if (auto* secs = skinGroup (*obj, "sections", refused))
         {
             const auto& props = secs->getProperties();
             for (int i = 0; i < props.size(); ++i)
@@ -1210,22 +1224,23 @@ namespace ostheme
                 const auto sid = sectionIdFromKey (props.getName (i).toString());
                 auto* so = props.getValueAt (i).getDynamicObject();
 
-                if (sid == SectionId::count || so == nullptr) { ++sectionsUnknown; continue; }
+                if (sid == SectionId::count || props.getValueAt (i).isVoid()) { ++sectionsUnknown; continue; }
+                if (! so) { ++refused; continue; }
 
-                auto& target = sections()[(std::size_t) sid];
+                auto& target = overrides[(std::size_t) sid];
                 int a = 0, rf = 0;
                 applyColours (*so, [&target] (ColorId id, juce::Colour c)
                               { target.colours[(std::size_t) id] = c.getARGB(); }, a, rf);
 
-                if (auto* st = so->getProperty ("style").getDynamicObject())
+                if (auto* st = skinGroup (*so, "style", rf))
                 {
                     // Seeded from the *global* shape, so a section that names
                     // only `radius` keeps the global depth, light direction and
                     // both shading colours. Resolved here rather than per frame;
                     // see SectionOverride.
-                    target.hasStyle = true;
-                    target.style = baseStyle();
-                    applyStyle (*st, target.style);
+                    target.style = style;
+                    target.hasStyle = applyStyle (*st, target.style, rf);
+                    hasStyle |= target.hasStyle;
                 }
 
                 if (a > 0 || target.hasStyle) ++sectionsUsed;
@@ -1233,6 +1248,19 @@ namespace ostheme
                 refused += rf;
             }
         }
+
+        // Keep partial skins and intentional empty/default skins compatible.
+        if (refused > 0 && applied == 0 && ! hasStyle)
+        {
+            r.ok = false;
+            r.detail = "No usable skin settings. Check colour and style values.";
+            return r;
+        }
+
+        table() = colours;
+        applyCardFallback (cardNamed);
+        baseStyle() = style;
+        sections() = std::move (overrides);
 
         r.name = obj->getProperty ("name").toString();
         if (r.name.isEmpty())
@@ -1244,7 +1272,7 @@ namespace ostheme
 
         if (refused > 0)
             r.detail = juce::String (applied) + " colours applied, "
-                     + juce::String (refused) + " refused";
+                     + juce::String (refused) + " invalid entries skipped";
         else
             r.detail = juce::String (applied) + " colours applied";
 
@@ -1273,7 +1301,7 @@ namespace ostheme
 
     // Empty, the stock name, or the pre-rename spelling of the stock name means
     // the stock table. Anything else is a file; a file that is missing or bad
-    // leaves the stock table in place and says why.
+    // leaves the current skin in place and says why.
     inline LoadResult applyByName (const juce::String& name, const juce::File& skinsDir)
     {
         if (canonicalSkinName (name) == kStockSkinName)
