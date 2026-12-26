@@ -345,10 +345,10 @@ def legacy():
 
 
 def check_batch_surfaces(client, rpc, command):
-    target = "port:%d" % client.port
+    target = "port:%d@%s" % (client.port, client.hello()["instanceId"])
     session = command + ["--session", str(client.port), client.hello()["instanceId"]]
     cli = [sys.executable, "-B", str(Path(__file__).with_name("errasynth.py"))]
-    address = ["--port", str(client.port)]
+    address = ["--port", str(client.port), "--instance-id", client.hello()["instanceId"]]
     env = dict(os.environ, PYTHONUTF8="1")
     env.pop("ERRA_SYNTH_PORT", None)
 
@@ -502,9 +502,9 @@ def check_physical_units(c, status, call, reject):
 
 def test(probe, server, query, command):
     port = int(probe.stdout.readline().strip().split()[-1])
-    target = "port:%d" % port
     c = es.Client(port)
     assert c.hello()["pid"] == probe.pid
+    target = "port:%d@%s" % (port, c.hello()["instanceId"])
     assert c.hello()["pluginKind"] == "instrument" and c.hello()["capabilities"]["oscillators"]
     chain = c.readout("effect_chain_order")["effectChain"]
     assert len(set(chain["order"])) == len(chain["order"]) == 10
@@ -540,7 +540,7 @@ def test(probe, server, query, command):
     assert "unisonVoices" in call("readout", name="osc_1_unison_voices")
     assert "chorusPairs" in call("readout", name="chorus_voices")
     status = call("get_status")
-    assert status["target"] == target and status["guide"]["tableReadback"]
+    assert status["target"] == "port:%d" % port and status["guide"]["tableReadback"]
     assert "design" not in status and "preflight" not in status
     undo_before = c.undo("info")
     check = call("get_status", preflight=True)["preflight"]
