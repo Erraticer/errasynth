@@ -4,15 +4,22 @@ set -euo pipefail
 umask 077
 ulimit -c 0
 [[ $(uname -sm) == 'Linux x86_64' && $EUID -ne 0 ]]
-src=$(git rev-parse --show-toplevel)
+src=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$src"
-[[ -z "$(git status --porcelain --untracked-files=normal)" ]] || { echo "Use a clean checkout"; exit 2; }
+if [[ -e .git ]]; then
+    [[ -z "$(git status --porcelain --untracked-files=normal)" ]] || { echo "Use a clean checkout"; exit 2; }
+    sha=$(git rev-parse HEAD)
+    unset ERRA_PATCHED_SOURCE
+else
+    sha=$(cat SOURCE_REVISION)
+    [[ "$sha" =~ ^[a-f0-9]{40}$ ]] && test -n "${ERRA_PATCHED_SOURCE:-}" || exit 2
+    sha256sum --check --quiet SHA256SUMS
+fi
 export CC=clang CXX=clang++ CMAKE_BUILD_PARALLEL_LEVEL=2 GIT_TERMINAL_PROMPT=0
 run=$(mktemp -d "${1:-/tmp}/erra-pilot.XXXXXXXX")
 run=$(realpath "$run")
 echo "Working directory $run"
 [[ "$run/" != "$src/"* ]]
-sha=$(git rev-parse HEAD)
 unset ERRA_MODULE_KIT_NPM_CACHE ERRA_WASMTIME_DIR JUCE_PATH VITAL_SRC
 export HOME="$run/home" TMPDIR="$run/tmp" XDG_CONFIG_HOME="$run/config" XDG_CACHE_HOME="$run/cache" XDG_DATA_HOME="$run/data"
 mkdir "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"

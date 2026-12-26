@@ -4,6 +4,8 @@ Use this experimental instrument on Ubuntu 24.04 x86_64 in a separate test accou
 
 ## Check and run
 
+If you downloaded just the binary archive, compare its digest individually with the matching entry in the published SHA256SUMS. For all three files together, run `sha256sum -c SHA256SUMS` in their folder.
+
 From your completed build's `deliver` directory run `sha256sum -c SHA256SUMS` and compare the archive digest with the build record. Extract the tar.gz with Archive Manager to a new empty folder in your home directory. Open a terminal in the extracted folder containing Standalone, VST3 and README.md. Run the following as a normal user.
 
 ```bash

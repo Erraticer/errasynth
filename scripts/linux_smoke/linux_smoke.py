@@ -186,6 +186,13 @@ def check_bridge(src, home, env, port, installed=False):
 
 
 def standalone(app, src, home, env, log, mark, *, installed=False):
+    # alsa-lib splits ALSA_CONFIG_PATH on spaces and colons. Only the test
+    # configuration needs a simple path. Keep HOME, XDG and install names intact.
+    with tempfile.TemporaryDirectory(prefix="erra-pcm-", dir="/tmp") as private:
+        return run_app(app, src, home, env, log, mark, installed, Path(private))
+
+
+def run_app(app, src, home, env, log, mark, installed, private):
     mark("display")
     require(os.access(app, os.X_OK), "not_executable")
     require(shutil.which("xprop") and shutil.which("xwininfo"), "need_x11_utils")
@@ -194,7 +201,7 @@ def standalone(app, src, home, env, log, mark, *, installed=False):
     # skips devices named "null". Keep the PCM and its config private to this
     # child. The measured signal still comes from the synth's isolated render.
     if os.environ.get("ERRA_SMOKE_NULL_PCM") == "1":
-        pcm = home / "smoke-alsa.conf"
+        pcm = private / "smoke-alsa.conf"
         pcm.write_text('pcm.default { type null hint { show on description "ErraSynth CI" } }\n',
                        encoding="ascii")
         env["ALSA_CONFIG_PATH"] = str(pcm)

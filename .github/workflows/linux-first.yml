@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-pilot' && github.event.created == true && github.event.forced == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-pilot' && github.event.before == '9b58d74cc7c8524ec88dddafea7ebcd8e5cab699' && github.event.created == false && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -40,8 +40,8 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
           git checkout -q --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "23306125bc2b29c1dc66cf7e52ea8ebb4faa3210"
-          test "$(git rev-parse 'HEAD^1^{tree}')" = "27dae6f388e4d4e406ab078e015df92a2030a057"
+          test "$(git rev-parse HEAD^)" = "9b58d74cc7c8524ec88dddafea7ebcd8e5cab699"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "e554452bf0a743e086cb63c8abe3ee449340172d"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
           test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime
           test ! -e resources/models && test ! -e site
@@ -68,7 +68,46 @@ jobs:
               f.write("```json\n" + text + "```\n")
           print("::notice title=Portable verification::" + json.dumps(data, separators=(",", ":")))
           PY
-      - name: Retain only test metadata
+      - name: Prepare corresponding source and inspect the delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PILOT_SOURCE"
+          runs=("$RUNNER_TEMP"/erra-pilot.*/)
+          [[ ${#runs[@]} == 1 ]]
+          run=${runs[0]%/}
+          python3 -I -B scripts/linux_smoke/sources.py "$run" "$GITHUB_SHA"
+          cd "$run/review"
+          sha256sum -c SHA256SUMS
+          mkdir "$run/replay"
+          for f in *-source.tar.gz; do
+            tar -xzf "$f" -C "$run/replay"
+            (cd "$run/replay/${f%.tar.gz}" && sha256sum --quiet -c SHA256SUMS)
+          done
+          deps=("$run"/erra-linux-*/)
+          project=("$run"/replay/*-project-source)
+          patched=("$run"/replay/*-patched-source)
+          export ERRA_PATCHED_SOURCE="${patched[0]}"
+          cd "${project[0]}"
+          python3 -I -B scripts/linux_first.py --prepare-only --output "$run/replay" --cache "${deps[0]}"
+          python3 -I -B scripts/linux_smoke/kit_check.py "$run/replay/check-kit"
+          replay=("$run"/replay/erra-linux-*/)
+          xvfb-run -a cmake -S . -B "$run/replay/check" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DERRA_FX_PLUGIN=OFF -DERRA_FX_PROBE=OFF \
+            -DJUCE_PATH="${replay[0]}JUCE" -DVITAL_SRC="${replay[0]}vital" -DERRA_WASMTIME_DIR="${replay[0]}wasmtime"
+          mkdir "$RUNNER_TEMP/pilot-checked"
+          cp "$run"/review/*.tar.gz "$run/review/SHA256SUMS" "$RUNNER_TEMP/pilot-checked/"
+      - name: Retain only the verified pilot and its sources
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubuntu-instrument-review
+          path: |
+            ${{ runner.temp }}/pilot-checked/*.tar.gz
+            ${{ runner.temp }}/pilot-checked/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+      - name: Retain test metadata
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ubuntu-instrument-test-summary

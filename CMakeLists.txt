@@ -561,6 +561,16 @@ execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
                  OUTPUT_VARIABLE ERRA_GIT_STATUS
                  OUTPUT_STRIP_TRAILING_WHITESPACE
                  ERROR_QUIET)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/SOURCE_REVISION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/SOURCE_REVISION" pilot_revision LIMIT_COUNT 1)
+    string(LENGTH "${pilot_revision}" pilot_revision_length)
+    if(NOT pilot_revision MATCHES "^[a-f0-9]+$" OR NOT pilot_revision_length EQUAL 40)
+        message(FATAL_ERROR "Invalid Linux source revision")
+    endif()
+    string(SUBSTRING "${pilot_revision}" 0 7 ERRA_GIT_COMMIT)
+    set(ERRA_GIT_STATUS "")
+endif()
 if (NOT ERRA_GIT_COMMIT)
     set (ERRA_GIT_COMMIT "unknown")
 endif ()

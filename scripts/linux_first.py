@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -121,6 +122,20 @@ def prepare(work, cache, mark):
             and b"#define WASMTIME_FEATURE_CRANELIFT" in (wasm / "include/wasmtime/conf.h").read_bytes(),
             "Expected Wasmtime 49.0.1 with Cranelift")
     verify_static(wasm / "lib/libwasmtime.a")
+    require(sha(wasm / "lib/libwasmtime.a") == "37db3d72502a3a17709844415f37e9a690a1c7a57ac2f21a1ac2615925a9d41c",
+            "Linux static library mismatch")
+    if os.environ.get("ERRA_PATCHED_SOURCE"):
+        mark("paired-source")
+        supplied = Path(os.environ["ERRA_PATCHED_SOURCE"]).resolve(strict=True)
+        require(not (SRC / ".git").exists(), "Use paired extracted sources in a new directory")
+        rev = (SRC / "SOURCE_REVISION").read_text().strip()
+        require(len(rev) == 40 and (supplied / "SOURCE_REVISION").read_text().strip() == rev,
+                "Mismatched project and dependencies")
+        for base in (SRC, supplied):
+            run("sha256sum", "--check", "--quiet", "SHA256SUMS", cwd=base)
+        for folder in ("JUCE", "vital"):
+            shutil.copytree(supplied / folder, work / folder)
+        return work / "JUCE", work / "vital", wasm
     mark("vital")
     vital = work / "vital"
     unpack(acquire(VITAL, work, cache), vital, "errasynth-vital-source-0.4.21/vital-src/",
@@ -162,6 +177,8 @@ def build(work, deps, args, mark, report):
     mark("configure")
     run("cmake", "-S", SRC, "-B", build_dir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         "-DJUCE_PATH=" + str(juce), "-DVITAL_SRC=" + str(vital), "-DERRA_WASMTIME_DIR=" + str(wasm),
+        "-DCMAKE_CXX_FLAGS=" + " ".join(shlex.quote("-ffile-prefix-map=" + str(path) + "=" + tag)
+                                        for path, tag in ((SRC, "/src/ErraSynth"), (work, "/src/build"))),
         "-DPython3_EXECUTABLE=" + sys.executable, "-DERRA_FX_PLUGIN=OFF", "-DERRA_FX_PROBE=OFF")
     for fmt in (["Standalone", "VST3"] if args.vst3 else ["Standalone"]):
         mark("build-" + fmt)

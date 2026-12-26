@@ -4834,7 +4834,11 @@ private:
                           "make it work, and which knobs to turn for a variant. A preset "
                           "saved without a note is a number nobody can borrow from.",
                   Json { { "path", pStr ("absolute path, e.g. "
+                                        #if JUCE_LINUX
+                                         "/home/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
+                                        #else
                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
+                                        #endif
                          { "note", pStr ("what this sound is for and why it works, in a few "
                                          "lines; stored as the preset's comments and read "
                                          "back by preset_read/list. Not available on .fxp "

@@ -31,7 +31,23 @@ bash scripts/linux_smoke/pilot.sh "$work"
 
 The script uses a fresh build root, private test profiles and Xvfb. It does not install the instrument. Set `JOBS=1` for a smaller main build. The first line reports the work directory. A completed run ends with `Verified local archive`. If it fails, keep the stage name and the first compiler or test error. Do not use an archive from an incomplete run. For the standalone target alone run `CC=clang CXX=clang++ xvfb-run -a python3 -I -B scripts/linux_first.py --output "$work" --jobs 2`. That target alone does not assemble the complete resource layout.
 
-The full test produces `erra-pilot.*/deliver/` with a tar.gz and SHA256SUMS, and `runtime/portable.json` with the runtime checks. Read [the trial guide](../scripts/linux_smoke/VOLUNTEER.md) or the archive README. Local validation reads the extracted directory with a new HOME. CI additionally denies access to its temporary source and dependency build directories while launching the extracted application and VST3. The workflow keeps a JSON test summary only.
+The full test produces `erra-pilot.*/deliver/` with a tar.gz and SHA256SUMS, and `runtime/portable.json` with the runtime checks. Read scripts/linux_smoke/VOLUNTEER.md in the source tree or the archive README. Local validation reads the extracted directory with a new HOME. CI additionally denies access to its temporary source and dependency build directories while launching the extracted application and VST3. An approved verification run can retain a short-lived GitHub Actions review artifact. Sign in to GitHub to retrieve it while available. This is not an automatic release.
+
+## From the paired source archives
+
+Verify the three downloads together using `sha256sum -c SHA256SUMS`. Extract the project-source and patched-source archives into separate new directories outside existing Git checkouts. Run `sha256sum -c SHA256SUMS` in each extracted root before running anything. Both SOURCE_REVISION files must be identical. From project-source run the following with your actual absolute path.
+
+```bash
+export ERRA_PATCHED_SOURCE="/absolute/path/to/the-extracted-patched-source"
+work=$(mktemp -d "$HOME/erra-build.XXXXXXXX")
+bash scripts/linux_smoke/pilot.sh "$work"
+```
+
+JUCE and Vital are patched already. This route downloads only the pinned Wasmtime C API. If building just the instrument targets, use `CC=clang CXX=clang++ xvfb-run -a python3 -I -B scripts/linux_first.py --vst3 --output "$work"` instead. Builds carry a fresh timestamp. Verify each build against its own hashes, not a byte-for-byte match across machines.
+
+## Feedback and removal
+
+See the trial README for installation and removal. Report the full commit, Ubuntu version, X11 or XWayland, DAW/version, audio backend, rate and buffer, steps and expected versus actual behavior. For a build failure, include the stage from status.json and the first error in build.log. For runtime failure include the executable exit code, the last relevant terminal lines and which format you tested. Redact names and private paths. Never send instance files, tokens, user settings, projects or samples. The SHA256 manifest checks integrity, not author identity.
 
 ## Source and licences
 

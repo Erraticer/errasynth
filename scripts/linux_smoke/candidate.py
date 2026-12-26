@@ -113,7 +113,27 @@ def package(run, report, dest, revision):
                  "vital/third_party/kissfft/COPYING", "vital/third_party/kissfft/LICENSES/BSD-3-Clause",
                  "vital/third_party/kissfft/LICENSES/Unlicense"):
         payload["licences/" + name] = (run / name).read_bytes()
+    # Retain upstream notices alongside the Linux-specific attribution.
+    payload["licences/LINUX_NOTICES.md"] = (SRC / "docs/LINUX_NOTICES.md").read_bytes()
+    for name in ("STK-4.3.md", "LGPL-2.1.txt", "Faust-exception.txt", "MIT-modules.txt"):
+        payload["licences/modules/" + name] = (HERE / "notices" / name).read_bytes()
+    text = (run / "vital/third_party/json/json.h").read_bytes().split(b"*/", 1)[0]
+    require(b"Permission is hereby" in text and b"SOFTWARE." in text, "JSON notice")
+    payload["licences/nlohmann-json-MIT.txt"] = text[2:].strip() + b"\n"
+    for entry in ("juce_audio_formats/codecs/flac/Flac Licence.txt",
+                  "juce_audio_formats/codecs/oggvorbis/Ogg Vorbis Licence.txt",
+                  "juce_audio_formats/codecs/oggvorbis/libvorbis-1.3.7/COPYING",
+                  "juce_audio_processors/format_types/LV2_SDK/lv2/COPYING",
+                  "juce_graphics/fonts/harfbuzz/COPYING", "juce_graphics/unicode/sheenbidi/LICENSE",
+                  "juce_graphics/image_formats/jpglib/README", "juce_graphics/image_formats/pnglib/LICENSE",
+                  "juce_core/zip/zlib/README"):
+        key = "JUCE/modules/" + entry
+        payload["licences/" + key] = (run / key).read_bytes()
+    payload["SOURCE_REVISION"] = (revision + "\n").encode()
+    payload["README.zh-CN.md"] = (SRC / "docs/LINUX_ZH.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
     payload["SOURCE.md"] = (SRC / "docs/LINUX_FIRST.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
+    payload["LINUX_FIRST.md"] = payload["SOURCE.md"]
+    payload["LINUX_NOTICES.md"] = payload["licences/LINUX_NOTICES.md"]
     payload["README.md"] = (HERE / "VOLUNTEER.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
     proof = dict(factory_files_per_format=len(modules), embedded_skins=["NeuLight", "Graphite", "Mist", "Porcelain"], commit=revision, version=check.VERSION, midi_peaks=peaks, state_bytes=plugin["state_bytes"],
                  macro1_restored=0.625, standalone_isolated_peak=app["offline_peak"], sample_rate=48000,
@@ -122,7 +142,7 @@ def package(run, report, dest, revision):
                  bridge=app["bridge"], physical_audio="pending", real_daw="pending", native_wayland="pending")
     payload["verification.json"] = json.dumps(proof, indent=2).encode()
     payload["SHA256SUMS"] = "".join(sha(data)+"  "+path+"\n" for path,data in sorted(payload.items())).encode()
-    name = "ErraSynth-" + check.VERSION + "-Linux-x86_64-test-" + revision[:10]
+    name = "ErraSynth-" + check.VERSION + "-Linux-x86_64-pilot-" + revision[:10]
     dest.mkdir()
     archive = dest / (name + ".tar.gz")
     with tarfile.open(archive, "w:gz", compresslevel=5) as tar:
@@ -146,7 +166,8 @@ def package(run, report, dest, revision):
 
 if __name__ == "__main__":
     root = Path(sys.argv[1]).resolve()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SRC, text=True).strip()
+    revision = (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SRC, text=True).strip()
+                if (SRC / ".git").exists() else (SRC / "SOURCE_REVISION").read_text().strip())
     check.require(revision == sys.argv[2], "wrong revision")
     run, = root.glob("erra-linux-*/status.json")
     report, = root.glob("linux-smoke-*/summary.json")

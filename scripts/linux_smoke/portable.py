@@ -26,7 +26,7 @@ def unpack(delivery, dest):
     digest = sha(tar)
     require((delivery / "SHA256SUMS").read_text().strip() == digest + "  " + tar.name, "archive_sha")
     base = tar.name[:-7]
-    require(re.fullmatch(r"ErraSynth-0\.4\.23-Linux-x86_64-test-[a-f0-9]{10}", base), "archive_name")
+    require(re.fullmatch(r"ErraSynth-0\.4\.23-Linux-x86_64-pilot-[a-f0-9]{10}", base), "archive_name")
     dest.mkdir()
     with tarfile.open(tar) as bundle:
         for member in bundle:

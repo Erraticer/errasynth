@@ -1,3 +1,7 @@
+**Ubuntu 24.04 x86_64 instrument experiment** · [Build from source and test](docs/LINUX_FIRST.md) · [中文构建、试用和反馈](docs/LINUX_ZH.md) · [Installation and removal](scripts/linux_smoke/VOLUNTEER.md)
+
+This branch tests Standalone and VST3 instruments on X11. FX, VST2, transcription and native Wayland are outside the pilot. The general project documentation below also covers other platforms.
+
 # ErraSynth
 
 ErraSynth by Erraticer is a free, open-source wavetable synthesizer built on
