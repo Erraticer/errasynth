@@ -1,5 +1,4 @@
-# Steinberg's VST2 SDK headers must not be redistributed (see README.md).
-# They are needed locally to build the VST2 .dll, but they must never be
-# committed - ErraSynth is GPLv3 and publishing these would be redistributing
-# the VST2 SDK.  Only the compiled ErraSynth.dll may be published.
+# Keep Steinberg VST2 SDK files out of Git and source archives.
+# Verify binary distribution rights separately before publishing VST2 plug-ins.
+# See README.md for the Steinberg Licensing FAQ.
 pluginterfaces/
