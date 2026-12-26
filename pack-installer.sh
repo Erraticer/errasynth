@@ -73,9 +73,12 @@ if [ "$WANT_SYNTH" = 0 ]; then CHECK_ARGS+=(--fx-only); fi
 MISSING=""
 if [ "$WANT_SYNTH" = 1 ]; then
 for f in "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3" \
+         "VST3/ErraSynth.vst3/Contents/x86_64-win/ErraPresetIndex.exe" \
          "VST3/ErraSynth.vst3/Contents/Resources/moduleinfo.json" \
          "VST/ErraSynth.dll" \
+         "VST/ErraPresetIndex.exe" \
          "Standalone/ErraSynth.exe" \
+         "Standalone/ErraPresetIndex.exe" \
          "AgentBridge/ErraSynthBridge.exe" \
          "AgentBridge/_internal/base_library.zip" \
          "AgentBridge/errasynth/SKILL.md" \
@@ -118,6 +121,7 @@ if [ "$WANT_FX" = 1 ]; then
     FX_MISSING=""
     for f in "Standalone/ErraSynth FX.exe" \
              "VST3/ErraSynth FX.vst3/Contents/x86_64-win/ErraSynth FX.vst3" \
+             "VST3/ErraSynth FX.vst3/Contents/x86_64-win/ErraPresetIndex.exe" \
              "VST3/ErraSynth FX.vst3/Contents/Resources/moduleinfo.json" \
              "VST/ErraSynth FX.dll" \
              "Standalone/Modules" \

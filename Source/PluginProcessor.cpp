@@ -3377,6 +3377,8 @@ juce::String ErraSynthAudioProcessor::stripPresetExtension (juce::String s)
     return s;
 }
 
+namespace { thread_local bool indexReader = false; }
+
 std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::presetRoots()
 {
     // Every listing path goes through here - the browser, `preset list`, `preset
@@ -3384,7 +3386,7 @@ std::vector<ErraSynthAudioProcessor::PresetRoot> ErraSynthAudioProcessor::preset
     // guarantee the factory preset has had its chance to exist before anyone
     // asks what is in the library.  Seeding after the roots were built would be
     // too late: a root whose folder does not exist yet is dropped from the list.
-    ensureFactoryPreset();
+    if (! indexReader) ensureFactoryPreset();
 
     std::vector<PresetRoot> roots;
 
@@ -3542,7 +3544,7 @@ namespace
         return s.replaceCharacter ('\n', ' ').replaceCharacter ('\r', ' ');
     }
 
-    PresetMeta readPresetMeta (const juce::File& file)
+    PresetMeta readPresetMeta (const juce::File& file, bool* readable = nullptr)
     {
         PresetMeta meta;
 
@@ -3554,7 +3556,10 @@ namespace
         {
             juce::FileInputStream in (file);
             if (! in.openedOk())
+            {
+                if (readable) *readable = false;
                 return meta;
+            }
 
             char magic[9] = {};
             if (in.read (magic, 9) != 9 || std::strncmp (magic, "XferJson", 8) != 0)
@@ -3572,7 +3577,9 @@ namespace
         }
         else if (ext == ".vital" || ext == ".errasynth")
         {
-            root = juce::JSON::parse (file.loadFileAsString());
+            const auto text = file.loadFileAsString();
+            if (readable && text.isEmpty()) *readable = false;
+            root = juce::JSON::parse (text);
         }
         else if (ext == ".fxp")
         {
@@ -3589,6 +3596,11 @@ namespace
             //   which is the wide one - the style stays with the folder guess,
             //   since a .fxp that fills its one text slot has nothing left to
             //   state a style with.
+            if (readable && ! juce::FileInputStream (file).openedOk())
+            {
+                *readable = false;
+                return meta;
+            }
             serum::Meta m;
             if (! serum::readMeta (file, m))
                 return meta;
@@ -4334,6 +4346,10 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     return out;
 }
 }
+
+#if JUCE_WINDOWS
+ #include "PresetIndex.inc"
+#endif
 
 int ErraSynthAudioProcessor::presetLibraryGeneration() noexcept
 {

@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include "UiSettings.h"
+#include "../PresetIndex.h"
 #include <memory>
 #include <vector>
 
@@ -717,6 +718,12 @@ namespace osui
             return ! focused || focused->getComponentID() != "presetLibraryPath";
         }
 
+       #if JUCE_WINDOWS
+        std::shared_ptr<erraindex::Client> libraryIndex_;
+        unsigned indexRevision_ = 0;
+        bool indexPending_ = false, indexFailed_ = false, indexLimited_ = false;
+        void pollIndex (bool start);
+       #endif
         bool editingPaths_ = false;
         int generation_ = 0;
         std::array<juce::String, 4> scannedPaths_;
@@ -984,11 +991,56 @@ namespace osui
             });
     }
 
+   #if JUCE_WINDOWS
+    inline void PresetBrowserPage::pollIndex (bool start)
+    {
+        if (! libraryIndex_) libraryIndex_ = erraindex::Client::acquire();
+        libraryIndex_->poll (start);
+        if (indexPending_ != libraryIndex_->pending || indexFailed_ != libraryIndex_->failed
+            || indexLimited_ != libraryIndex_->limited)
+        {
+            indexPending_ = libraryIndex_->pending;
+            indexFailed_ = libraryIndex_->failed;
+            indexLimited_ = libraryIndex_->limited;
+            updateEmptyState();
+            list_->repaint();
+            repaint();
+        }
+        if (indexRevision_ == libraryIndex_->revision) return;
+        if (juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()
+            && libraryIndex_->ready && scanned_) return;
+        const int y = listView_.getViewPositionY();
+        const auto railY = railView_.getViewPositionY();
+        const auto row = (size_t) (y / kRowH);
+        const auto anchor = row < shown_.size() ? all_[(size_t) shown_[row]].file : juce::File();
+        all_ = libraryIndex_->rows;
+        scanned_ = libraryIndex_->ready;
+        indexRevision_ = libraryIndex_->revision;
+        selection_->sync (proc_);
+        resolveLoaded();
+        dupOf_ = libraryIndex_->duplicates;
+        dupCount_ = (int) std::count_if (dupOf_.begin(), dupOf_.end(), [] (int i) { return i >= 0; });
+        refilter (libraryIndex_->complete);
+        auto item = std::find_if (shown_.begin(), shown_.end(),
+                                  [&] (int i) { return all_[(size_t) i].file == anchor; });
+        listView_.setViewPosition (0, item == shown_.end() ? y : (int) (item - shown_.begin()) * kRowH + y % kRowH);
+        railView_.setViewPosition (0, railY);
+        repaint();
+    }
+   #endif
+
     inline void PresetBrowserPage::rescan()
     {
         // Sample before scanning so a concurrent save cannot be lost.
         generation_ = ErraSynthAudioProcessor::presetLibraryGeneration();
+       #if JUCE_WINDOWS
+        if (scannedPaths_ != libraryPaths()) scanned_ = false;
+       #endif
         scannedPaths_ = libraryPaths();
+       #if JUCE_WINDOWS
+        readFavorites();
+        pollIndex (true);
+       #else
         all_ = ErraSynthAudioProcessor::scanPresetLibrary();
         scanned_ = true;
 
@@ -1000,77 +1052,12 @@ namespace osui
         // Only a real scan or a source change can retire a folder. Search,
         // favorites and style filters can temporarily hide all of its children.
         refilter (true);
+       #endif
     }
 
     inline void PresetBrowserPage::markDuplicates()
     {
-        //  Kept after the scanner started pruning links (collectPresets in
-        //  PluginProcessor.cpp): that fix removes the one overlap this machine
-        //  had, but a root pair can still overlap in ways the scan cannot see -
-        //  two SETTINGS paths beneath one another, a copy made by hand.  This is
-        //  the net under that, and it now costs nothing because it finds nothing.
-        //
-        //  What it was built for: Serum 2 Presets\Presets\S1 Presets is a
-        //  junction onto the Serum tree, so the walk (findChildFiles follows it
-        //  by default) reported every Serum preset a second time under the
-        //  Serum 2 root.  Measured then: 7916 entries, 4362 distinct files,
-        //  3553 duplicates, and every one of the 3553 groups was the same
-        //  preset under the names "Serum" and "Serum 2" - the Serum 2 side
-        //  always arriving through "S1 Presets".
-        //
-        //  The test is where the file really is, because the two paths differ
-        //  and the names are identical. File::getLinkedTarget() is the one API
-        //  for that on Windows (juce_Files_windows.cpp :954 - CreateFile with
-        //  FILE_FLAG_BACKUP_SEMANTICS, then GetFinalPathNameByHandle), and it is
-        //  called per *folder* and memoised: 257 calls, 51 ms, against 7916
-        //  calls and 4119 ms if it were done per file.
-        dupOf_.assign (all_.size(), -1);
-        dupCount_ = 0;
-
-        const auto sep = juce::String (juce::File::getSeparatorChar());
-        std::map<juce::String, juce::String> folderCanon;
-        std::map<juce::String, int> keeper;
-
-        for (int i = 0; i < (int) all_.size(); ++i)
-        {
-            const auto full = all_[(size_t) i].file.getFullPathName();
-            const int slash = full.lastIndexOfChar (juce::File::getSeparatorChar());
-            const auto dir  = slash < 0 ? juce::String() : full.substring (0, slash);
-            const auto leaf = slash < 0 ? full : full.substring (slash + 1);
-
-            auto it = folderCanon.find (dir);
-            if (it == folderCanon.end())
-                it = folderCanon.emplace (dir, juce::File (dir).getLinkedTarget().getFullPathName()).first;
-
-            const auto key = it->second + sep + leaf;
-
-            auto k = keeper.find (key);
-            if (k == keeper.end())
-            {
-                keeper.emplace (key, i);
-                continue;
-            }
-
-            //  Same file twice. Keep the one that is *not* reached through the
-            //  junction, so the survivor is the entry whose library and folder
-            //  are the file's own - measured to be possible for all 3553 groups.
-            const int held = k->second;
-            const bool heldIsLink = all_[(size_t) held].relPath.contains ("S1 Presets");
-            const bool thisIsLink = all_[(size_t) i].relPath.contains ("S1 Presets");
-
-            if (heldIsLink && ! thisIsLink)
-            {
-                dupOf_[(size_t) held] = i;
-                dupOf_[(size_t) i] = -1;
-                k->second = i;
-            }
-            else
-            {
-                dupOf_[(size_t) i] = held;
-            }
-
-            ++dupCount_;
-        }
+        erraindex::duplicates (all_, dupOf_, dupCount_);
     }
 
     inline void PresetBrowserPage::refilter (bool checkFolder)
@@ -1194,7 +1181,11 @@ namespace osui
 
     inline void PresetBrowserPage::updateEmptyState()
     {
-        const bool empty = scanned_ && shown_.empty() && listView_.getHeight() >= 2 * kRowH + 6;
+        bool available = scanned_;
+       #if JUCE_WINDOWS
+        available = available || indexFailed_;
+       #endif
+        const bool empty = available && shown_.empty() && listView_.getHeight() >= 2 * kRowH + 6;
         const bool noFiles = empty && all_.empty();
         const bool miss = empty && ! noFiles && query_.isNotEmpty();
         const bool scoped = miss && folderFilter_.isNotEmpty();
@@ -1270,6 +1261,7 @@ namespace osui
         if (showsSerum2())
             menu.addItem (5, "Shift-click a Serum 2 row to check larger samples", false);
         menu.addSeparator();
+        if (onImport) menu.addItem (6, "Import preset...");
         menu.addItem (3, "Refresh library");
         osui::menu::show (menu, options_, [safe = juce::Component::SafePointer<PresetBrowserPage> (this)] (int id) {
             if (! safe) return;
@@ -1282,6 +1274,7 @@ namespace osui
                 else safe->refilter (true);
             }
             if (id == 3) safe->refresh_.onClick();
+            if (id == 6 && safe->onImport) safe->onImport();
         });
     }
 
@@ -1700,8 +1693,21 @@ namespace osui
         //  page sits on "opening the library..." for ever.
         //
         // Only compare in-memory state here. No filesystem polling.
-        if (isShowing() && needsRescan())
-            rescan();
+       #if JUCE_WINDOWS
+        if (! editingPaths_ && isShowing())
+        {
+            if (! libraryIndex_ || generation_ != ErraSynthAudioProcessor::presetLibraryGeneration()
+                || scannedPaths_ != libraryPaths())
+            {
+                if (needsRescan()) rescan();
+            }
+            else pollIndex (true);
+        }
+        else if (libraryIndex_ && libraryIndex_->pending)
+            pollIndex (false);
+       #else
+        if (isShowing() && needsRescan()) rescan();
+       #endif
 
         selection_->sync (proc_);
         if (seenRevision_ == selection_->revision()) return;
@@ -1730,7 +1736,13 @@ namespace osui
         auto count = foot.removeFromLeft (kRailW).reduced (5, 13);
         g.setColour (kBodyText);
         g.setFont (labelFont (10.5f));
-        g.drawText ("RESULTS", count.removeFromTop (18), juce::Justification::centredLeft);
+        const char* heading = "RESULTS";
+       #if JUCE_WINDOWS
+        if (indexPending_) heading = "UPDATING";
+        if (indexFailed_) heading = "REFRESH FAILED";
+        if (indexLimited_) heading = "PARTIAL LIST";
+       #endif
+        g.drawText (heading, count.removeFromTop (18), juce::Justification::centredLeft);
         g.setFont (valueFont (13.0f));
         g.drawText (juce::String ((int) shown_.size()) + " of " + juce::String ((int) all_.size()),
                     count, juce::Justification::centredLeft);
@@ -1979,6 +1991,13 @@ namespace osui
             g.setFont (valueFont (13.0f));
             g.setColour (kBodyText);
             juce::String message;
+           #if JUCE_WINDOWS
+            if (owner_.indexPending_)
+                message = "Updating library...";
+            else if (! owner_.scanned_ && owner_.indexFailed_)
+                message = "Index unavailable. Import a preset or refresh.";
+            else
+           #endif
             if (! owner_.scanned_) message = "Opening the library...";
             else if (owner_.all_.empty()) message = "No presets in the library";
             else if (owner_.folderFilter_.isNotEmpty())

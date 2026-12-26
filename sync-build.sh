@@ -192,6 +192,7 @@ VST3_SRC="$VST3_BUNDLE_SRC/Contents/x86_64-win/ErraSynth.vst3"
 MODULEINFO_SRC="$VST3_BUNDLE_SRC/Contents/Resources/moduleinfo.json"
 VST2_SRC="$SRC/VST/ErraSynth.dll"
 EXE_SRC="$SRC/Standalone/ErraSynth.exe"
+INDEX_SRC="${VST3_SRC%/*}/ErraPresetIndex.exe"
 # Destination 3 is the standard VST3 bundle form.
 
 # ---- factory modules -------------------------------------------------------
@@ -217,7 +218,7 @@ MODULES_SRC="$SOURCE_TREE/faust/out"
 #  level of folders, and a folder is a module only if it holds a wasm of its own
 #  name), so a module installed here is a module the host will find.
 
-for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC"; do
+for f in "$VST3_SRC" "$MODULEINFO_SRC" "$VST2_SRC" "$EXE_SRC" "$INDEX_SRC"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: missing build artefact: $f" >&2
       echo "       build first:  cd /c/osb && ninja ErraSynth_All" >&2
@@ -320,6 +321,7 @@ copy_flat() {
   local dir="$1"
   mkdir -p "$dir"
   cp -f "$VST3_SRC" "$dir/ErraSynth.vst3"
+  cp -f "$INDEX_SRC" "$dir/ErraPresetIndex.exe"
   cp -f "$VST2_SRC" "$dir/ErraSynth.dll"
   if cp -f "$EXE_SRC" "$dir/ErraSynth.exe" 2>/dev/null; then
     :
@@ -364,6 +366,7 @@ for d in "${FLAT_DIRS[@]}"; do
   backup "$d/ErraSynth.vst3" "$tag"
   backup "$d/ErraSynth.dll"  "$tag"
   backup "$d/ErraSynth.exe"  "$tag"
+  backup "$d/ErraPresetIndex.exe" "$tag"
   backup "$d/INSTALLED.json" "$tag"
   backup_modules "$d" "$tag"
 done
@@ -372,6 +375,7 @@ done
 BUNDLE_TAG="appdata-vst3bundle"
 [ -n "$SLOT" ] && BUNDLE_TAG="appdata-vst3bundle-$SLOT"
 backup "$BUNDLE_DIR/ErraSynth.vst3" "$BUNDLE_TAG"
+backup "$BUNDLE_DIR/ErraPresetIndex.exe" "$BUNDLE_TAG"
 backup "$(dirname "$BUNDLE_DIR")/Resources/moduleinfo.json" "$BUNDLE_TAG"
 backup_modules "$BUNDLE_DIR" "$BUNDLE_TAG"
 if [ "$backed_up" -gt 0 ]; then
@@ -386,6 +390,7 @@ fi
 for d in "${FLAT_DIRS[@]}"; do copy_flat "$d"; done
 mkdir -p "$BUNDLE_DIR"
 cp -f "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
+cp -f "$INDEX_SRC" "$BUNDLE_DIR/ErraPresetIndex.exe"
 # The descriptor goes one level up, beside x86_64-win, where the VST3 bundle
 # spec puts it - not into the binary folder with the .vst3.
 BUNDLE_RES_DIR="$(dirname "$BUNDLE_DIR")/Resources"
@@ -446,10 +451,12 @@ check() { # src dst
 
 for d in "${FLAT_DIRS[@]}"; do
   check "$VST3_SRC" "$d/ErraSynth.vst3"
+  check "$INDEX_SRC" "$d/ErraPresetIndex.exe"
   check "$VST2_SRC" "$d/ErraSynth.dll"
   [ -f "$d/ErraSynth.exe" ] && check "$EXE_SRC" "$d/ErraSynth.exe"
 done
 check "$VST3_SRC" "$BUNDLE_DIR/ErraSynth.vst3"
+check "$INDEX_SRC" "$BUNDLE_DIR/ErraPresetIndex.exe"
 check "$MODULEINFO_SRC" "$BUNDLE_RES_DIR/moduleinfo.json"
 if [ "$MODULES_AVAILABLE" = 1 ]; then
   # Read the layout the copy read: every file under every module folder, named

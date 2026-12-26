@@ -27,6 +27,7 @@
 // through whichever header happened to pull it in: the one thing this file must
 // not do is depend on a chain of includes it does not name.
 #include "UiSettings.h"
+#include "../PresetIndex.h"
 
 namespace osui
 {
@@ -408,7 +409,13 @@ namespace osui
         // Serum / Serum 2 / Vital libraries, each scanned recursively - name
         // order. The browser and the prev/next arrows walk the same list, and so
         // does the AI's `preset list`.
-        std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresets() const;
+       #if JUCE_WINDOWS
+        std::shared_ptr<erraindex::Client> libraryIndex_;
+        int deferredStep_ = 0;
+        bool deferredMenu_ = false;
+        juce::uint32 deferredAt_ = 0, deferredImport_ = 0;
+       #endif
+        std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresets();
         void showBrowser();
         void stepPreset (int delta);
 

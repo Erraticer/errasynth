@@ -188,6 +188,8 @@ install_fx() {
     return 0
   fi
 
+  local FX_INDEX_SRC="${FX_VST3_SRC%/*}/ErraPresetIndex.exe"
+  [ -s "$FX_INDEX_SRC" ] || { echo "Missing $FX_INDEX_SRC" >&2; exit 1; }
   # Its own per-run backup folder when the synth section did not run, so
   # `ERRA_PRODUCTS=fx` never lands on an unset $BACKUP.
   if [ -z "${BACKUP:-}" ]; then
@@ -200,6 +202,7 @@ install_fx() {
 
   local nfx=0 f
   for f in "$FX_DIR/$FX_NAME.vst3" "$FX_DIR/$FX_NAME.dll" "$FX_DIR/$FX_NAME.exe" \
+           "$FX_DIR/ErraPresetIndex.exe" "$FX_BUNDLE_DIR/ErraPresetIndex.exe" "$FX_VST2_HOST_DIR/ErraPresetIndex.exe" \
            "$FX_MANIFEST" "$FX_BUNDLE_DIR/$FX_NAME.vst3" \
            "$FX_BUNDLE_RES/moduleinfo.json" "$FX_VST2_HOST_DIR/$FX_NAME.dll"; do
     [ -f "$f" ] || continue
@@ -218,6 +221,9 @@ install_fx() {
   }
 
   mkdir -p "$FX_DIR" "$FX_BUNDLE_DIR" "$FX_BUNDLE_RES" "$FX_VST2_HOST_DIR"
+  fxput "$FX_INDEX_SRC" "$FX_BUNDLE_DIR/ErraPresetIndex.exe" "Preset index"
+  fxput "$FX_INDEX_SRC" "$FX_DIR/ErraPresetIndex.exe" "Preset index"
+  fxput "$FX_INDEX_SRC" "$FX_VST2_HOST_DIR/ErraPresetIndex.exe" "Preset index"
   fxput "$FX_VST3_SRC" "$FX_BUNDLE_DIR/$FX_NAME.vst3"     "VST3 (host bundle)"
   [ -f "$FX_INFO_SRC" ] && fxput "$FX_INFO_SRC" "$FX_BUNDLE_RES/moduleinfo.json" "moduleinfo.json"
   fxput "$FX_VST3_SRC" "$FX_DIR/$FX_NAME.vst3"           "VST3 (flat copy)"
@@ -301,6 +307,9 @@ install_fx() {
       mism=1
     fi
   }
+  fxcheck "$FX_INDEX_SRC" "$FX_BUNDLE_DIR/ErraPresetIndex.exe"
+  fxcheck "$FX_INDEX_SRC" "$FX_DIR/ErraPresetIndex.exe"
+  fxcheck "$FX_INDEX_SRC" "$FX_VST2_HOST_DIR/ErraPresetIndex.exe"
   fxcheck "$FX_VST3_SRC" "$FX_BUNDLE_DIR/$FX_NAME.vst3"
   fxcheck "$FX_VST3_SRC" "$FX_DIR/$FX_NAME.vst3"
   [ -f "$FX_VST2_SRC" ] && {
@@ -359,6 +368,8 @@ fi
 [ -f "$VST3_SRC" ] || { echo "ERROR: no VST3 in $VST3_SRC" >&2
   echo "       build it: powershell -File scripts/build-line.ps1 -Target ErraSynth_VST3" >&2; exit 1; }
 
+INDEX_SRC="${VST3_SRC%/*}/ErraPresetIndex.exe"
+[ -s "$INDEX_SRC" ] || { echo "Missing $INDEX_SRC" >&2; exit 1; }
 OCC="$(occupant)"
 case "$OCC" in
   ""|"main"|"$BRANCH") ;;
@@ -379,6 +390,7 @@ BACKUP="D:/errasynth-archive/installed-backups/$STAMP"
 mkdir -p "$BACKUP"
 n=0
 for f in "$FLAT_DIR/$PLUGIN_NAME.vst3" "$FLAT_DIR/$PLUGIN_NAME.dll" \
+         "$FLAT_DIR/ErraPresetIndex.exe" "$BUNDLE_DIR/ErraPresetIndex.exe" \
          "$FLAT_DIR/$PLUGIN_NAME.exe" "$MANIFEST" \
          "$BUNDLE_DIR/$PLUGIN_NAME.vst3" "$BUNDLE_RES/moduleinfo.json"; do
   [ -f "$f" ] || continue
@@ -398,6 +410,8 @@ put() { # src dst label
 }
 
 mkdir -p "$BUNDLE_DIR" "$BUNDLE_RES" "$FLAT_DIR"
+put "$INDEX_SRC" "$BUNDLE_DIR/ErraPresetIndex.exe" "Preset index"
+put "$INDEX_SRC" "$FLAT_DIR/ErraPresetIndex.exe" "Preset index"
 put "$VST3_SRC" "$BUNDLE_DIR/$PLUGIN_NAME.vst3"          "VST3 (host bundle)"
 [ -f "$INFO_SRC" ] && put "$INFO_SRC" "$BUNDLE_RES/moduleinfo.json" "moduleinfo.json"
 put "$VST3_SRC" "$FLAT_DIR/$PLUGIN_NAME.vst3"            "VST3 (flat copy)"
@@ -525,6 +539,8 @@ check() {
     mismatch=1
   fi
 }
+check "$INDEX_SRC" "$BUNDLE_DIR/ErraPresetIndex.exe"
+check "$INDEX_SRC" "$FLAT_DIR/ErraPresetIndex.exe"
 check "$VST3_SRC" "$BUNDLE_DIR/$PLUGIN_NAME.vst3"
 check "$VST3_SRC" "$FLAT_DIR/$PLUGIN_NAME.vst3"
 [ -f "$VST2_SRC" ] && check "$VST2_SRC" "$FLAT_DIR/$PLUGIN_NAME.dll"

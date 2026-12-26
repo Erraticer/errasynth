@@ -156,6 +156,7 @@ Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
 Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyifdoesntexist uninsneveruninstall
 ; The standalone app. Named, not `Standalone\*`: that folder also holds the
 ; synth's ErraSynth.exe since the payload is shared.
+Source: "{#ReleaseDir}\Standalone\ErraPresetIndex.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: standalone
 Source: "{#ReleaseDir}\Standalone\ErraSynth FX.exe"; DestDir: "{app}"; \
     Flags: ignoreversion; Components: standalone
 
@@ -184,6 +185,7 @@ Source: "{#ReleaseDir}\VST3\ErraSynth FX.vst3\*"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; VST2, into a folder of its own so its Modules\ and mascots\ stay with it.
+Source: "{#ReleaseDir}\VST\ErraPresetIndex.exe"; DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\ErraSynth FX.dll"; \
     DestDir: "{code:Vst2BaseDir}\ErraSynth FX"; \
     Flags: ignoreversion; Components: vst2

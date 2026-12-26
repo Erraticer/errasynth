@@ -1754,6 +1754,14 @@ namespace osui
         prev_.onClick = [this] { stepPreset (-1); };
         next_.setTooltip ("Next preset");
         next_.onClick = [this] { stepPreset (1); };
+       #if JUCE_WINDOWS
+        // Start only on a deliberate press. A release still owns the load.
+        prev_.onStateChange = next_.onStateChange = [this] {
+            if (! prev_.isDown() && ! next_.isDown()) return;
+            if (! libraryIndex_) libraryIndex_ = erraindex::Client::acquire();
+            libraryIndex_->poll (true);
+        };
+       #endif
 
         //  The stack's two controls. Same call the shortcuts make, so there is
         //  one undo path and not two - and the tooltip is where a user who has
@@ -2005,7 +2013,7 @@ namespace osui
         }
     }
 
-    std::vector<ErraSynthAudioProcessor::PresetEntry> PresetBar::scanPresets() const
+    std::vector<ErraSynthAudioProcessor::PresetEntry> PresetBar::scanPresets()
     {
         // The library, not "wherever the last save or load happened to be".
         // This list has to be the one the AI's `preset list` sees, and it has to
@@ -2013,21 +2021,42 @@ namespace osui
         // used to move lastPresetDir and silently empty the browser.
         //
         // Navigation needs paths and ordering only.
+       #if JUCE_WINDOWS
+        if (! libraryIndex_) libraryIndex_ = erraindex::Client::acquire();
+        libraryIndex_->poll (true);
+        return libraryIndex_->rows;
+       #else
         return ErraSynthAudioProcessor::scanPresetLibrary (true);
+       #endif
     }
 
     void PresetBar::stepPreset (int delta)
     {
         const auto list = scanPresets();
+       #if JUCE_WINDOWS
+        const auto clickTime = juce::Time::getMillisecondCounter();
+        if (! deferredMenu_ && deferredImport_ == proc_.lastImportSeq.load()
+            && clickTime - deferredAt_ < 2000)
+            delta = juce::jlimit (-64, 64, delta + deferredStep_);
+        deferredAt_ = clickTime;
+        deferredImport_ = proc_.lastImportSeq.load();
+        deferredMenu_ = false;
+        deferredStep_ = ! libraryIndex_->ready && libraryIndex_->pending ? delta : 0;
+       #endif
         if (list.empty())
+        {
+           #if JUCE_WINDOWS
+            if (libraryIndex_->failed && onBrowseLibrary) onBrowseLibrary();
+           #endif
             return;
+        }
 
         selection_->sync (proc_);
         const int idx = selection_->indexIn (list);
         const int count = (int) list.size();
-        const int next = idx < 0
-            ? (delta > 0 ? 0 : count - 1)
-            : (idx + delta + count) % count;
+        if (delta == 0) return;
+        const int base = idx < 0 ? (delta > 0 ? -1 : 0) : idx;
+        const int next = (base + delta % count + count) % count;
         selection_->load (proc_, list[(size_t) next].file);
         refresh();
     }
@@ -2071,8 +2100,19 @@ namespace osui
         // longer "one directory, no recursion" - it is four roots and several
         // thousand files.
         const auto list = scanPresets();
+       #if JUCE_WINDOWS
+        deferredAt_ = juce::Time::getMillisecondCounter();
+        deferredImport_ = proc_.lastImportSeq.load();
+        deferredStep_ = 0;
+        deferredMenu_ = ! libraryIndex_->ready && libraryIndex_->pending;
+       #endif
         if (list.empty())
-            return;      // nothing to browse, and nothing on this row to say so
+        {
+           #if JUCE_WINDOWS
+            if (libraryIndex_->failed && onBrowseLibrary) onBrowseLibrary();
+           #endif
+            return;
+        }
 
         selection_->sync (proc_);
         const int current = selection_->indexIn (list);
@@ -2212,6 +2252,29 @@ namespace osui
             const auto ppq = proc_.demoPreviewPpq();
             demoStop_.showProgress (data && ppq >= 0 ? DemoTransport::fraction (*data, ppq) : -1.f);
         }
+       #if JUCE_WINDOWS
+        if (libraryIndex_ && (libraryIndex_->pending || deferredMenu_ || deferredStep_))
+        {
+            libraryIndex_->poll (false);
+            if (! libraryIndex_->pending || libraryIndex_->ready)
+            {
+                auto delta = deferredStep_;
+                auto menu = deferredMenu_;
+                deferredStep_ = 0;
+                deferredMenu_ = false;
+                // A late disk reply must not undo a more recent preset choice.
+                if (libraryIndex_->failed && (delta || menu) && onBrowseLibrary)
+                    onBrowseLibrary();
+                if (libraryIndex_->ready && isShowing()
+                    && deferredImport_ == proc_.lastImportSeq.load()
+                    && juce::Time::getMillisecondCounter() - deferredAt_ < 2000)
+                {
+                    if (delta) stepPreset (delta);
+                    else if (menu) showBrowser();
+                }
+            }
+        }
+       #endif
         const juce::String name = proc_.engine().getPresetName();
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);

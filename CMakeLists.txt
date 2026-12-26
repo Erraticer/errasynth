@@ -357,6 +357,7 @@ set(ERRA_APP_SOURCES
     # <windef.h>'s legacy `#define far` / `#define near` turns
     # look_and_feel/paths.h:238 into C2513 and its lineTo() calls into C2059,
     # and <wingdi.h>'s GDI Rectangle() makes juce::Rectangle ambiguous (C2872).
+    Source/IndexSnapshotWin.cpp
     Source/ErraTrace.cpp
 
     # ---- user modules: wasm DSP the engine did not ship with ----
@@ -1584,6 +1585,17 @@ endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
 erra_processor_probe(ErraZoneOffsetsProbe tools/zone_offsets_probe.cpp)
 if(WIN32)
+    erra_processor_probe(ErraPresetIndex tools/preset_index.cpp)
+    # A module-relative path also works when the DAW executable lives elsewhere.
+    foreach(target ErraSynth_Standalone ErraSynth_VST ErraSynth_VST3 ErraSynthFX_Standalone ErraSynthFX_VST ErraSynthFX_VST3)
+        if(TARGET ${target})
+            add_dependencies(${target} ErraPresetIndex)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:ErraPresetIndex>" "$<TARGET_FILE_DIR:${target}>/ErraPresetIndex.exe"
+                VERBATIM)
+        endif()
+    endforeach()
     erra_processor_probe(ErraDraft tools/draft_worker.cpp)
 endif()
 if(MSVC)

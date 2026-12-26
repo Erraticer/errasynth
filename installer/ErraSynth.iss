@@ -344,6 +344,7 @@ Source: "{#ReleaseDir}\VST3\ErraSynth.vst3\*"; DestDir: "{code:Vst3Dir}\ErraSynt
     Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 
 ; The VST2 build, into its own subfolder so the modules stay with it.
+Source: "{#ReleaseDir}\VST\ErraPresetIndex.exe"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\ErraSynth.dll"; DestDir: "{code:Vst2BaseDir}\ErraSynth"; \
     Flags: ignoreversion; Components: vst2
 Source: "{#ReleaseDir}\VST\Modules\*"; DestDir: "{code:Vst2BaseDir}\ErraSynth\Modules"; \

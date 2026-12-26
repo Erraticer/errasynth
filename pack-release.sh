@@ -98,6 +98,8 @@ check_artifact() {
 check_artifact "$ART/VST3/ErraSynth.vst3/Contents/x86_64-win/ErraSynth.vst3"
 check_artifact "$ART/VST/ErraSynth.dll"
 check_artifact "$ART/Standalone/ErraSynth.exe"
+INDEX_EXE="${ERRA_BUILD_TREE:-C:/osb}/ErraPresetIndex.exe"
+check_artifact "$INDEX_EXE"
 check_artifact "${ERRA_BUILD_TREE:-C:/osb}/ErraDraft.exe"
 if [ "$PACK_FX" = "1" ]; then
   check_artifact "$FX_EXE_SRC"
@@ -197,6 +199,12 @@ if [ "$PACK_FX" = "1" ]; then
   FORMAT_DIRS+=("VST3/ErraSynth FX.vst3/Contents/x86_64-win")
   echo "FX product: ErraSynth FX.exe + ErraSynth FX.vst3 + ErraSynth FX.dll"
 fi
+
+# Standalone and VST are shared. Each VST3 has its own module directory.
+for folder in "${FORMAT_DIRS[@]}"; do
+  cp "$INDEX_EXE" "$DIR/$folder/ErraPresetIndex.exe"
+  cmp -s "$INDEX_EXE" "$DIR/$folder/ErraPresetIndex.exe" || exit 1
+done
 
 # ---- the MSVC runtime, travelling with the binaries --------------------------
 # The three binaries link the CRT dynamically (/MD), so their import tables name
