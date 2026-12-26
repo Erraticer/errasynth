@@ -1,0 +1,81 @@
+# ErraSynth · 更新记录 / Release notes
+
+[中文发行记录](#已发布版本) · [English](#in-development) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+
+## 开发中
+
+以下改动已进入开发分支，安装包包含哪些功能请以对应发行说明为准。
+
+- 选中带 MIDI 乐句的预设，点 PRESETS 底部的 DEMO。切到 OSC 或 FX 时乐句继续播放，可在顶栏停止。改善磁带底噪和延迟尾音下的起播判断。 [23b3ac2](https://github.com/Erraticer/errasynth/commit/23b3ac28707eaf0e0c07435a37c0b5fcea3b8a6a) · [e859cf3](https://github.com/Erraticer/errasynth/commit/e859cf3413ececfaff03bab7b806d1a767642118)
+- 加载时避免重复计算同一波表。Windows 用独立进程建库，索引就绪后响应顶栏的首次切换。 [061cd1b](https://github.com/Erraticer/errasynth/commit/061cd1bbf0ec16c3e39e8302dd2721dcb6b4ca63) · [3fea45e](https://github.com/Erraticer/errasynth/commit/3fea45ea8f2f186188868bd2b6a3c539221524c1) · [509439d](https://github.com/Erraticer/errasynth/commit/509439d1bb51b2d7aee4972f64ac8b74caa074d4)
+- 手动刷新会重新读取音色信息，即使替换文件后大小和时间戳未变。修正 macOS 和 Linux 上大小写不同的预设路径共用缓存的问题。 [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- 切换预设、在插件内撤销或重做时，通知相应工程保存改动。修正 REAPER 新建 VST3 自动化包络时读取的参数初值。 [9546a46](https://github.com/Erraticer/errasynth/commit/9546a46e43a0d89da899083961f8062d7eb95169) · [c95a107](https://github.com/Erraticer/errasynth/commit/c95a1071cb057317fb794493abd572562d577b12)
+- 导入皮肤失败时保留编辑内容。从历史记录恢复所选编辑范围，区分继承色与透明色。 [75a3c81](https://github.com/Erraticer/errasynth/commit/75a3c81c8d54ee99aee3af9c3e944504688528ba) · [f9222e4](https://github.com/Erraticer/errasynth/commit/f9222e491468f5f235d90a40f65971538accaeb0)
+- 向指定实例写入前核对实例 ID。使用端口、索引或 ERRA_SYNTH_PORT 的脚本请参阅 [Agent 迁移说明](../AGENT_QUICKSTART_ZH.md)。 [83490c4](https://github.com/Erraticer/errasynth/commit/83490c4e49f3280b3ec54d9a1b6794b6460b3fc8) · [2330612](https://github.com/Erraticer/errasynth/commit/23306125bc2b29c1dc66cf7e52ea8ebb4faa3210)
+
+## 已发布版本
+
+点击版本号查看完整发行说明、下载项和对应源码。日期按 UTC 记录。
+
+| 版本 | 发布日期 | 平台 | 主要变化 |
+| --- | --- | --- | --- |
+| [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | 随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。 |
+| [0.4.21](https://github.com/Erraticer/errasynth/releases/tag/v0.4.21) | 2026-12-25 | Windows x64 | 多个实例可共用相同采样的播放缓冲，各自保留音区、裁切和调制设置。 |
+| [0.4.20](https://github.com/Erraticer/errasynth/releases/tag/v0.4.20) | 2026-12-24 | Windows x64 | Agent 可以对比参数和调制深度修改，Bridge 支持离线草稿和多步波表编辑。 |
+| [0.4.19](https://github.com/Erraticer/errasynth/releases/tag/v0.4.19) | 2026-12-23 | Windows x64 | 调整首次安装的默认选项，安装前后均可核对实际插件路径。 |
+| [0.4.18](https://github.com/Erraticer/errasynth/releases/tag/v0.4.18) | 2026-12-23 | Windows x64 | 内置 AI 可以预览和编辑 LFO 曲线。改进波表、滤波和效果器调制的设计指引。 |
+| [0.4.17](https://github.com/Erraticer/errasynth/releases/tag/v0.4.17) | 2026-12-22 | Windows x64 | 从 MODULES 打开 Faust 制作指南。外部 Agent 可以管理模块顺序和参数。 |
+| [0.4.16](https://github.com/Erraticer/errasynth/releases/tag/v0.4.16) | 2026-12-21 | Windows x64 | 修复旧版 Windows 线程接口依赖，改进内置 AI 对调制连接的撤销。 |
+| [0.4.15](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15) | 2026-12-20 | Windows x64 | 更新十种效果器的交互和图形，优化波表计算和采样加载，修复调制槽位重载。 |
+| [0.4.15-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 2026-12-20 | macOS arm64 实验版 | 首个 Apple Silicon 实验版，尚未通过 Apple 公证。请先用空白工程试用。 |
+| [0.4.13](https://github.com/Erraticer/errasynth/releases/tag/v0.4.13) | 2026-12-19 | Windows x64 | 从 OSC 直接进入波表编辑器，更新音高量化、调制深度显示和键盘操作。 |
+| [0.4.12](https://github.com/Erraticer/errasynth/releases/tag/v0.4.12) | 2026-12-19 | Windows x64 | 在波表编辑器里管理源组、调整处理器顺序，单独或批量编辑关键帧。 |
+| [0.4.11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.11) | 2026-12-18 | Windows x64 | 各振荡器可单独开启 Frame Blend，改进高音区谐波和波表位置显示。 |
+| [0.4.9](https://github.com/Erraticer/errasynth/releases/tag/v0.4.9) | 2026-12-18 | Windows x64 | 可以对照音色修改前后的参数、波表和调制槽。改进多实例识别。 |
+| [0.4.8](https://github.com/Erraticer/errasynth/releases/tag/v0.4.8) | 2026-12-18 | Windows x64 | 工程重开时保留缺失模块的信息。Agent 支持严格批量写入和测量对比。 |
+| [0.4.7](https://github.com/Erraticer/errasynth/releases/tag/v0.4.7) | 2026-12-18 | Windows x64 | 外部 Agent 可以独立分析当前音色，改进同一宿主内的多实例发现。 |
+| [0.4.6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.6) | 2026-12-17 | Windows x64 | Windows 乐器安装器加入 Agent Bridge。支持波表关键帧预览、编辑和失败回滚。 |
+| [0.4.4](https://github.com/Erraticer/errasynth/releases/tag/v0.4.4) | 2026-12-16 | Windows x64 | 钢琴窗扩展到 64 小节、2,048 个音符，写入乐句时可以自动延长。 |
+| [0.4.3](https://github.com/Erraticer/errasynth/releases/tag/v0.4.3) | 2026-12-15 | Windows x64 | 外部 Agent 可实时监听合成器输出。改进鼠标指针与悬停反馈。 |
+| [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | 改进多连接下的控制响应、工具链和预设入口。 |
+| [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 |
+| [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 |
+
+## In development
+
+These changes are on the development branch. Check the release notes for what is in a download.
+
+- Click DEMO in PRESETS to hear an embedded phrase. Keep listening in OSC or FX and stop from the top bar. Improved preview handling for tape hiss and delayed echoes. [23b3ac2](https://github.com/Erraticer/errasynth/commit/23b3ac28707eaf0e0c07435a37c0b5fcea3b8a6a) · [e859cf3](https://github.com/Erraticer/errasynth/commit/e859cf3413ececfaff03bab7b806d1a767642118)
+- Avoid duplicate wavetable renders on load. Windows builds the library index in a helper process and remembers the first preset step while the index is loading. [061cd1b](https://github.com/Erraticer/errasynth/commit/061cd1bbf0ec16c3e39e8302dd2721dcb6b4ca63) · [3fea45e](https://github.com/Erraticer/errasynth/commit/3fea45ea8f2f186188868bd2b6a3c539221524c1) · [509439d](https://github.com/Erraticer/errasynth/commit/509439d1bb51b2d7aee4972f64ac8b74caa074d4)
+- Manual refresh rereads metadata even when file size and timestamps match. Preset cache keys on macOS and Linux now preserve path case. [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- Notify the owning project when preset changes or plugin undo and redo affect its state. Correct initial parameter values in new REAPER VST3 automation envelopes. [9546a46](https://github.com/Erraticer/errasynth/commit/9546a46e43a0d89da899083961f8062d7eb95169) · [c95a107](https://github.com/Erraticer/errasynth/commit/c95a1071cb057317fb794493abd572562d577b12)
+- Preserve skin edits after a failed import, restore the selected editing scope from history and distinguish inherited colours from transparent ones. [75a3c81](https://github.com/Erraticer/errasynth/commit/75a3c81c8d54ee99aee3af9c3e944504688528ba) · [f9222e4](https://github.com/Erraticer/errasynth/commit/f9222e491468f5f235d90a40f65971538accaeb0)
+- Check the instance ID before targeted writes. For scripts selecting by port, index or ERRA_SYNTH_PORT, see the [CLI and MCP guide](../../tools/README.md). [83490c4](https://github.com/Erraticer/errasynth/commit/83490c4e49f3280b3ec54d9a1b6794b6460b3fc8) · [2330612](https://github.com/Erraticer/errasynth/commit/23306125bc2b29c1dc66cf7e52ea8ebb4faa3210)
+
+## Published versions
+
+Select a version for its full notes, downloads and source. Dates use UTC.
+
+| Version | Published | Platform | Highlights |
+| --- | --- | --- | --- |
+| [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain. |
+| [0.4.21](https://github.com/Erraticer/errasynth/releases/tag/v0.4.21) | 2026-12-25 | Windows x64 | Instances can share playback buffers for identical samples while keeping independent zones, trims and modulation. |
+| [0.4.20](https://github.com/Erraticer/errasynth/releases/tag/v0.4.20) | 2026-12-24 | Windows x64 | Compare parameter and modulation edits, draft sounds offline with the Bridge and edit wavetables in multiple steps. |
+| [0.4.19](https://github.com/Erraticer/errasynth/releases/tag/v0.4.19) | 2026-12-23 | Windows x64 | Updated installer defaults and added plugin path checks before and after installation. |
+| [0.4.18](https://github.com/Erraticer/errasynth/releases/tag/v0.4.18) | 2026-12-23 | Windows x64 | Preview and edit LFO curves with the built-in AI. Updated guidance on wavetable, filter and effects modulation. |
+| [0.4.17](https://github.com/Erraticer/errasynth/releases/tag/v0.4.17) | 2026-12-22 | Windows x64 | Open the Faust guide from MODULES. External agents can manage module order and parameters. |
+| [0.4.16](https://github.com/Erraticer/errasynth/releases/tag/v0.4.16) | 2026-12-21 | Windows x64 | Removed a startup dependency on a newer Windows thread API and improved undo for AI modulation edits. |
+| [0.4.15](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15) | 2026-12-20 | Windows x64 | Updated ten effect displays and controls, reduced wavetable and sample loading work and fixed modulation slot recall. |
+| [0.4.15-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 2026-12-20 | macOS arm64 preview | Experimental build for Apple Silicon. This build is not notarized by Apple. Test in a blank project first. |
+| [0.4.13](https://github.com/Erraticer/errasynth/releases/tag/v0.4.13) | 2026-12-19 | Windows x64 | Open the wavetable editor from OSC. Revised pitch quantization, modulation depth display and keyboard controls. |
+| [0.4.12](https://github.com/Erraticer/errasynth/releases/tag/v0.4.12) | 2026-12-19 | Windows x64 | Manage wavetable source groups, reorder processors and edit individual or multiple keyframes. |
+| [0.4.11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.11) | 2026-12-18 | Windows x64 | Enable Frame Blend per oscillator. Improved high-register harmonics and the wavetable position display. |
+| [0.4.9](https://github.com/Erraticer/errasynth/releases/tag/v0.4.9) | 2026-12-18 | Windows x64 | Compare parameter, wavetable and modulation slot changes. Improved instance selection. |
+| [0.4.8](https://github.com/Erraticer/errasynth/releases/tag/v0.4.8) | 2026-12-18 | Windows x64 | Retain missing module details across project reloads. Added strict batch edits and measurement comparisons. |
+| [0.4.7](https://github.com/Erraticer/errasynth/releases/tag/v0.4.7) | 2026-12-18 | Windows x64 | Added isolated analysis of the current preset and improved discovery of instances in a single host. |
+| [0.4.6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.6) | 2026-12-17 | Windows x64 | Added Agent Bridge to the Windows instrument installer with wavetable keyframe previews, editing and rollback on failure. |
+| [0.4.4](https://github.com/Erraticer/errasynth/releases/tag/v0.4.4) | 2026-12-16 | Windows x64 | The piano roll supports 64 bars and 2,048 notes and can grow to fit incoming patterns. |
+| [0.4.3](https://github.com/Erraticer/errasynth/releases/tag/v0.4.3) | 2026-12-15 | Windows x64 | External agents can monitor live synth output. Improved cursor and hover feedback. |
+| [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | Improved control responsiveness with multiple clients, external tools and preset access. |
+| [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | The installer checks for busy files before writing. |
+| [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX. |

@@ -1,5 +1,9 @@
 # Changelog
 
+[当前开发进度与各版更新](docs/release-notes/README.md) · [Development changes and release notes](docs/release-notes/README.md#in-development) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+
+## Early development through v0.4.3
+
 ErraSynth has no `0.1`, `0.2` or `0.3` release, and this file will not invent
 them. `CMakeLists.txt` said `VERSION 0.4.0` in the first commit and kept saying
 it for eleven weeks; the number only moved on 2026-12-11. So the history below
