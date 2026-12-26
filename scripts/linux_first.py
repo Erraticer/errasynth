@@ -22,7 +22,7 @@ INPUTS = {
            16079004, "23673625780d920fad2d39550b533484c811ae52ed03bdf81d3abc34f68cb7de"),
 }
 PATCHES = {
-    "juce-errasynth": "d3ae69e6fb9291f0789b4a4b554413f08d1eeec006eccb5f57619051586ba149",
+    "juce-errasynth": "4d7795abd477e9298494dabba30592811d891a6a99525c7e1285c11aa2729854",
     "vital-errasynth": "c6f5e68575659fb099d659bb4b717befd61afcbe27cc5f0bdc173bd82e6a969a",
     "vital-linux": "d4830de9a5af9aab20dcae795388a1cfba39458ecfa1a2eed0a4220c61c12bde",
 }

@@ -87,6 +87,7 @@ namespace osui
             {
                 proc.requestSerum2 (file, [weak = weak_from_this(), &proc, file, done] (bool ok, bool cancelled)
                 {
+                    if (ok && ! cancelled) proc.notifyEditorPresetLoaded();
                     if (auto self = weak.lock())
                     {
                         if (ok) self->remember (proc, file);
@@ -98,6 +99,7 @@ namespace osui
             if (approved) return false;
             const bool ok = proc.importPreset (file);
             if (ok) remember (proc, file);
+            if (ok) proc.notifyEditorPresetLoaded();
             if (done) done (ok, false);
             return ok;
         }
@@ -1041,12 +1043,7 @@ namespace osui
         readFavorites();
         pollIndex (true, reread);
        #else
-       #if JUCE_LINUX
-        all_ = ErraSynthAudioProcessor::scanPresetLibraryLinux (false, reread);
-       #else
-        juce::ignoreUnused (reread);
-        all_ = ErraSynthAudioProcessor::scanPresetLibrary();
-       #endif
+        all_ = ErraSynthAudioProcessor::scanPresetLibrary (false, reread);
         scanned_ = true;
 
         readFavorites();

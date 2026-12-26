@@ -451,6 +451,21 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
       if (host != nullptr) host->setHostTempo(bpm);
   }
 
+  // The instrument rack receives the direct voices PLUS the full native
+  // effects return. Inspect both channels before any in-place processing.
+  // Unknown processors or a second module may own arbitrary delay memory.
+  if (probeTape_) {
+    probeTape_ = active_.size() == 1 && active_[0]->isPrepared()
+                 && active_[0]->info().factoryTape;
+    for (int c = 0; probeTape_ && c < channels; ++c)
+      for (int i = 0; i < num_samples; ++i)
+        if (!(std::abs(audio_in[c][i]) < 1.e-5f)) {
+          probeTape_ = false;
+          break;
+        }
+    sawTape_ = true;
+  }
+
   // ---- 2) run the chain through ping-pong buffers ----
   if (active_.empty()) {
     for (int c = 0; c < channels; ++c)

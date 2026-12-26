@@ -1773,8 +1773,8 @@ namespace osui
         //  that swaps the module rack does), and touching a member afterwards
         //  would be touching a deleted object. refresh() re-reads the stack at
         //  20 Hz, so the buttons settle within a frame either way.
-        undo_.onClick = [this] { proc_.undo(); };
-        redo_.onClick = [this] { proc_.redo(); };
+        undo_.onClick = [this] { proc_.undoFromEditor(); };
+        redo_.onClick = [this] { proc_.redoFromEditor(); };
         undo_.setTooltip ("Undo (Ctrl+Z)");
         redo_.setTooltip ("Redo (Ctrl+Shift+Z or Ctrl+Y)");
         addAndMakeVisible (undo_);
@@ -2032,18 +2032,54 @@ namespace osui
        #endif
     }
 
+   #if JUCE_WINDOWS
+    bool PresetBar::stepStillCurrent() const
+    {
+        return isShowing() && deferredImport_ == proc_.lastImportSeq.load()
+            && deferredEdit_ == proc_.previewEditEpoch()
+            && deferredGeneration_ == proc_.presetLibraryGeneration();
+    }
+
+    bool PresetBar::controlsUnchanged() const
+    {
+        const auto& controls = proc_.getParameters();
+        if (deferredValues_.size() != (size_t) controls.size()) return false;
+        for (int i = 0; i < controls.size(); ++i)
+            if (controls[i]->getValue() != deferredValues_[(size_t) i]) return false;
+        return true;
+    }
+
+    bool PresetBar::cancelPendingStep()
+    {
+        if (! deferredStep_) return false;
+        deferredStep_ = 0;
+        return true;
+    }
+   #endif
+
     void PresetBar::stepPreset (int delta)
     {
         const auto list = scanPresets();
        #if JUCE_WINDOWS
         const auto clickTime = juce::Time::getMillisecondCounter();
-        if (! deferredMenu_ && deferredImport_ == proc_.lastImportSeq.load()
+        if (deferredStep_ && stepStillCurrent() && controlsUnchanged()
             && clickTime - deferredAt_ < 2000)
             delta = juce::jlimit (-64, 64, delta + deferredStep_);
         deferredAt_ = clickTime;
         deferredImport_ = proc_.lastImportSeq.load();
+        deferredEdit_ = proc_.previewEditEpoch();
+        deferredGeneration_ = proc_.presetLibraryGeneration();
         deferredMenu_ = false;
         deferredStep_ = ! libraryIndex_->ready && libraryIndex_->pending ? delta : 0;
+        // Host automation bypasses the editor's edit epoch. Read the base
+        // parameters on a cold click and on completion, never on audio blocks.
+        if (deferredStep_)
+        {
+            deferredValues_.clear();
+            deferredValues_.reserve ((size_t) proc_.getParameters().size());
+            for (auto* control : proc_.getParameters())
+                deferredValues_.push_back (control->getValue());
+        }
        #endif
         if (list.empty())
         {
@@ -2071,7 +2107,8 @@ namespace osui
         //  and load it. The old version returned silently when the file was
         //  absent - and a library with any preset of its own never gets seeded,
         //  so on a real library that was every click.
-        proc_.loadFactoryDefaultPreset();
+        if (proc_.loadFactoryDefaultPreset())
+            proc_.notifyEditorPresetLoaded();
         refresh();
     }
 
@@ -2258,6 +2295,8 @@ namespace osui
         if (libraryIndex_ && (libraryIndex_->pending || deferredMenu_ || deferredStep_))
         {
             libraryIndex_->poll (false);
+            if (deferredStep_ && ! stepStillCurrent())
+                cancelPendingStep();
             if (! libraryIndex_->pending || libraryIndex_->ready)
             {
                 auto delta = deferredStep_;
@@ -2268,16 +2307,20 @@ namespace osui
                 if (libraryIndex_->failed && (delta || menu) && onBrowseLibrary)
                     onBrowseLibrary();
                 if (libraryIndex_->ready && isShowing()
-                    && deferredImport_ == proc_.lastImportSeq.load()
-                    && juce::Time::getMillisecondCounter() - deferredAt_ < 2000)
+                    && deferredImport_ == proc_.lastImportSeq.load())
                 {
-                    if (delta) stepPreset (delta);
-                    else if (menu) showBrowser();
+                    // A deliberate step follows the index lifetime. A popup
+                    // must still expire before it can steal focus much later.
+                    if (delta && controlsUnchanged()) stepPreset (delta);
+                    else if (menu && juce::Time::getMillisecondCounter() - deferredAt_ < 2000) showBrowser();
                 }
             }
         }
        #endif
-        const juce::String name = proc_.engine().getPresetName();
+        auto name = proc_.engine().getPresetName();
+       #if JUCE_WINDOWS
+        if (deferredStep_) name = "Loading presets... (Esc)";
+       #endif
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);
 
@@ -8261,7 +8304,7 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
 {
     // Escape bubbles here only after the page has declined it. Leave modal
     // surfaces, editors and host shortcuts alone, including unmodified Space.
-    if (key == juce::KeyPress::escapeKey && proc_.demoPreviewActive())
+    if (key == juce::KeyPress::escapeKey)
     {
         const auto shown = [] (const auto& p) { return p && p->isVisible(); };
         if (juce::Component::getCurrentlyModalComponent() || shown (settingsPanel_)
@@ -8270,6 +8313,12 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
             return false;
         for (auto* c = juce::Component::getCurrentlyFocusedComponent(); c; c = c->getParentComponent())
             if (dynamic_cast<juce::TextEditor*> (c)) return false;
+       #if JUCE_WINDOWS
+        const auto cancelled = bar_.cancelPendingStep();
+        if (! proc_.demoPreviewActive()) return cancelled;
+       #else
+        if (! proc_.demoPreviewActive()) return false;
+       #endif
         bar_.demoTransport()->stop();
         bar_.refresh();
         return true;
@@ -8333,9 +8382,9 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
     //  Ctrl+Y is what Windows applications have used for redo for thirty years,
     //  and Ctrl+Shift+Z is what the piano roll already uses; both arrive here.
     if (code == 'y' || mods.isShiftDown())
-        proc_.redo();
+        proc_.redoFromEditor();
     else
-        proc_.undo();
+        proc_.undoFromEditor();
 
     return true;
 }

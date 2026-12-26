@@ -46,6 +46,45 @@ struct LiveDemoAccess
     {
         return *static_cast<DelayModule*> (e.effect_chain_->getEffect (constants::kDelay))->delay_;
     }
+    // Track the silent suffix of the actual stereo delay write stream.
+    // This includes filtered feedback writes even between audible taps.
+    // Both cursor and period are internal sample counts (before decimation).
+    struct DelayTail
+    {
+        int cursor = -1, quietWrites = 0;
+    };
+    static bool pendingDelay (SoundEngine& e, DelayTail& tail, int frames, bool canRetire)
+    {
+        auto& d = delay (e);
+        auto& ring = *d.memory_;
+        const int size = ring.getSize(), head = (int) ring.getOffset();
+        const int count = (head - tail.cursor + size) % size;
+        // Reset at the last voice or a discontinuity. Never walk historical
+        // seconds of audio in one callback, even after a delay resize.
+        if (tail.cursor < 0 || tail.cursor >= size || count > frames * 64)
+            tail.quietWrites = 0;
+        else
+        {
+            float samples[128];
+            bool quiet = true;
+            for (int ch = 0; ch < 2 && quiet; ++ch)
+                for (int n = 0; n < count && quiet; n += 128)
+                {
+                    const int take = std::min (128, count - n);
+                    // push increments first. Offset -1 includes the newest write.
+                    ring.readSamples (samples, take, n - 1, ch);
+                    for (int i = 0; i < take; ++i)
+                        if (! (std::abs (samples[i]) < 1.e-5f)) { quiet = false; break; }
+                }
+            tail.quietWrites = quiet ? std::min (size, tail.quietWrites + count) : 0;
+        }
+        tail.cursor = canRetire && tail.quietWrites == size ? -1 : head;
+        // Actual smoothed taps already incorporate sync, auxiliary stereo
+        // time and mid ping-pong. Allow the Catmull interpolation footprint.
+        const float tap = std::max (d.period_[0], d.period_[1]);
+        return (d.wet_[0] > 0.f || d.wet_[1] > 0.f)
+            && tail.quietWrites < std::min (size, (int) std::ceil (tap) + 3);
+    }
     static Reverb& room (SoundEngine& e)
     {
         return *static_cast<ReverbModule*> (e.effect_chain_->getEffect (constants::kReverb))->reverb_;
@@ -206,15 +245,17 @@ struct Live
     // Guard the gap after the last user voice, including silence before a
     // delayed tap. Meter only while a user tail is at risk, before REC/PCM.
     int lastUserId = 0, protect = 0, silence = 0;
+    vital::LiveDemoAccess::DelayTail delayTail;
     bool userVoice = false;
     bool userTail() const { return userVoice || protect > 0; }
     void observeUser (vital::SoundEngine& synth, const juce::AudioBuffer<float>& audio,
-                      int sr, bool rack)
+                      int sr, bool rack, bool quietTape)
     {
         const int id = access.noteId (synth);
         if (synth.getNumActiveVoices() || id != lastUserId)
         {
             lastUserId = id;
+            delayTail = {};
             userVoice = true;
             return;
         }
@@ -226,9 +267,24 @@ struct Live
             protect = (mask & longFx) || rack ? sr * 4 : (mask ? sr / 3 : 0);
             silence = 0;
         }
-        if (protect <= 0) return;
         const int frames = audio.getNumSamples();
-        silence = audio.getMagnitude (0, frames) < 1.e-5f ? silence + frames : 0;
+        if (protect <= 0 && delayTail.cursor < 0) return;
+        // Continue tracking while older writes can still be reached by
+        // a tempo change. A longer tap can re-arm an expired guard.
+        if (access.activeEffects (synth) & (1u << vital::constants::kDelay))
+        {
+            if (access.pendingDelay (synth, delayTail, frames, protect <= 0))
+            {
+                protect = std::max (1, protect - frames);
+                silence = 0;
+                return;
+            }
+        }
+        else delayTail = {};
+        if (protect <= 0) return;
+        // Factory tape can hiss forever with no input. Keep the full rack
+        // guard and require continuous quiet before its 20 ms delay line.
+        silence = (quietTape || audio.getMagnitude (0, frames) < 1.e-5f) ? silence + frames : 0;
         protect = std::max (silence >= sr / 3 ? 0 : 1, protect - frames);
     }
 
@@ -258,6 +314,7 @@ struct Live
 
     void prepare (std::shared_ptr<const PresetDemo> d, int sr)
     {
+        delayTail = {};
         data = std::move (d);
         position = quiet = 0;
         next = wheelMask = 0;

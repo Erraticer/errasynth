@@ -6,6 +6,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -43,6 +44,12 @@ public:
     }
 
     std::shared_ptr<Data> current() const { return live.lock(); }
+
+    bool sameAudio (const Clip& other) const
+    {
+        return frames == other.frames && rate == other.rate && stereo == other.stereo
+            && packed == other.packed && raw == other.raw;
+    }
 
     std::shared_ptr<Data> materialise (std::unique_ptr<Sample>& scratch) const
     {
@@ -118,6 +125,24 @@ struct SampleState
             if ((clips[i] ? clips[i]->current() : bank.silent) != bank.data[i]
                 || ! sameZone (zones[i], bank.zones[i]))
                 return false;
+        return true;
+    }
+
+    // Re-import may allocate fresh playback data for identical PCM. Compare
+    // each pair of shared clips once, only for otherwise identical imports.
+    bool sameContent (const SampleState& other) const
+    {
+        if (name != other.name || zones.size() != other.zones.size()) return false;
+        std::map<const Clip*, std::set<const Clip*>> checked;
+        for (size_t i = 0; i < zones.size(); ++i)
+        {
+            if (! sameZone (zones[i], other.zones[i])) return false;
+            const auto* a = clips[i].get();
+            const auto* b = other.clips[i].get();
+            if (a == b) continue;
+            if (! a || ! b) return false;
+            if (checked[a].insert (b).second && ! a->sameAudio (*b)) return false;
+        }
         return true;
     }
 

@@ -105,8 +105,8 @@ namespace osui
             tools_.onClick = [this] { showWaveMenu (tools_.getScreenBounds().getBottomLeft()); };
             undo_.setTooltip ("Undo last synth edit");
             redo_.setTooltip ("Redo last synth edit");
-            undo_.onClick = [this] { proc_.undo(); syncFromEngine(); };
-            redo_.onClick = [this] { proc_.redo(); syncFromEngine(); };
+            undo_.onClick = [this] { proc_.undoFromEditor(); syncFromEngine(); };
+            redo_.onClick = [this] { proc_.redoFromEditor(); syncFromEngine(); };
             locate_.setTooltip ("Go to the source keyframe being edited");
             locate_.onClick = [this] { if (auto* k = editKeyframe()) writeFrame (k->position()); };
             keyButton_.onClick = [this]

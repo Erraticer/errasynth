@@ -1,5 +1,5 @@
 diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-index c095690..f4bab2d 100644
+index c095690..512572d 100644
 --- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 +++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 @@ -102,6 +102,14 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
@@ -30,7 +30,21 @@ index c095690..f4bab2d 100644
  static thread_local bool inParameterChangedCallback = false;
  
  static void setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
-@@ -1230,6 +1244,12 @@ public:
+@@ -1000,4 +1014,12 @@ public:
+         }
+-
++
++       #if ERRA_VST3_PRESET_SYNC
++        bool refreshFromProcessor()
++        {
++            // Bypass our override, which can write back while stopped.
++            return Vst::Parameter::setNormalized (param.getValue());
++        }
++       #endif
++
+         bool setNormalized (Vst::ParamValue v) override
+         {
+@@ -1230,6 +1252,12 @@ public:
  
                  setParamNormalized (vstParamId, paramValue);
              }
@@ -43,7 +57,7 @@ index c095690..f4bab2d 100644
          }
  
          audioProcessor->updateParameterMapping();
-@@ -1271,8 +1291,21 @@ public:
+@@ -1271,8 +1299,21 @@ public:
                                                      [[maybe_unused]] Vst::ParamID& resultID) override
      {
         #if JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS
@@ -67,7 +81,24 @@ index c095690..f4bab2d 100644
         #else
          return kResultFalse;
         #endif
-@@ -1769,21 +1802,105 @@ private:
+@@ -1514,3 +1555,16 @@ public:
+             if (details.programChanged)
+             {
++               #if ERRA_VST3_PRESET_SYNC
++                // A single-program preset recall has no program parameter
++                // to move. Refresh the controller without performing edits.
++                if (pluginInstance->getNumPrograms() == 1 && ! inSetState && ! inSetupProcessing
++                    && MessageManager::getInstance()->isThisTheMessageThread())
++                {
++                    for (int32 i = 0; i < parameters.getParameterCount(); ++i)
++                        if (auto* param = dynamic_cast<Param*> (parameters.getParameterByIndex (i)))
++                            if (param->refreshFromProcessor())
++                                flags |= Vst::kParamValuesChanged;
++                }
++               #endif
++
+                 const auto programParameterId = audioProcessor->getProgramParamID();
+@@ -1769,21 +1823,105 @@ private:
          }
      }
  
@@ -178,7 +209,7 @@ index c095690..f4bab2d 100644
      }
  
      void sendIntMessage (const char* idTag, const Steinberg::int64 value)
-@@ -3668,6 +3785,11 @@ public:
+@@ -3668,6 +3806,11 @@ public:
  
          if (juceVST3EditController->getMidiControllerForParameter (id, channel, ctrlNumber))
          {

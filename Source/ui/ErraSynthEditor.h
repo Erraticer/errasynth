@@ -250,6 +250,9 @@ namespace osui
         explicit PresetBar (ErraSynthAudioProcessor& proc);
         std::shared_ptr<DemoTransport> demoTransport() const { return demo_; }
         std::shared_ptr<PresetSelection> selection() const { return selection_; }
+       #if JUCE_WINDOWS
+        bool cancelPendingStep();
+       #endif
         void paint (juce::Graphics&) override;
         void resized() override;
         void refresh();
@@ -414,6 +417,11 @@ namespace osui
         int deferredStep_ = 0;
         bool deferredMenu_ = false;
         juce::uint32 deferredAt_ = 0, deferredImport_ = 0;
+        std::uint64_t deferredEdit_ = 0;
+        int deferredGeneration_ = -1;
+        bool stepStillCurrent() const;
+        std::vector<float> deferredValues_;
+        bool controlsUnchanged() const;
        #endif
         std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresets();
         void showBrowser();

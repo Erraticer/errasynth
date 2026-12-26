@@ -176,11 +176,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_VST3_WRAP
 if(EXISTS "${ERRA_VST3_WRAPPER}")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_WHITELIST REGEX "isEmulatedMidiController [(]i[)]")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120 REGEX "^ *#if JUCE_VST3_APPEND_CC120$")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_PRESET_SYNC REGEX "param->refreshFromProcessor")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_REVERSE REGEX "parameterToMidiController.*kCtrlAllSoundsOff")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_IDLE REGEX "exactlyEqual [(]value, allSoundsOffIdle[)]")
 endif()
-if(NOT ERRA_JUCE_WHITELIST OR NOT ERRA_JUCE_CC120 OR NOT ERRA_JUCE_CC120_REVERSE OR NOT ERRA_JUCE_CC120_IDLE)
-    message(FATAL_ERROR "Missing JUCE VST3 MIDI whitelist or appended CC120 support at ${ERRA_JUCE_DIR}. Apply this revision's patches/juce-errasynth.patch to a fresh JUCE 8.0.6 tree and set JUCE_PATH to it.")
+if(NOT ERRA_JUCE_PRESET_SYNC OR NOT ERRA_JUCE_WHITELIST OR NOT ERRA_JUCE_CC120 OR NOT ERRA_JUCE_CC120_REVERSE OR NOT ERRA_JUCE_CC120_IDLE)
+    message(FATAL_ERROR "Missing JUCE VST3 preset sync, MIDI whitelist or appended CC120 support at ${ERRA_JUCE_DIR}. Apply this revision's patches/juce-errasynth.patch to a fresh JUCE 8.0.6 tree and set JUCE_PATH to it.")
 endif()
 
 add_subdirectory("${ERRA_JUCE_DIR}" JUCE)
@@ -1239,7 +1240,7 @@ target_compile_definitions(ErraSynth PUBLIC
 
 # Only the instrument VST3 wrapper needs the 16 extra All Sound Off IDs.
 if(TARGET ErraSynth_VST3)
-    target_compile_definitions(ErraSynth_VST3 PRIVATE JUCE_VST3_APPEND_CC120=1)
+    target_compile_definitions(ErraSynth_VST3 PRIVATE JUCE_VST3_APPEND_CC120=1 ERRA_VST3_PRESET_SYNC=1)
 endif()
 
 target_link_libraries(ErraSynth
