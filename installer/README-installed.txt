@@ -57,8 +57,9 @@ Where things went
                     needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory effects vanish.
 
-  VST2  Installed only when offered and selected. Keep the entire previous
-        plug-in folder for projects that use that version.
+  VST2  This release does not install or update VST2. Projects do not
+        convert to VST3 automatically. Keep the old plug-in's full folder
+        and scan path. Do not uninstall the old version first.
 
   MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
                     beside each binary - all installed formats carry their own
@@ -104,15 +105,14 @@ machine. Everything the AI changes is applied immediately.
 
 Updating
 --------
-Use the same installation scope to keep component choices and the previous VST2 path.
+Keep the same installation scope and review the selected components and tasks.
 Changing scope can leave two copies of the plug-in. Check which one your host loads.
 
 Close your DAW first, then rescan in the host - the same as after a first
 install.
 
-Documents\ErraSynth and %APPDATA%\ErraSynth are not part of an install or an
-update. Presets, wavetables, your own modules, AI skills and settings all
-carry over untouched.
+An upgrade keeps your personal library. Optional tasks may add missing
+presets, skins or skills. Back up your library and settings before upgrading.
 
 
 Uninstalling

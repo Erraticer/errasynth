@@ -3053,7 +3053,6 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
     if (envDir.isNotEmpty()) candidates.add (envDir);
     candidates.add(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                        .getChildFile("Xfer").getChildFile("Serum Presets").getFullPathName());
-    candidates.add("D:/BaiduNetdiskDownload/Serum Presets/Serum Presets");
 
     static juce::File dir;
     static juce::String resolved;

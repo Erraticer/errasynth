@@ -29,8 +29,9 @@ Where things went
                     it needs its Contents\, and Contents\x86_64-win\Modules\ has
                     to stay beside the binary or the factory modules vanish.
 
-  VST2  Installed only when offered and selected. Keep the entire previous
-        plug-in folder for projects that use that version.
+  VST2  This release does not install or update VST2. Projects do not
+        convert to VST3 automatically. Keep the old plug-in's full folder
+        and scan path. Do not uninstall the old version first.
 
   MSVC runtime      MSVCP140.dll, VCRUNTIME140.dll and VCRUNTIME140_1.dll sit
                     beside each binary - all installed formats carry their own.

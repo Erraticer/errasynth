@@ -27,7 +27,8 @@ ErraSynth FX — 已安装
                     它需要自己的 Contents\，而 Contents\x86_64-win\Modules\ 必须
                     待在二进制旁边，否则出厂模块会消失。
 
-  VST2  仅在安装器提供并选中时安装。旧工程请保留原插件及其整个目录。
+  VST2  本版不安装或更新 VST2，旧工程不会自动转换为 VST3。
+        请保留旧插件的完整目录和扫描路径，不要先卸载旧版。
 
   MSVC 运行库       MSVCP140.dll、VCRUNTIME140.dll、VCRUNTIME140_1.dll 就在每个
                     二进制旁边，已装格式各自带一份。
