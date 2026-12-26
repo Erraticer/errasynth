@@ -43,11 +43,14 @@ What the four pages are
             a chain whose order you set: compressor, filter, distortion, phaser,
             chorus, flanger, delay, reverb, EQ and frequency shifter. Each one
             has its own on/off switch.
-  MODULES   your own DSP effects (wasm), one folder per module.
+  MODULES   six factory effects including Tidefold and Tide Teeth, plus
+            your own WASM effects. User modules and their panels take
+            priority over factory modules with the same name.
   MATRIX    the modulation sources and how they are routed to effect
             parameters - this is what turns a static effect into a moving one.
-  PRESETS   the preset browser. Presets live in Documents\ErraSynth\Presets\,
-            the same library the synth reads.
+  PRESETS   the preset browser. The Sessions pack ships with the synth only.
+            FX shares the synth's content library. The default preset
+            folder is Documents\ErraSynth\Presets\.
 
 It has no TRANSCRIBE page (that analyses audio into notes - a sound-source
 feature), so this install carries no ONNX runtime and no model file. That is

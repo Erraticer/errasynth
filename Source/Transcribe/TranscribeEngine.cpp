@@ -56,21 +56,9 @@ std::vector<float> resampleLinear (const std::vector<float>& in, double fromRate
 }
 
 /**
-    Drops notes that are another note's own harmonic.
-
-    A 220 Hz saw carries 440 and 660 as loudly as a chord would, and the model
-    reports a note for each.  §1.2 of the handoff decided the product answer:
-    one A3, not A3 A4 E5 A5.  The test for "this is a harmonic, not a second
-    voice" is deliberately narrow, because a real octave chord must survive:
-
-      * pitch is an exact octave (12 or 24 semitones) above the candidate
-      * the starts agree within 60 ms
-      * the lower note covers the upper one
-      * the upper note is materially weaker (<= 0.75x velocity)
-
-    A played octave fails the last test: both notes are struck at the same
-    velocity.  A harmonic fails it always, because the model scores the partial
-    lower than the fundamental.
+    Optional octave heuristic. Compare 12/24-semitone pairs within 25 ms,
+    allowing 50 ms of end slack and 10% duration mismatch. The upper note
+    must score at most 95% of the lower. Played octaves can also satisfy this.
 */
 void mergeHarmonicFamilies (std::vector<NoteEvent>& events, bool enabled)
 {

@@ -1972,10 +1972,15 @@ namespace osui
             if (stroke_) { stroke_ = false; proc_.endUndoGesture(); }
         }
 
+        // Picking and rendering share the same depth projection.
+        float stackLevel (float t) const
+        {
+            return stackR_.getY() + stackR_.getHeight() * (0.81f - 0.62f * t);
+        }
+
         int stackFrameAt (int y) const
         {
-            const float t = (stackR_.getY() + stackR_.getHeight() * 0.81f - y)
-                          / (stackR_.getHeight() * 0.62f);
+            const float t = (stackLevel (0) - y) / juce::jmax (1.0f, stackLevel (0) - stackLevel (1));
             return juce::roundToInt (juce::jlimit (0.0f, 1.0f, t) * (frames_ - 1));
         }
 
@@ -1996,43 +2001,40 @@ namespace osui
             g.fillRoundedRectangle (r, 4.0f);
             auto layer = [&] (juce::Graphics& ink, const auto& points, float t, bool current)
             {
-                if (points.empty()) return;
-                const float x = r.getX() + r.getWidth() * (0.04f + 0.20f * t);
-                const float y = r.getY() + r.getHeight() * (0.81f - t * 0.62f);
-                const int n = (int) points.size();
-                const int steps = juce::jmin (n, juce::jmax (2, (int) r.getWidth()));
+                if (points.size() < 2) return;
+                const float x = r.getX() + r.getWidth() * (0.043f + 0.106f * t);
+                const float width = r.getWidth() * (0.84f - t * 0.055f);
+                const float y = stackLevel (t);
+                const float gain = r.getHeight() * (0.148f - 0.012f * t);
+                // Keep every sample of the selected frame, including hard jumps.
                 juce::Path path;
-                for (int j = 0; j < steps; ++j)
-                {
-                    const float px = x + r.getWidth() * 0.72f * j / (steps - 1);
-                    const float py = y - points[(size_t) (j * (n - 1) / (steps - 1))] * r.getHeight() * 0.134f;
-                    if (j == 0) path.startNewSubPath (px, py);
-                    else path.lineTo (px, py);
-                }
-                // Mask the traces behind each ridge. Keep the selected slice
-                // legible across the whole cycle even when it sits at the back.
+                path.startNewSubPath (x, y - points.front() * gain);
+                for (size_t j = 1; j < points.size(); ++j)
+                    path.lineTo (x + width * (float) j / (float) (points.size() - 1),
+                                 y - points[j] * gain);
+                auto face = path;
+                const float bottom = current ? y : r.getBottom();
+                face.lineTo (x + width, bottom);
+                face.lineTo (x, bottom);
+                face.closeSubPath();
                 if (! current)
                 {
-                    auto face = path;
-                    face.lineTo (x + r.getWidth() * 0.72f, r.getBottom());
-                    face.lineTo (x, r.getBottom());
-                    face.closeSubPath();
-                    ink.setColour (kPlotBg.withAlpha (0.86f));
+                    // Opaque ridges mask the lower edges of more distant frames.
+                    const juce::Colour paper = kPlotBg;
+                    const auto tint = paper.interpolatedWith (kAccentOsc.base, 0.145f - 0.092f * t);
+                    ink.setGradientFill (juce::ColourGradient (tint, x, y - gain,
+                                                               paper, x, y + gain * 1.26f, false));
                     ink.fillPath (face);
+                    ink.setColour (kAccentOsc.base.withAlpha (0.235f - 0.136f * t));
+                    ink.strokePath (path, juce::PathStrokeType (0.9f, juce::PathStrokeType::beveled));
+                    return;
                 }
-                else
-                {
-                    auto wash = path;
-                    wash.lineTo (x + r.getWidth() * 0.72f, y);
-                    wash.lineTo (x, y);
-                    wash.closeSubPath();
-                    ink.setColour (kAccentOsc.base.withAlpha (0.13f));
-                    ink.fillPath (wash);
-                    ink.setColour (kPlotBg.withAlpha (0.94f));
-                    ink.strokePath (path, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
-                }
-                ink.setColour (kAccentOsc.base.withAlpha (current ? 1.0f : 0.48f - 0.28f * t));
-                ink.strokePath (path, juce::PathStrokeType (current ? 2.1f : 1.0f, juce::PathStrokeType::curved));
+                ink.setColour (kAccentOsc.base.withAlpha (0.12f));
+                ink.fillPath (face);
+                ink.setColour (kPlotBg.withAlpha (0.88f));
+                ink.strokePath (path, juce::PathStrokeType (4.1f, juce::PathStrokeType::beveled));
+                ink.setColour (kAccentOsc.base);
+                ink.strokePath (path, juce::PathStrokeType (2.05f, juce::PathStrokeType::beveled));
             };
 
             // Only the selected slice changes while scrubbing.
@@ -2048,8 +2050,11 @@ namespace osui
                                            (int) std::ceil (r.getHeight() * scale), true);
                 juce::Graphics bg (stackImage_);
                 bg.addTransform (juce::AffineTransform::translation (-r.getX(), -r.getY()).scaled (scale));
-                for (int i = (int) layers_.size() - 1; i >= 0; --i)
+                const int slices = juce::jmin ((int) layers_.size(),
+                                               juce::jlimit (7, 17, juce::roundToInt (r.getHeight() / 21.0f)));
+                for (int j = slices - 1; j >= 0; --j)
                 {
+                    const int i = juce::roundToInt ((float) j * (layers_.size() - 1) / (slices - 1));
                     const int pos = juce::roundToInt ((float) i * (frames_ - 1) / (layers_.size() - 1));
                     layer (bg, layers_[(size_t) i], (float) pos / (frames_ - 1), false);
                 }
@@ -2058,25 +2063,21 @@ namespace osui
                                                     .translated (r.getX(), r.getY()));
             const float depth = (float) frame_ / (frames_ - 1);
             layer (g, output_, depth, true);
-            const float edge = r.getRight() - 6.0f;
-            auto level = [&] (float t) { return r.getY() + r.getHeight() * (0.81f - 0.62f * t); };
-            g.setColour (kBody.withAlpha (0.28f));
-            for (int i = 0; i <= 16; ++i)
-                g.drawHorizontalLine (juce::roundToInt (level (i / 16.0f)), edge - (i % 4 ? 3 : 6), edge);
+            const float edge = r.getRight() - 7.0f;
+            g.setColour (kAccentOsc.base.withAlpha (0.18f));
+            g.drawVerticalLine (juce::roundToInt (edge), stackLevel (1), stackLevel (0));
+            g.setColour (kAccentOsc.base);
+            g.fillRoundedRectangle (edge - 3.5f, stackLevel (depth) - 1.25f, 7, 2.5f, 1.25f);
+            // The ruler already shows the active frame.
             if (stackHover_ >= 0 && stackHover_ < frames_ && stackHover_ != frame_)
             {
-                g.setColour (kHeadingText);
-                g.drawHorizontalLine (juce::roundToInt (level ((float) stackHover_ / (frames_ - 1))), edge - 10, edge);
-                g.setFont (osui::valueFont (11.5f));
-                g.drawText ("GO TO   " + juce::String (stackHover_ + 1), stackR_.reduced (10, 6),
+                g.setColour (kBodyText);
+                g.drawHorizontalLine (juce::roundToInt (stackLevel ((float) stackHover_ / (frames_ - 1))),
+                                      edge - 4, edge + 3);
+                g.setFont (osui::labelFont (11.5f));
+                g.drawText ("Frame " + juce::String (stackHover_ + 1), stackR_.reduced (9, 3),
                             juce::Justification::bottomRight, false);
             }
-            g.setColour (kAccentOsc.base);
-            g.fillRoundedRectangle (edge - 11, level (depth) - 1.5f, 12, 3, 1.5f);
-            g.setFont (osui::valueFont (11.5f));
-            g.setColour (kHeadingText);
-            g.drawText ("OUTPUT   " + juce::String (frame_ + 1), stackR_.reduced (10, 6),
-                        juce::Justification::topLeft, false);
         }
 
         bool outputDiffers() const

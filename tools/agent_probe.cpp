@@ -261,6 +261,24 @@ int main (int argc, char** argv)
         }
         sample->loadSample (a.data(), 48000, 48000);
         sample->setName ("Studio kit");
+        auto captureScope = [&] (const char* label, int width)
+        {
+            osui::ParamPanel controls (*p, "SAMPLE", osui::samplePageLayout(), osui::kAccentOsc, "sample_on");
+            controls.setLookAndFeel (&style);
+            controls.setVisible (true);
+            auto picture = std::make_unique<osui::SampleView> (*p);
+            picture->setZonesDotVisible (true);
+            picture->setEditActionsVisible (true);
+            controls.setHeaderView (std::move (picture), osui::metrics::kSamplePictureW,
+                                    osui::ParamPanel::HeaderSide::Left);
+            controls.setSize (width, 297);
+            controls.syncFromEngine();
+            juce::FileOutputStream out (dir.getChildFile (label));
+            return out.openedOk() && juce::PNGImageFormat().writeImageToStream (
+                controls.createComponentSnapshot (controls.getLocalBounds()), out);
+        };
+        p->setControlValue ("sample_on", 1);
+        if (! captureScope ("single.png", 1044)) return 150;
         sample->setZoneName (0, "Studio percussion");
         sample->setZoneRange (0, 0, 59);
         sample->setZoneRoot (0, 48);
@@ -269,6 +287,8 @@ int main (int argc, char** argv)
         sample->setZoneName (z, "Studio percussion");
         sample->setZoneRange (z, 60, 127);
         sample->setZoneRoot (z, 72);
+        sample->selectZone (z);
+        if (! captureScope ("two.png", 1044) || ! captureScope ("narrow.png", 660)) return 151;
         sample->selectZone (0);
         osui::SampleView view (*p);
         view.setLookAndFeel (&style);
@@ -302,7 +322,7 @@ int main (int argc, char** argv)
         for (int y = 0; y < right.getHeight(); ++y)
             for (int x = 0; x < right.getWidth(); ++x)
                 if (right.getPixelAt (x, y) != mono.getPixelAt (x, y)) return 115;
-        std::puts ("PASS right-only stereo matches mono after same-length zone switch");
+        std::puts ("PASS right-only waveform drawing matches mono after same-length zone switch");
         if (! view.selectZone (0)) return 102;
         auto w = view.waveArea();
         auto event = [&] (float x, float y) {
@@ -312,6 +332,34 @@ int main (int argc, char** argv)
                 juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &view, &view, now, pt, now, 1, false);
         };
         juce::Component& mouse = view;
+        if (! view.zoneScope().contains ("ZONE 1") || ! view.zoneScope().contains ("C-2 - B2")
+            || ! view.getTooltip().contains ("trimmed source")) return 154;
+        const auto level = event (w.getCentreX(), w.getCentreY());
+        const auto lower = event (w.getCentreX(), w.getCentreY() + w.getHeight() * 0.115f);
+        mouse.mouseMove (level);
+        mouse.mouseDown (level);
+        mouse.mouseDrag (lower);
+        if (! save ("level.png") || ! view.getTooltip().contains ("played notes")) return 155;
+        mouse.mouseUp (lower);
+        if (std::abs (sample->zone (0).edit.level_db + 6.0f) > .02f
+            || sample->zone (z).edit.level_db != 0.0f) return 156;
+        mouse.mouseDoubleClick (lower);
+        if (sample->zone (0).edit.level_db != 0.0f) return 157;
+        const auto fade = event (w.getX() + 11, w.getCentreY() - w.getHeight() * .3067f);
+        const auto longer = event (w.getX() + 145, w.getCentreY() - w.getHeight() * .3067f);
+        mouse.mouseMove (fade);
+        mouse.mouseDown (fade);
+        mouse.mouseDrag (longer);
+        if (! save ("fade.png") || ! view.getTooltip().contains ("export only")) return 158;
+        mouse.mouseUp (longer);
+        mouse.mouseExit (longer);
+        if (sample->zone (0).edit.fade_in < .10f || ! save ("export-only.png")) return 159;
+        mouse.mouseDown (longer);
+        mouse.mouseDrag (event (w.getX(), w.getCentreY()));
+        mouse.mouseUp (fade);
+        mouse.mouseExit (fade);
+        if (sample->zone (0).edit.fade_in != 0) return 160;
+        std::puts ("PASS selected clip level -6 dB, neighbour unchanged, double-click reset and export fade");
         auto start = event (w.getX() + 2, w.getCentreY());
         auto end = event (w.getX() + 100, w.getCentreY());
         mouse.mouseMove (start);
@@ -389,6 +437,89 @@ int main (int argc, char** argv)
         view.setZoneView (&zones);
         view.setZoneViewOn (true);
         if (! save ("zones.png")) return 107;
+        auto offsetEvent = [] (juce::Component* field, int dy = 0, int clicks = 1) {
+            const auto now = juce::Time::getCurrentTime();
+            const auto point = field->getLocalBounds().getCentre().toFloat();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                point.translated (0.f, (float) dy), juce::ModifierKeys::leftButtonModifier,
+                0, 0, 0, 0, 0, field, field, now, point, now, clicks, dy != 0);
+        };
+        auto offsetDrag = [&] (juce::Component* field, int dy) {
+            field->mouseDown (offsetEvent (field));
+            field->mouseDrag (offsetEvent (field, dy / 2));
+            field->mouseDrag (offsetEvent (field, dy));
+            field->mouseUp (offsetEvent (field, dy));
+        };
+        auto resetOffset = [&] (juce::Component* field) {
+            const auto e = offsetEvent (field, 0, 2);
+            field->mouseDown (e);
+            field->mouseUp (e);
+            field->mouseDoubleClick (e);
+        };
+        auto pump = [&] { juce::MessageManager::getInstance()->runDispatchLoopUntil (300); view.syncFromEngine(); };
+        auto* fine = zones.findChildWithID ("zoneFine");
+        auto* pan = zones.findChildWithID ("zonePan");
+        if (! fine || ! pan || ! fine->isVisible() || ! pan->isEnabled() || fine->getBounds().intersects (pan->getBounds())
+            || zones.getComponentAt (fine->getBounds().getCentre()) != fine
+            || zones.getComponentAt (pan->getBounds().getCentre()) != pan || sample->selectedZone() != 0) return 164;
+        pump();
+        p->commitUndoPoint();
+        const int depth = p->undoDepth();
+        offsetDrag (fine, -75);
+        pump();
+        if (sample->zone (0).fine_tune_cents != 75 || sample->zone (1).fine_tune_cents != 0
+            || p->undoDepth() != depth + 1 || p->moduleEditBusy()) return 165;
+        offsetDrag (pan, 50);
+        pump();
+        if (sample->zone (0).pan_offset != -.5f || sample->zone (1).pan_offset != 0
+            || sample->zone (0).fine_tune_cents != 75 || p->undoDepth() != depth + 2 || ! save ("offsets.png")) return 166;
+        if (! p->undo()) return 167;
+        pump();
+        if (sample->zone (0).pan_offset != 0 || sample->zone (0).fine_tune_cents != 75 || ! save ("undo.png")) return 168;
+        if (! p->redo()) return 169;
+        pump();
+        if (sample->zone (0).pan_offset != -.5f || ! save ("redo.png")) return 170;
+        std::puts ("PASS two multi-event drags, one undo each, independent offsets, undo and redo");
+        juce::Component& zoneMap = zones;
+        fine->mouseDown (offsetEvent (fine));
+        zoneMap.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        fine->mouseDrag (offsetEvent (fine, 65));
+        fine->mouseUp (offsetEvent (fine, 65));
+        if (sample->selectedZone() != 1 || sample->zone (1).fine_tune_cents != 0 || ! save ("switched.png")) return 171;
+        offsetDrag (fine, 210);
+        offsetDrag (pan, -210);
+        if (sample->zone (1).fine_tune_cents != -100 || sample->zone (1).pan_offset != 1
+            || sample->zone (0).pan_offset != -.5f || ! save ("extremes.png")) return 172;
+        const auto secondClick = offsetEvent (fine, 0, 2);
+        fine->mouseDown (secondClick);
+        zoneMap.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+        fine->mouseUp (secondClick);
+        fine->mouseDoubleClick (secondClick);
+        if (sample->zone (0).fine_tune_cents != 75 || sample->zone (1).fine_tune_cents != -100) return 183;
+        zoneMap.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        resetOffset (fine);
+        resetOffset (pan);
+        if (sample->zone (1).fine_tune_cents != 0 || sample->zone (1).pan_offset != 0) return 173;
+        zoneMap.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+        resetOffset (fine);
+        resetOffset (pan);
+        if (sample->zone (0).fine_tune_cents != 0 || sample->zone (0).pan_offset != 0) return 174;
+        if (! fine->keyPressed (juce::KeyPress (juce::KeyPress::rightKey)) || sample->zone (0).fine_tune_cents != 1
+            || ! fine->keyPressed (juce::KeyPress (juce::KeyPress::leftKey)) || sample->zone (0).fine_tune_cents != 0) return 175;
+        fine->mouseDown (offsetEvent (fine));
+        sample->setZoneName (0, "Studio percussion");
+        const int replaced = sample->getBankVersion();
+        fine->mouseDrag (offsetEvent (fine, -25));
+        fine->mouseUp (offsetEvent (fine, -25));
+        if (sample->getBankVersion() != replaced || sample->zone (0).fine_tune_cents != 0) return 176;
+        p->beginUndoGesture();
+        pump();
+        offsetDrag (pan, -45);
+        if (pan->isEnabled() || ! p->moduleEditBusy() || sample->zone (0).pan_offset != 0) return 177;
+        p->endUndoGesture();
+        pump();
+        if (! pan->isEnabled()) return 178;
+        std::puts ("PASS switching rows, limits, double-click reset, keyboard, stale bank and foreign gesture");
         view.setZoneViewOn (false);
         view.setZoneView (nullptr);
         drop.fileDragEnter (files, 50, 90);
@@ -450,6 +581,20 @@ int main (int argc, char** argv)
         const auto keyArea = bank.keysPlot();
         table = bank.tableBand();
         if (keyArea.getX() <= table.getCentreX() - 100 || ! save ("wide-three.png")) return 133;
+        auto* blank = bank.findChildWithID ("zoneFine");
+        auto* blankPan = bank.findChildWithID ("zonePan");
+        if (! blank || ! blankPan || blank->isEnabled() || blankPan->isEnabled()) return 179;
+        const int emptyVersion = sample->getBankVersion();
+        offsetDrag (blank, 32);
+        offsetDrag (blankPan, -51);
+        if (sample->getBankVersion() != emptyVersion) return 180;
+        std::puts ("PASS empty row disables both fields and rejects gestures");
+        // The GAIN spinner changes the row's linear gain, not clip or sampler level.
+        action ({table.getX() + 364, table.getY() + 23});
+        if (std::abs (sample->zone (0).gain - std::pow (10.f, .5f / 20.f)) > .001f
+            || sample->zone (1).gain != 1.f || sample->zone (0).edit.level_db != 0) return 161;
+        action ({table.getX() + 364, table.getY() + 29});
+        if (std::abs (sample->zone (0).gain - 1.f) > .001f) return 162;
         auto startRange = zoneEvent ({keyArea.getX() + 1, table.getY() + 25});
         auto endRange = zoneEvent ({keyArea.getX() + 39, table.getY() + 25});
         bank.mouseDown (startRange);
@@ -467,12 +612,26 @@ int main (int argc, char** argv)
         view.setSize (1036, 218);
         view.syncFromEngine();
         if (! save ("wide-controls.png")) return 137;
+        if (! blank->isEnabled() || ! blankPan->isEnabled()) return 181;
+        offsetDrag (blank, 7);
+        offsetDrag (blankPan, -12);
+        if (sample->zone (0).fine_tune_cents != -7 || std::abs (sample->zone (0).pan_offset - .12f) > .00001f
+            || ! save ("offsets-16.png")) return 182;
         juce::MouseWheelDetails wheel {};
         wheel.deltaY = -1.0f;
         for (int step = 0; step < 18; ++step) bank.mouseWheelMove (startRange, wheel);
         if (! save ("wide-end.png")) return 138;
         action ({bank.tableBand().getX() + 22, bank.tableBand().getY() + 110});
         if (sample->selectedZone() != 15) return 139;
+        if (blank->isEnabled() || blankPan->isEnabled()) return 184;
+        sample->setZoneSample (15, b.data(), 48000, 48000);
+        pump();
+        if (! blank->isEnabled() || ! blankPan->isEnabled()) return 185;
+        offsetDrag (blank, -112);
+        offsetDrag (blankPan, 112);
+        if (sample->zone (15).fine_tune_cents != 100 || sample->zone (15).pan_offset != -1
+            || sample->zone (0).fine_tune_cents != -7 || ! save ("last-row.png")) return 186;
+        std::puts ("PASS zone 16 empty to loaded, +100 cents and full left, first row retained");
         for (auto* child : bank.getChildren())
             if (auto* keyboard = dynamic_cast<osui::NeuKeyboard*> (child))
                 keyboard->onKeyTap (121);
@@ -500,6 +659,22 @@ int main (int argc, char** argv)
                 panel.createComponentSnapshot (panel.getLocalBounds()), out);
         };
         if (! capturePanel ("panel.png")) return 141;
+        blank->mouseDown (offsetEvent (blank));
+        blank->mouseDrag (offsetEvent (blank, 24));
+        if (! p->moduleEditBusy() || sample->zone (15).fine_tune_cents != 76) return 187;
+        bank.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+        blank->mouseDrag (offsetEvent (blank, 42));
+        blank->mouseUp (offsetEvent (blank, 42));
+        if (p->moduleEditBusy() || sample->zone (15).fine_tune_cents != 76 || sample->zone (14).fine_tune_cents != 0)
+            return 188;
+        bank.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        offsetDrag (blank, -24);
+        if (sample->zone (15).fine_tune_cents != 100) return 189;
+        std::puts ("PASS mid-drag row switch ends gesture without retargeting");
+        juce::Component& map = bank;
+        if (! map.keyPressed (juce::KeyPress (juce::KeyPress::upKey)) || sample->selectedZone() != 14
+            || ! map.keyPressed (juce::KeyPress (juce::KeyPress::downKey)) || sample->selectedZone() != 15)
+            return 152;
         for (auto* c : panel.getChildren())
             if (auto* btn = dynamic_cast<juce::TextButton*> (c); btn && btn->getButtonText() == "Show controls")
                 btn->onClick();
@@ -513,10 +688,49 @@ int main (int argc, char** argv)
             if (img.getWidth() != panel.getWidth() * scale / 100 || ! out.openedOk()
                 || ! juce::PNGImageFormat().writeImageToStream (img, out)) return 145;
         }
-        face->setZoneViewOn (false);
+        // Fill every row, step through the scrolling table and check each
+        // selected row's two offsets without touching the sampler's knobs.
+        const auto tuneBefore = osui::engineRawValue (*p, "sample_tune");
+        const auto panBefore = osui::engineRawValue (*p, "sample_pan");
+        for (int i = 1; i < 15; ++i)
+        {
+            sample->setZoneSample (i, (i % 2 ? a : b).data(), 24000 + i * 1200, 48000);
+            sample->setZoneName (i, "Piano " + std::to_string (i + 1));
+        }
+        sample->selectZone (15);
+        pump();
+        if (! capturePanel ("filled-16-end.png")) return 190;
+        for (int i = 14; i >= 0; --i)
+        {
+            if (! map.keyPressed (juce::KeyPress (juce::KeyPress::upKey)) || sample->selectedZone() != i
+                || ! blank->isEnabled() || ! blankPan->isEnabled()) return 191;
+            if (i > 0)
+            {
+                offsetDrag (blank, -2 * i);
+                offsetDrag (blankPan, 3 * i);
+            }
+        }
+        if (! capturePanel ("filled-16-start.png")) return 192;
+        for (int i = 0; i < 16; ++i)
+        {
+            const float cents = i == 0 ? -7.f : i == 15 ? 100.f : 2.f * i;
+            const float balance = i == 0 ? .12f : i == 15 ? -1.f : -.03f * i;
+            if (sample->zoneSampleLength (i) <= 0 || sample->zone (i).fine_tune_cents != cents
+                || std::abs (sample->zone (i).pan_offset - balance) > .00001f) return 193;
+            if (i < 15) map.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+        }
+        if (sample->selectedZone() != 15 || osui::engineRawValue (*p, "sample_tune") != tuneBefore
+            || osui::engineRawValue (*p, "sample_pan") != panBefore) return 194;
+        std::puts ("PASS 16 loaded zones, distinct per-row values and unchanged sampler tune/pan");
+        bank.onClose = [&] { face->setZoneViewOn (false); panel.setSampleMapping (false); };
+        if (! map.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) || face->zoneViewOn()) return 163;
+        bank.onClose = nullptr;
         face->setZoneView (nullptr);
-        panel.setSampleMapping (false);
         if (face->getWidth() != osui::metrics::kSamplePictureW || ! capturePanel ("restored.png")) return 143;
+        for (int i = sample->zoneCount() - 1; i > 0; --i) sample->removeZone (i);
+        panel.syncFromEngine();
+        if (sample->zoneCount() != 1 || ! capturePanel ("back-to-single.png") || face->zoneScope().isNotEmpty()) return 153;
+        std::puts ("PASS zone gain step, arrow keys, Esc, and scope reset on return to single zone");
         std::puts ("PASS zone selection, add, remove, auto mapping and dense bank");
         std::puts ("PASS sample view, zone switching, trim, playback, mixed-file drop to selected zone and empty zone");
         return 0;
@@ -2775,6 +2989,169 @@ int main (int argc, char** argv)
         poll();
         if (button->getToggleState() || ! snapshot ("off.png")) return 17;
         std::puts ("PASS editor Frame Blend click, isolation, undo/redo and spectral fallback");
+        return 0;
+    }
+    if (argc == 3 && juce::String (argv[1]) == "--local-compare")
+    {
+        using Json = nlohmann::json;
+        auto dir = juce::File (argv[2]);
+        if (! dir.isDirectory() || osui::UiSettings::folder() != dir.getChildFile ("settings")
+            || p->getControlPort() < 42740 || p->getControlPort() > 42749) return 10;
+        auto& server = *p->getControlServer();
+        auto& ui = osui::UiSettings::get();
+        ErraSynthSkinBootstrap skin;
+        ErraSynthLookAndFeel style;
+        osui::AiPage page (*p, server);
+        page.setLookAndFeel (&style);
+        page.setBounds (-8000, -8000, 1060, 620);
+        page.addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks
+                           | juce::ComponentPeer::windowIgnoresKeyPresses);
+        page.setVisible (true);
+        auto* bar = dynamic_cast<osui::WaveCompare*> (page.findChildWithID ("waveCompare"));
+        if (! bar) return 11;
+        auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+        auto button = [&] (const juce::String& id)
+        {
+            auto* b = page.findChildWithID (id);
+            return dynamic_cast<juce::Button*> (b ? b : bar->findChildWithID (id));
+        };
+        auto click = [&] (const juce::String& id)
+        {
+            auto* b = button (id);
+            if (! b || ! b->isShowing() || ! b->isEnabled()) return false;
+            b->onClick();
+            return true;
+        };
+        auto save = [&] (const juce::String& name, bool whole = false)
+        {
+            auto& c = whole ? static_cast<juce::Component&> (page) : *bar;
+            auto image = c.createComponentSnapshot (c.getLocalBounds(), true, 1.5f);
+            juce::MemoryOutputStream data;
+            return juce::PNGImageFormat().writeImageToStream (image, data)
+                && dir.getChildFile (name + ".png").replaceWithData (data.getData(), data.getDataSize());
+        };
+        auto wait = [&] {
+            for (int i = 0; i < 300 && ! button ("generate")->isShowing(); ++i) pump (40);
+            pump (120);
+            return button ("generate")->isShowing();
+        };
+        auto open = [&] { return click ("waveExample") && wait(); };
+        auto* creator = p->engine().getWavetableCreator (0);
+        auto state = [&] { return creator->stateToJson(); };
+        auto play = [&] (int i, const juce::String& label)
+        {
+            if (! click ("listen" + juce::String (i))) return false;
+            juce::AudioBuffer<float> block (2, 256);
+            juce::MidiBuffer midi;
+            juce::MemoryOutputStream data;
+            for (int j = 0; j < 375; ++j)
+            {
+                block.clear();
+                midi.clear();
+                p->processBlock (block, midi);
+                data.write (block.getReadPointer (0), 256 * sizeof (float));
+                if (j == 80) pump (150);
+            }
+            pump (120);
+            return dir.getChildFile (label + juce::String (i) + ".f32").replaceWithData (data.getData(), data.getDataSize());
+        };
+        auto send = [&] (const Json& req) { return Json::parse (server.dispatchLocal (req.dump()).toStdString()); };
+        pump (120);
+        const auto init = state();
+        ui.setAiAudition (false);
+        if (! open() || ! save ("disabled") || click ("listen2") || click ("apply2")) return 12;
+        page.setSize (460, 620);
+        if (! save ("narrow-disabled")) return 13;
+        ui.setAiAudition (true);
+        pump (180);
+        if (! save ("narrow") || ! button ("listen3")->isShowing()) return 14;
+        page.setSize (1060, 620);
+        if (! save ("init") || ! save ("page", true) || click ("apply2") || p->samplePreviewPhase() >= 0) return 15;
+        for (int i = 0; i < 4; ++i) if (! play (i, "init")) return 16;
+        if (state() != init || ! button ("apply2")->isEnabled()) return 17;
+        ui.setAiAudition (false);
+        pump (150);
+        if (click ("apply2") || click ("listen1")) return 37;
+        ui.setAiAudition (true);
+        pump (150);
+        if (click ("apply2")) return 38;
+        if (! click ("generate") || ! wait() || click ("apply2") || state() != init) return 18;
+        if (! play (2, "retry") || ! save ("ready") || click ("apply1") || ! click ("apply2") || init == state())
+            { save ("apply-failure"); return 19; }
+        if (! save ("applied") || ! click ("aiUndo") || init != state()) return 20;
+        std::puts ("PASS Init permission, explicit playback, rerender, apply, asset undo");
+        creator->initPredefinedWaves();
+        if (! send ({{"cmd","mod"},{"action","connect"},{"source","lfo_1"},
+                     {"destination","osc_1_wave_frame"},{"amount",0.75}}).value ("ok",false)) return 21;
+        p->commitUndoPoint();
+        const auto multi = state();
+        const int frames = p->engine().getWavetable (0)->numFrames();
+        if (frames < 2 || ! open() || ! save ("multi")) return 22;
+        for (int i = 0; i < 4; ++i) if (! play (i, "multi")) return 23;
+        if (multi != state() || ! click ("apply3")) return 24;
+        auto changed = state();
+        for (auto& group : changed["groups"])
+        {
+            auto& items = group["components"];
+            if (items.back().at ("type") != "Wave Warp") return 25;
+            items.erase (items.end() - 1);
+        }
+        if (! changed.value ("remove_all_dc", false)) return 36;
+        changed["remove_all_dc"] = multi.at ("remove_all_dc");
+        if (changed != multi || frames != p->engine().getWavetable (0)->numFrames()
+            || std::abs (osui::engineRawValue (*p, "modulation_1_amount") - .75f) > .001f) return 26;
+        if (! click ("aiUndo") || state() != multi) return 27;
+        std::printf ("PASS dynamic %d frames, existing chain, LFO depth, apply and undo\n", frames);
+        const auto priorUndo = p->undoPosition();
+        if (! open() || ! play (1, "stale"))
+        {
+            std::printf ("reopen failed, undo position %d -> %d\n", priorUndo, p->undoPosition());
+            save ("reopen-failure");
+            return 28;
+        }
+        p->engine().setPresetName ("Test switched");
+        if (! click ("apply1") || state() != multi || ! save ("expired")) return 29;
+        if (! open() || ! play (2, "manual")) return 39;
+        p->setControlValue ("osc_1_pan", .2f);
+        if (! click ("apply2") || state() != multi || ! save ("manual")) return 40;
+        p->setControlValue ("osc_1_on", 0.f);
+        p->commitUndoPoint();
+        if (! open() || button ("listen1")->isShowing() || ! save ("off")) return 30;
+        p->setControlValue ("osc_1_on", 1.f);
+        p->setControlValue ("osc_1_level", 0.f);
+        p->commitUndoPoint();
+        if (! open() || button ("apply1")->isShowing() || ! save ("mute")) return 31;
+        p->setControlValue ("osc_1_level", .7f);
+        if (! click ("cancel") || state() != multi) return 32;
+        p->commitUndoPoint();
+        const auto model = osui::WaveProposal::parse (Json::parse (R"({"slot":0,"candidates":[
+            {"name":"Custom One","change":"Fundamental","listenFor":"Listen","harmonics":[1]},
+            {"name":"Custom Two","change":"Second","listenFor":"Listen","harmonics":[1,0.4]}]})"));
+        if (! model || model->local) return 33;
+        osui::WaveCompareSession session (*p, server);
+        auto& view = session.view;
+        page.addAndMakeVisible (view);
+        view.setBounds (0, 0, 900, 184);
+        session.open (*model);
+        for (int i = 0; i < 300 && ! view.findChildWithID ("generate")->isVisible(); ++i)
+        { pump (40); session.tick(); }
+        if (! view.findChildWithID ("listen2")->isVisible() || view.findChildWithID ("listen3")->isVisible()
+            || ! view.findChildWithID ("apply2")->getTitle().contains ("B")
+            || ! view.findChildWithID ("listen2")->getTitle().contains ("Custom Two")) return 34;
+        dynamic_cast<juce::Button*> (view.findChildWithID ("apply2"))->onClick();
+        osai::UndoStep undo;
+        int revision = -1;
+        if (multi == state() || ! p->aiSession().peekUndo (undo) || undo.assets.edits.size() != 1
+            || server.restoreAiAsset (undo.assets.edits.front(), revision) != osai::AssetResult::restored
+            || multi != state()) return 35;
+        std::puts ("PASS preset guard, manual edit, off, mute and original model A/B custom labels and apply/undo");
+        session.close();
+        if (! open() || ! play (1, "conflict") || ! click ("apply1")) return 41;
+        creator->jsonToState (init);
+        const auto manual = state();
+        if (! click ("aiUndo") || state() != manual || ! save ("conflict")) return 42;
+        std::puts ("PASS later manual table preserved on undo");
+        page.removeFromDesktop();
         return 0;
     }
     if (argc == 2 && juce::String (argv[1]) == "--patch-review")

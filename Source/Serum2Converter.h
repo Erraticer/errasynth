@@ -1010,6 +1010,7 @@ namespace serum2
             json bank;
             bool over = false;
             const int shift = juce::jlimit(-48, 48, (int)c.get(pfx + "_transpose"));
+            if (expanded) trial->offer.replacesNoise = noise;
             if (!instrument::load(patch, library, i, shift, bank, why, trial, expanded, &over))
             {
                 if (expanded)
@@ -1021,6 +1022,11 @@ namespace serum2
                 if (over && trial && trial->expand) retry.emplace_back(i, c.notes.size());
                 c.notef("unsupported: oscillator %d %s engine kept as wavetable approximation (%s)",
                         i + 1, kind.c_str(), why.c_str());
+                return;
+            }
+            if (expanded && trial->inspect)
+            {
+                owner = i; // Stop at the first eligible bank without assigning the sample slot.
                 return;
             }
             if (expanded)

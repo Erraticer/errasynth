@@ -12,7 +12,7 @@
     "name": "ErraSynth",
     "vendor": "Erraticer",
     "version": "0.4.21",
-    "development_version": "0.4.21",
+    "development_version": "0.4.23",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",

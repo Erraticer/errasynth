@@ -51,10 +51,9 @@ struct WaveProposal
     static WaveProposal example()
     {
         return { 0, Json::array ({
-            Json { {"name", "柔和基音"}, {"change", "基音加少量二、三次谐波"},
-                   {"listenFor", "起音的边缘有什么变化？"}, {"harmonics", {1.0, 0.23, 0.09}} },
-            Json { {"name", "空心音色"}, {"change", "只用一、三、五、七次谐波"},
-                   {"listenFor", "听听长音中间的共鸣。"}, {"harmonics", {1.0, 0, 0.36, 0, 0.2, 0, 0.1}} }
+            Json { {"name", "保守"}, {"power", 0.65} },
+            Json { {"name", "均衡"}, {"power", 1.8} },
+            Json { {"name", "激进"}, {"power", 4.5} }
         }), true };
     }
 
@@ -125,6 +124,7 @@ public:
     {
         close();
         active = std::move (proposal);
+        view.setLocalExample (active.local);
         view.begin (active.slot, {});
     }
 
@@ -184,7 +184,7 @@ public:
         if (! finished->success || finished->output.batch.auditionId.isEmpty())
         {
             watching = false;
-            view.generated (finished->request, {});
+            view.generated (finished->request, std::move (finished->output.batch));
             return;
         }
         audio = std::make_unique<WaveAudio> (std::move (finished->output));
@@ -263,8 +263,11 @@ private:
         for (int i = 0; i < 3; ++i)
             if (auto* table = engine.getWavetable (i)) values[(size_t) i] = table->getVersion();
         if (auto* sample = engine.getSample()) values[3] = sample->getBankVersion();
-        values[4] = processor.undoPosition();
-        values[5] = processor.undoDepth();
+        if (! active.local)
+        {
+            values[4] = processor.undoPosition();
+            values[5] = processor.undoDepth();
+        }
         return values;
     }
 
@@ -274,7 +277,8 @@ private:
         if (! (original == origin())) invalidate (W::Reason::presetChanged);
         else if (audio || wanted)
         {
-            if (stamp != revisions()) invalidate (W::Reason::stale);
+            if (stamp != revisions() || (active.local && editEpoch != processor.previewEditEpoch()))
+                invalidate (W::Reason::stale);
         }
         return watching;
     }
@@ -291,9 +295,9 @@ private:
                 lastApplied.reset();
                 original = origin();
                 stamp = revisions();
+                editEpoch = processor.previewEditEpoch();
                 watching = true;
                 wanted = r;
-                view.setLocalExample (active.local);
                 if (! job) launch();
                 return;
             }
@@ -329,7 +333,7 @@ private:
         {
             const Json req { {"cmd", "library"}, {"action", "wavetable_apply"}, {"slot", r.slot},
                              {"index", r.index}, {"auditionId", r.auditionId.toStdString()} };
-            reply = Json::parse (server.editAiAsset (step.assets, req).toStdString());
+            reply = Json::parse (server.editAiAsset (step.assets, req, audio->localTicket()).toStdString());
         }
         catch (...) { reply = Json::object(); }
         if (! reply.is_object()) reply = Json::object();
@@ -371,6 +375,7 @@ private:
     WaveProposal active;
     Origin original {};
     std::array<int, 6> stamp {};
+    std::uint64_t editEpoch = 0;
     std::unique_ptr<Job> job;
     std::unique_ptr<WaveAudio> audio;
     std::optional<Request> wanted, playing;

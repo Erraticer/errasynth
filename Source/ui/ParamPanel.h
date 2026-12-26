@@ -178,7 +178,7 @@ namespace osui
             if (! globals_)
             {
                 globals_ = std::make_unique<juce::TextButton>();
-                globals_->setTooltip ("Show or hide global sample controls");
+                globals_->setTooltip ("Show or hide sampler controls for all zones.");
                 globals_->onClick = [this] { expanded_ = ! expanded_; resized(); repaint(); };
                 addChildComponent (*globals_);
             }
@@ -190,6 +190,7 @@ namespace osui
                             HeaderSide side = HeaderSide::Top)
         {
             headerView_ = std::move (view);
+            sampleFace_ = side == HeaderSide::Left ? dynamic_cast<SampleView*> (headerView_.get()) : nullptr;
             headerHeight_ = extent;
             headerSide_ = side;
             if (side == HeaderSide::Left)
@@ -216,6 +217,12 @@ namespace osui
         {
             if (headerView_ != nullptr)
                 headerView_->syncFromEngine();
+
+            if (sampleFace_ && sampleScope_ != sampleFace_->zoneScope())
+            {
+                sampleScope_ = sampleFace_->zoneScope();
+                repaint (0, 0, getWidth(), osui::metrics::kPanelHeader);
+            }
 
             // The module switch is a plain ControlSwitch rather than a SyncCell,
             // so it is not in rows_. It needs polling here because its state is
@@ -699,6 +706,25 @@ namespace osui
                 g.fillRect (7.0f, (float) dividerY, (float) getWidth() - 14.0f, 1.0f);
         }
 
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            if (! showHeader_ || ! sampleFace_ || ! sampleFace_->isVisible() || sampleScope_.isEmpty()) return;
+            ostheme::SectionScope sectionScope (*this);
+            const bool wideMap = globals_ && globals_->isVisible();
+            const int x = wideMap ? globals_->getX() - 86 : sampleFace_->getRight() + osui::metrics::kViewGap + 11;
+            g.setFont (osui::valueFont (12.0f));
+            g.setColour (accent_.base);
+            g.drawText ("ALL ZONES", x, 0, 80, osui::metrics::kPanelHeader,
+                        juce::Justification::centredLeft, false);
+            if (! sampleMapping_ && x > 180)
+            {
+                g.setFont (osui::labelFont (12.0f));
+                g.setColour (osui::kBodyText);
+                g.drawText (sampleScope_, 102, 0, x - 114, osui::metrics::kPanelHeader,
+                            juce::Justification::centredLeft, true);
+            }
+        }
+
         const juce::String& title() const { return title_; }
 
         // What this panel wants to be, in pixels, at the width it will be given.
@@ -914,6 +940,8 @@ namespace osui
         }
 
         std::unique_ptr<EngineView> headerView_;
+        SampleView* sampleFace_ = nullptr; // owned by headerView_
+        juce::String sampleScope_;
         int headerHeight_ = 0;
         std::unique_ptr<juce::TextButton> globals_;
         bool sampleMapping_ = false, expanded_ = false;

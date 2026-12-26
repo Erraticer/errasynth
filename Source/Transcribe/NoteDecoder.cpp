@@ -51,7 +51,7 @@ bool decodeNotes (const Posteriorgram& pg, const DecodeParams& params, std::vect
 {
     out.clear();
 
-    if (pg.frames <= 0 || pg.note.size() != (size_t) pg.frames * (size_t) BasicPitchFormat::pitches)
+    if (pg.frames <= 0 || pg.onset.size() != pg.note.size() || pg.note.size() != (size_t) pg.frames * (size_t) BasicPitchFormat::pitches)
         return false;
 
     const double fps   = BasicPitchFormat::framesPerSecond;
@@ -64,12 +64,46 @@ bool decodeNotes (const Posteriorgram& pg, const DecodeParams& params, std::vect
         collectRuns (pg.frames, params.frameThreshold,
                      [&pg, bin] (int f) { return pg.noteAt (f, bin); }, runs);
 
+        // On a repeated key, note probability can stay above threshold across
+        // a release. A strong onset alone also occurs on vibrato. Require a
+        // local dip and recovery of this pitch, with room for both notes.
+        if (! params.requireOnset && ! runs.empty())
+        {
+            std::vector<std::pair<int, int>> split;
+            const int gap = std::max (11, minFr);
+            for (const auto& run : runs)
+            {
+                int begin = run.first;
+                for (int f = begin + gap; f <= run.second - gap; ++f)
+                {
+                    const float peak = pg.onsetAt (f, bin);
+                    if (peak < std::max (0.80f, params.onsetThreshold)
+                        || peak <= pg.onsetAt (f - 1, bin) || peak < pg.onsetAt (f + 1, bin))
+                        continue;
+                    float before = 0, dip = 1, after = 0;
+                    for (int k = f - 10; k < f - 4; ++k)
+                        before = std::max (before, pg.noteAt (k, bin));
+                    for (int k = f - 4; k <= f; ++k)
+                        dip = std::min (dip, pg.noteAt (k, bin));
+                    for (int k = f + 1; k <= f + 5; ++k)
+                        after = std::max (after, pg.noteAt (k, bin));
+                    if (before - dip < 0.07f || after - dip < 0.10f)
+                        continue;
+                    split.emplace_back (begin, f);
+                    begin = f;
+                    f += gap - 1;
+                }
+                split.emplace_back (begin, run.second);
+            }
+            runs.swap (split);
+        }
+
         for (const auto& run : runs)
         {
             const int a = run.first;
             const int z = run.second;
 
-            if (z - a < minFr)
+            if (z - a < minFr && (params.requireOnset || minFr != 11 || z - a < 6))
                 continue;
 
             //  An onset within two frames either side of the head means the
@@ -103,6 +137,10 @@ bool decodeNotes (const Posteriorgram& pg, const DecodeParams& params, std::vect
                 sum += (double) pg.noteAt (f, bin);
 
             const double mean = (z > a) ? sum / (double) (z - a) : 0.0;
+
+            // Rescue short articulations only with independent attack and pitch evidence.
+            if (z - a < minFr && (mean < 0.48 || bestOnset < 0.32f))
+                continue;
 
             NoteEvent ev;
             ev.onset    = (double) startFrame / fps;

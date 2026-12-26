@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "Audio/AudioAnalyzer.h"
+#include "DemoPlayback.h"
 #include "ErraTrace.h"
 #include "PluginEditor.h"
 #include "ui/ErraSynthEditor.h"
@@ -18,6 +19,7 @@
 #include "Serum2Importer.h"
 #include "Serum2Converter.h"
 #include "sound_engine.h"
+#include "smooth_value.h"
 #include "Audio/RenderNote.h"
 #include "Audio/ControlSnapshot.h"
 #include "wavetable_component_factory.h"
@@ -315,10 +317,32 @@ static bool stripUserModuleKeysFromFile (const juce::File& file)
     return file.replaceWithText (juce::String (after));
 }
 
+// Keep optional native labels separate from style and from the demo's identity.
+// Missing/invalid labels describe the incoming patch, never the previous one.
+static VitalEngine::Tags readNativeTags (const json& doc)
+{
+    const auto it = doc.find ("tags");
+    if (it == doc.end() || ! it->is_array()) return {};
+    juce::StringArray labels;
+    for (const auto& value : *it)
+    {
+        if (! value.is_string()) continue;
+        const auto& text = value.get_ref<const std::string&>();
+        if (text.find ('\0') != std::string::npos) continue;
+        auto label = juce::String (text).trim();
+        if (label.isNotEmpty()) labels.addIfNotAlreadyThere (label);
+    }
+    if (labels.isEmpty()) return {};
+    return std::make_shared<const juce::StringArray> (std::move (labels));
+}
+
 static json captureEngineState (VitalEngine& engine, bool includeSample = true)
 {
     json data = LoadSave::stateToJson (&engine, engine.getCriticalSection(), includeSample);
     data["tuning"] = engine.getTuning()->stateToJson();
+    if (auto tags = engine.presetTags())
+        for (const auto& label : *tags)
+            data["tags"].push_back (label.toStdString());
     return data;
 }
 
@@ -328,9 +352,11 @@ juce::String VitalEngine::stateToString()
 }
 
 static juce::String serialisePreset (VitalEngine& engine, const juce::File& target, juce::String& note,
-                                     preset_assets::AssetWriter* pending, const juce::String& copyName = {})
+                                     preset_assets::AssetWriter* pending, const juce::String& copyName = {},
+                                     const errasynth::demo::Data& demo = {})
 {
     json data = captureEngineState (engine);
+    errasynth::demo::encode (data, demo);
     if (copyName.isNotEmpty()) data["preset_name"] = copyName.toStdString();
    #if ERRA_FX_ONLY
     data["erra_plugin_kind"] = "effect";
@@ -350,7 +376,7 @@ static juce::String serialisePreset (VitalEngine& engine, const juce::File& targ
 juce::String VitalEngine::stateToStringForFile (const juce::File& target, juce::String& note,
                                                 const juce::String& copyName)
 {
-    return serialisePreset (*this, target, note, nullptr, copyName);
+    return serialisePreset (*this, target, note, nullptr, copyName, owner_.presetDemo());
 }
 
 namespace
@@ -515,6 +541,18 @@ struct erra::PreparedTables
     }
 };
 
+#if ! ERRA_FX_ONLY
+// Whole sound replacement only, with the callback suspended. SmoothValue::set
+// changes the target but keeps the previous sound's starting value. Seed both
+// the interpolator and its output buffer before the first note can arrive.
+static void settleLoadedControls (VitalEngine& engine)
+{
+    for (const auto& entry : engine.getControls())
+        if (auto* smooth = dynamic_cast<vital::SmoothValue*> (entry.second))
+            smooth->setHard (smooth->value());
+}
+#endif
+
 bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vital::Sample* prepared,
                                      erra::PreparedTables* preparedTables)
 {
@@ -609,6 +647,9 @@ bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vit
             }
             return false;
         }
+#if ! ERRA_FX_ONLY
+        settleLoadedControls (*this);
+#endif
     }
 
     return true;
@@ -616,7 +657,7 @@ bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vit
 
 bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
                                   std::vector<juce::String>* notes,
-                                  std::vector<juce::String>* dropped)
+                                  std::vector<juce::String>* dropped, errasynth::demo::Data* demo, Tags* tags)
 {
     if (! f.existsAsFile())
         return false;
@@ -681,6 +722,13 @@ bool VitalEngine::loadPresetFile (const juce::File& f, std::string& error,
     }
     keepUserModuleState (parsed, getControls());
 
+    if (demo)
+    {
+        *demo = errasynth::demo::decode (parsed);
+        if (! *demo && notes && parsed.count ("erra_demo"))
+            notes->push_back ("Example MIDI unsupported or invalid. Sound loaded without it.");
+    }
+    if (tags) *tags = f.hasFileExtension ("errasynth") ? readNativeTags (parsed) : Tags {};
     if (! applyWithRollback (parsed, error)) return false;
 
    #if ERRA_FX_ONLY
@@ -761,6 +809,7 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
 
     // no file IO in the constructor: host scanners instantiate plugins in a sandbox
     // and any exception here silently kills the scan (learned the hard way).
+    demoPlayer_ = std::make_unique<errasynth::demo::Player>();
     vital = std::make_unique<VitalEngine> (*this);
 
     // The AI knowledge layer's user half, resolved once - and the one file IO
@@ -975,6 +1024,7 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
 
     // Private editor history only. Host saves use a complete document.
     auto engineState = captureEngineState (*vital, false);
+    errasynth::demo::encode (engineState, presetDemo());
     if (auto* sample = vital->getSample())
     {
         const auto* previous = undoHistory_.current();
@@ -1059,6 +1109,15 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
 
     // Rebuild expired PCM outside the audio suspension window. Ordinary
     // parameter undo reuses the live bank and never decodes or publishes.
+    auto demo = errasynth::demo::decode (doc);
+    auto tags = readNativeTags (doc);
+    // Pre-v1 projects with a real roll retain their old routing. A preset
+    // never opts the host into legacy playback, even if it carries a demo.
+    bool legacy = false;
+    if (adoptAiSession && pattern.isNotEmpty())
+        legacy = doc.count ("erra_pattern_source")
+               ? doc.at ("erra_pattern_source") == "legacy"
+               : errasynth::NotePattern::fromString (pattern.toStdString()).count > 0;
     auto* sample = vital->getSample();
     std::unique_ptr<vital::Sample::Bank> incoming;
     std::string incomingName;
@@ -1147,9 +1206,24 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
             chain->visitOwnedModules ([&] (errasynth::UserModuleHost& module) {
                 restoreModuleBase (*this, module, module.slot());
             });
+        vital->replaceTags (std::move (tags));
+        replaceDemo (std::move (demo));
+        if (adoptAiSession)
+        {
+            legacyMix_.store (legacy);
+            setInternalRunning (legacy); // Only legacy sessions defaulted to a running local roll.
+            patternPpq_ = 0.;
+            locatePpq_.store (-1.);
+            noteSequencer_.retireRoll ([this] (int pitch) { vital->getEngine()->noteOff (pitch, 0.f, 0, 0); });
+        }
         // Legacy projects without a pattern retain the current piano roll.
         if (patternDiffers)
             setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
+#if ! ERRA_FX_ONLY
+        // Editor undo and live state changes over held voices retain their ramps.
+        if (adoptAiSession && vital->getEngine()->getNumActiveVoices() == 0)
+            settleLoadedControls (*vital);
+#endif
     }
 
     //  The conversation belongs to the project, so loading one loads the other.
@@ -2242,9 +2316,8 @@ bool ErraSynthAudioProcessor::voicesActive()
 //    - which zone: the selected one, because that is the waveform on screen
 //    - which window: [play_start, play_end), the same integers the audio
 //      thread plays, so the result of a trim drag is what gets heard
-//    - which level of the pyramid: the file's own samples, which is what
-//      `buffer()` points at. NOT the length `upsampleLength()` names - see the
-//      ★ note below, which is a bug this comment used to assert the opposite of.
+//    - selectedSamples() starts at the first native-rate frame, past
+//      the resampler padding, with no upsample multiplier.
 void ErraSynthAudioProcessor::startSamplePreview()
 {
     if (vital == nullptr || ! vitalInitialised)
@@ -2255,45 +2328,26 @@ void ErraSynthAudioProcessor::startSamplePreview()
         return;
 
     const int zoneIndex = sample->selectedZone();
-    if (sample->zoneSampleLength (zoneIndex) <= 0)
+    if (sample->zoneSampleLength (zoneIndex) < 2)
     {
-        //  A zone added but not yet given a file. Nothing to hear, and nothing
-        //  broken: the row is waiting for a drop.
+        // Interpolation needs a pair of samples. An empty zone also stops
+        // the previous audition without borrowing its audio.
         samplePreview_.reset();
         return;
     }
 
     const auto& zone = sample->zone (zoneIndex);
 
-    //  ★ The level buffer() points at is the ORIGINAL one, not an upsampled
-    //  one - the name `upsampleLength()` reads like the length of the level
-    //  that is being read, and it is not. Loading inserts the upsampled levels
-    //  at the FRONT of the vector (sample_source.cpp:222), so with
-    //  kUpsampleTimes = 1 the buffer at index 1 is the file's own samples and
-    //  index 0 is the one at twice the density. The audio thread reads through
-    //  `mipIndex()` and multiplies the window by the same factor
-    //  (sample_source.cpp:733); a preview that copied that arithmetic read the
-    //  file's samples at twice the index and ran off the end of the buffer into
-    //  uninitialised memory - which measured as a peak of FLT_MAX, i.e. it
-    //  "worked" by every threshold and was playing garbage.
-    //
-    //  So: file-sample coordinates, the file's own rate, and no factor.
     const int total = sample->originalLength();
-    const int from  = juce::jlimit (0, juce::jmax (0, total - 2), zone.play_start);
+    const int from  = juce::jlimit (0, total - 2, zone.play_start);
     const int to    = juce::jlimit (from + 2, total, zone.play_end);
 
-    //  buffer() hands back the level at +1 while the samples themselves start
-    //  at +kBufferSamples - every level is allocated with that much padding for
-    //  the resampler (sample_source.cpp:202). Stepping back by the difference
-    //  is what makes the preview's first sample the one the engine starts a
-    //  note on, rather than three samples into it.
-    //
-    //  Mono on purpose. Copy the selected left channel into SamplePreview
-    //  here on the editor thread. Its renderer never borrows a bank.
-    const float* pcm = sample->buffer() + (vital::Sample::kBufferSamples - 1);
-
-    const float* begin = pcm + from;
-    const int   count  = to - from;
+    // The player copies both channels on this thread. A null right channel
+    // preserves mono playback. The callback never borrows a bank.
+    const float* begin = sample->selectedSamples (false) + from;
+    const float* right = sample->selectedSamples (true);
+    if (right != nullptr) right += from;
+    const int count = to - from;
 
     //  A last look at what is about to be played, on the thread that owns it.
     //  This is the check that found the bug above: a wrong offset into the
@@ -2304,9 +2358,9 @@ void ErraSynthAudioProcessor::startSamplePreview()
     float worst = 0.0f;
     if (osui::moddrag::traceEnabled())
         for (int i = 0; i < count; ++i)
-            worst = juce::jmax (worst, std::abs (begin[i]));
+            worst = juce::jmax (worst, std::abs (begin[i]), right ? std::abs (right[i]) : 0.0f);
 
-    samplePreview_.setSource (begin, count, (double) sample->sampleRate());
+    samplePreview_.setSource (begin, count, (double) sample->sampleRate(), nullptr, right);
 
     //  The window, as fractions of the picture, for the played-region highlight.
     //  Recorded before start() so a tick that lands between the two cannot see
@@ -2339,9 +2393,7 @@ void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& 
         return;
     }
 
-    //  Mono on purpose, and the same choice the zone path makes: a take is one
-    //  signal as far as listening to it is concerned, and the player adds it to
-    //  both channels.
+    // REC keeps its existing mono, shaped take preview.
     //
     //  The whole buffer, not just [in, out): the shape's fractions are fractions
     //  of this same buffer, so trimming by copying first would need the trim
@@ -2375,13 +2427,18 @@ void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& 
 
 std::uint64_t ErraSynthAudioProcessor::startWavePreview (const juce::AudioBuffer<float>& clip, int rate)
 {
+    return startSlicePreview (clip, rate, false);
+}
+
+std::uint64_t ErraSynthAudioProcessor::startSlicePreview (const juce::AudioBuffer<float>& clip, int rate, bool repeat)
+{
     if (! audioPrepared() || isSuspended() || clip.getNumChannels() < 1
         || clip.getNumSamples() < 2 || rate <= 0)
         return 0;
     previewFrom_ = 0.0f;
     previewTo_ = 1.0f;
     samplePreview_.setSource (clip.getReadPointer (0), clip.getNumSamples(), rate, nullptr,
-                              clip.getNumChannels() > 1 ? clip.getReadPointer (1) : nullptr);
+                              clip.getNumChannels() > 1 ? clip.getReadPointer (1) : nullptr, repeat);
     samplePreview_.start();
     return samplePreview_.sourceId();
 }
@@ -2539,8 +2596,10 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
 void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     audioPrepared_.store (false);
+    stopDemoPreview();
    #if ! ERRA_FX_ONLY
     instrumentMidi_.prepare();
+    bypassQuietFrames_ = 0;
    #endif
     if (vital == nullptr)
         return;
@@ -2731,8 +2790,50 @@ bool ErraSynthAudioProcessor::failImport (const juce::String& why)
     return false;
 }
 
-bool ErraSynthAudioProcessor::succeedImport (const juce::String& what)
+void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
 {
+    stopDemoPreview();
+    auto current = presetDemo();
+    if (current && demo && current->smf == demo->smf) return;
+    std::atomic_store (&demo_, std::move (demo));
+}
+
+ErraSynthAudioProcessor::DemoStart ErraSynthAudioProcessor::tryStartDemoPreview (
+    errasynth::demo::Data demo, std::optional<unsigned>& ticket, juce::String& error)
+{
+    return demoPlayer_->start (*this, std::move (demo), ticket, error);
+}
+
+// Non-UI callers retain the original, synchronous one-shot contract.
+bool ErraSynthAudioProcessor::startDemoPreview (juce::String& error)
+{
+    std::optional<unsigned> ticket;
+    const auto result = tryStartDemoPreview (presetDemo(), ticket, error);
+    if (result == DemoStart::retry)
+    {
+        stopDemoPreview();
+        error = "Instrument busy. Try again.";
+    }
+    return result == DemoStart::started;
+}
+
+void ErraSynthAudioProcessor::stopDemoPreview() { demoPlayer_->stop(); }
+bool ErraSynthAudioProcessor::demoPreviewActive() const { return demoPlayer_->active(); }
+juce::String ErraSynthAudioProcessor::demoPreviewStatus() const { return demoPlayer_->status(); }
+
+double ErraSynthAudioProcessor::demoPreviewPpq() const
+{
+    auto demo = presetDemo();
+    auto seconds = demoPlayer_->seconds();
+    if (! demo || seconds < 0.) return -1.;
+    return juce::jmin (demo->pattern.patternLengthPpq(), demo->ppq (seconds));
+}
+
+bool ErraSynthAudioProcessor::succeedImport (const juce::String& what, errasynth::demo::Data demo,
+                                             VitalEngine::Tags tags)
+{
+    vital->replaceTags (std::move (tags));
+    replaceDemo (std::move (demo));
     lastImportOk = true;
     //  Not spoken. An import that worked has nothing the bar needs to add: the
     //  report button right beside it carries the count, and the report panel has
@@ -3364,7 +3465,7 @@ namespace
         juce::String description;      // one line, for the foot line
         juce::String descriptionFull;  // as written, newlines kept, for the AI
         juce::String style;            // only .vital states one
-        juce::StringArray tags;        // only .SerumPreset carries them
+        juce::StringArray tags;        // native labels and third-party metadata
     };
 
     //  The foot line is one line; the full text keeps its newlines for the AI.
@@ -3703,6 +3804,7 @@ namespace
         std::vector<ErraSynthAudioProcessor::PresetEntry> entries;
         juce::String key;
         juce::uint32 scannedAt = 0;
+        bool menuOnly = false;
 
         //  Bumped by every invalidate.  A scan reads it before it walks and
         //  publishes only if it has not moved: a walk that started before a save
@@ -3766,13 +3868,7 @@ namespace
                    .getChildFile ("fxp-meta.json");
     }
 
-    //  One at a time.  Since the scan can now also run on the refresh thread,
-    //  two of them can be in the air together, and both ends touch this one
-    //  file: a read landing inside a write would see a half-replaced document,
-    //  and replaceWithData writes a temp file then renames, so the danger is a
-    //  reader that catches the name between the two.  The lock is held across
-    //  the read and the write, and never across a walk, because the walk is
-    //  where the time goes.
+    // Serialize cache-file access across simultaneous library requests.
     juce::CriticalSection& metaCacheLock()
     {
         static juce::CriticalSection lock;
@@ -3822,6 +3918,14 @@ namespace
             const auto& v = it.value();
             if (! v.is_array() || v.size() < 4
                 || ! v[0].is_number() || ! v[1].is_number())
+                continue;
+
+            // A missing tag column is not an empty tag list. Rebuild only
+            // affected native rows. Only the extension is case-insensitive.
+            if (juce::String (it.key()).endsWithIgnoreCase (".errasynth")
+                && (v.size() <= 5 || ! v[5].is_array()
+                    || ! std::all_of (v[5].begin(), v[5].end(),
+                                      [] (const auto& tag) { return tag.is_string(); })))
                 continue;
 
             MetaCacheEntry e;
@@ -3878,28 +3982,12 @@ namespace
 
 namespace
 {
-    //  The scan itself lives outside the class, in the same anonymous namespace
-    //  as the helpers it needs, so the wrapper above and the refresh thread can
-    //  both reach it without publishing it on the class.
     using PresetEntry = ErraSynthAudioProcessor::PresetEntry;
-
-    //  Declared here, defined below with the scan itself: scanPresetLibrary()
-    //  has to be able to reach them, and they have to reach the helpers in the
-    //  anonymous namespace above.
-    void kickPresetRefresh (const juce::String& key,
-                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-                            int gen);
-
-    //  True while a background walk is reading the library - the warm-up the
-    //  editor starts, or the refresh behind a stale list.  A caller that finds
-    //  this set has the option of waiting for that walk instead of starting a
-    //  second one; see scanPresetLibrary().
-    bool presetRefreshInFlight();
 
     std::vector<PresetEntry> scanPresetLibraryNow (
         const juce::String& key,
         const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-        int gen);
+        int gen, bool menuOnly);
 }
 
 //  At global scope, not with the table: a member of a class can only be defined
@@ -3923,7 +4011,7 @@ bool ErraSynthAudioProcessor::isPresetStyle (const juce::String& style)
     return asked.isNotEmpty() && presetStyleNames().contains (asked, true);
 }
 
-std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool mayReturnStale)
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool menuOnly)
 {
     const auto roots = presetRoots();
 
@@ -3931,108 +4019,26 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
     for (const auto& r : roots)
         key << r.name << '\n' << r.dir.getFullPathName() << '\n';
 
-    //  Three answers, in this order:
-    //
-    //    fresh  - the cached list is younger than kPresetCacheMs: return it
-    //    stale  - it is older, but still the right library AND the caller said
-    //             it can live with that: return it and rebuild in the background
-    //    none   - no list for this library, or no appetite for an old one:
-    //             scan on this thread
-    //
-    //  The second case is what makes a click free.  Past the TTL the old code
-    //  rebuilt on the message thread, which is 0.12 s warm - invisible - and
-    //  several seconds on a machine that has never built the metadata cache,
-    //  which is long enough for Windows to paint the window grey.  Handing back
-    //  the list we have and rebuilding behind it costs one click of staleness
-    //  and nothing else.
-    //
-    //  It is opt-in, and today exactly one caller opts in: the preset bar's
-    //  menu, which is clicked over and over.  Everything that states a fact -
-    //  the browser page and its REFRESH, the settings counts, the diagnostics
-    //  block, the control server - scans for real, because being right matters
-    //  more there than being instant.
-    //
-    //  What must never be stale is the user's own action.  A save, an import or
-    //  a delete bumps the generation, so a list built before that bump cannot
-    //  answer for it: the key no longer matches, the caller falls through to a
-    //  scan, and a scan that started before the bump refuses to publish.
-    std::vector<PresetEntry> stale;
+    // A fresh full scan also serves the menu. Never return a names-only
+    // result to a caller that needs authors, styles or tags.
     int gen = 0;
     {
         auto& c = presetCache();
         const juce::ScopedLock sl (c.lock);
         gen = c.generation.load();
 
-        if (c.key == key)
-        {
-            if (juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
-                return c.entries;
-
-            if (mayReturnStale && ! c.entries.empty())
-                stale = c.entries;
-        }
+        if (c.key == key && (menuOnly || ! c.menuOnly)
+            && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
+            return c.entries;
     }
 
-    if (! stale.empty())
-    {
-        kickPresetRefresh (key, roots, gen);
-        return stale;
-    }
-
-    //  Nothing to hand back, but something is already reading exactly these
-    //  files: the warm-up the editor started as it opened.  Waiting for it
-    //  beats joining in - two walks over the same 3628 .fxp files measured
-    //  2.28 s against 0.83 s for one, because what they queue on is the disk,
-    //  not the CPU.  And what is waited for is only the remainder: a click two
-    //  hundred milliseconds into a warm-up waits a second, not two.
-    //
-    //  Bounded, and falling through to its own scan when the bound is reached:
-    //  a walk stuck on a failing disk must not become a stuck window.
-    if (presetRefreshInFlight())
-    {
-        for (int i = 0; i < 250; ++i)       // 5 s, twenty milliseconds at a time
-        {
-            juce::Thread::sleep (20);
-
-            {
-                auto& c = presetCache();
-                const juce::ScopedLock sl (c.lock);
-                if (c.key == key)
-                    return c.entries;
-            }
-
-            if (! presetRefreshInFlight())
-                break;                      // it gave up (a save disowned it)
-        }
-    }
-
-    return scanPresetLibraryNow (key, roots, gen);
+    // The request owns all disk work. No file opens or metadata workers
+    // remain for the host to drain on editor close or JUCE shutdown.
+    return scanPresetLibraryNow (key, roots, gen, menuOnly);
 }
 
 namespace
 {
-    //  One refresh at a time.  A second click while the first is still walking
-    //  has nothing to add - the list it would build is the one already being
-    //  built - so that click returns the stale list and the walk carries on.
-    std::atomic<bool>& presetRefreshing()
-    {
-        static std::atomic<bool> flag { false };
-        return flag;
-    }
-
-    //  One thread, and joinable.  A pool member rather than a detached thread
-    //  because this lives in a shared library: unloading the plugin must not
-    //  leave a walker behind pointing at destroyed statics, and ThreadPool's
-    //  destructor waits for the job.  One is enough - a refresh only ever runs
-    //  behind a list that is already on screen, so it never queues up.  It also
-    //  never runs the long first scan: that branch has no list to hand back and
-    //  therefore scans on the calling thread.
-    juce::ThreadPool& presetRefreshPool()
-    {
-        static juce::ThreadPool pool (1);
-        return pool;
-    }
-
     //  Where reading metadata stopped getting faster here: four threads turn
     //  2.3 s of .fxp inflates into 0.62 s, and eight turn it into 0.69 s,
     //  because by then they are queueing on the same disk.
@@ -4043,62 +4049,11 @@ namespace
     //  is zero misses, so this is the branch a warm library always takes.
     constexpr int kMetaReadMinFiles = 24;
 
-    void kickPresetRefresh (const juce::String& key,
-                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-                            int gen);
-
-    std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
-        const juce::String& key,
-        const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-        int gen);
-
-    //  ThreadPool in this JUCE takes a job object, not a std::function, so the
-    //  lambda gets a thin wrapper.  Owned by the pool: deleteJobWhenFinished
-    //  below is what keeps the job from leaking when the refresh is the last
-    //  thing that ever runs.
-    class RefreshJob : public juce::ThreadPoolJob
-    {
-    public:
-        explicit RefreshJob (std::function<void()> work)
-            : juce::ThreadPoolJob ("preset library refresh"), work_ (std::move (work))
-        {
-        }
-
-        JobStatus runJob() override
-        {
-            work_();
-            return jobHasFinished;
-        }
-
-    private:
-        std::function<void()> work_;
-    };
-
-    void kickPresetRefresh (const juce::String& key,
-                            const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-                            int gen)
-    {
-        //  exchange(), not load-then-store: two clicks in the same millisecond
-        //  would both pass a load() test and both queue a walk.
-        if (presetRefreshing().exchange (true))
-            return;
-
-        presetRefreshPool().addJob (new RefreshJob ([key, roots, gen]
-        {
-            scanPresetLibraryNow (key, roots, gen);
-            presetRefreshing().store (false);
-        }), true);
-    }
-
-    bool presetRefreshInFlight()
-    {
-        return presetRefreshing().load();
-    }
 
 std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     const juce::String& key,
     const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-    int gen)
+    int gen, bool menuOnly)
 {
     //  One flat list of what the walk found, tagged with the root each file came
     //  from.  The assembly can no longer happen during the walk itself: the
@@ -4136,7 +4091,7 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     //  The metadata cache, read once per scan. `metaSeen` is rebuilt from what
     //  this scan actually finds, so a deleted preset drops out of the cache
     //  instead of lingering in it for ever.
-    const auto metaCache = loadMetaCache();
+    const auto metaCache = menuOnly ? decltype (loadMetaCache()){} : loadMetaCache();
     std::map<juce::String, MetaCacheEntry> metaSeen;
     bool metaCacheDirty = false;
 
@@ -4166,6 +4121,11 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
         //  had them, so nothing here asks the filesystem again.
         e.size       = hit.size;
         e.modifiedMs = hit.modifiedMs;
+        if (menuOnly)
+        {
+            out.push_back (std::move (e));
+            continue;
+        }
 
         //  Everything the file says about itself comes from the cache: all
         //  four formats cost a read to describe, and the file's size and
@@ -4261,6 +4221,7 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
 
     for (auto& e : out)
     {
+        if (menuOnly) break;
         if (e.style.isNotEmpty())
             e.styleFrom = PresetEntry::styleInFile;
 
@@ -4284,7 +4245,7 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     //  entry hitting, and 3500 stat calls that agree with the file on disk must
     //  not cost a disk write.  A count change is written too, which is how a
     //  preset deleted outside the synth leaves the cache.
-    if (metaCacheDirty || metaSeen.size() != metaCache.size())
+    if (! menuOnly && (metaCacheDirty || metaSeen.size() != metaCache.size()))
         saveMetaCache (metaSeen);
 
     {
@@ -4298,6 +4259,7 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
         //  library without the preset they saved two seconds ago.
         if (c.generation.load() == gen)
         {
+            c.menuOnly = menuOnly;
             c.entries = out;
             c.key = key;
             c.scannedAt = juce::Time::getMillisecondCounter();
@@ -4306,59 +4268,6 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
 
     return out;
 }
-}
-
-void ErraSynthAudioProcessor::warmPresetLibraryAsync()
-{
-    //  The library gets built while the window is still settling, rather than at
-    //  the moment the user reaches for the preset bar.  A cold scan here is
-    //  1.2 s of disk - 3628 opens for the .fxp files alone - and a user who has
-    //  just opened the synth spends longer than that looking at it before they
-    //  click anything.
-    //
-    //  Not a fourth answer inside scanPresetLibrary(): nothing waits on this,
-    //  nothing returns early because of it, and a click that lands while the
-    //  walk is running takes exactly the path it took before.  Two scans of the
-    //  same files cost a second read and nothing else - no wrong name, no empty
-    //  list, no state to be stuck in.  That is the whole reason this shape was
-    //  chosen over making the scan itself asynchronous: warming can only make
-    //  the next click faster, it can never make a caller wait differently.
-    static std::atomic<bool> kicked { false };
-    if (kicked.exchange (true))
-        return;
-
-    //  Once per process, not once per editor: a DAW opens and closes plugin
-    //  windows all day and the second one has nothing to add.
-    //
-    //  Posted rather than started inline, so the first frame is drawn before
-    //  four thousand file opens compete with it for the disk.
-    juce::MessageManager::callAsync ([]
-    {
-        const auto roots = ErraSynthAudioProcessor::presetRoots();
-
-        juce::String key;
-        for (const auto& r : roots)
-            key << r.name << '\n' << r.dir.getFullPathName() << '\n';
-
-        int gen = 0;
-        {
-            auto& c = presetCache();
-            const juce::ScopedLock sl (c.lock);
-
-            //  Already answered within the cache window - the menu was used, or
-            //  another editor in this process warmed it first.  Warming a list
-            //  that is still fresh would be a second walk for no gain.
-            if (c.key == key
-                && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
-                return;
-
-            //  Taken here and not later, so a save that lands during the walk
-            //  disowns it exactly as it disowns any other scan.
-            gen = c.generation.load();
-        }
-
-        kickPresetRefresh (key, roots, gen);
-    });
 }
 
 int ErraSynthAudioProcessor::presetLibraryGeneration() noexcept
@@ -4627,6 +4536,9 @@ struct ErraSynthAudioProcessor::SerumImport
     std::unique_ptr<erra::PreparedTables> tables;
     juce::String error;
     ImportCallback complete;
+    BankReview review;
+    BankApproval approved;
+    serum2::BankOffer offer;
     std::shared_ptr<std::atomic<bool>> claim;
     std::atomic<bool> ready { false };
     uint64_t epoch = 0;
@@ -4648,6 +4560,18 @@ void ErraSynthAudioProcessor::SerumImport::read (const fxp2vital::LibraryRoots& 
     vital::FFT<vital::WaveFrame::kWaveformBits>::ScopedScratch scratch;
     ctx = serum2::convert (patch, roots, &missing, trial);
     if (trial && trial->cancelled()) return;
+    if (trial && trial->inspect)
+    {
+        offer = trial->offer;
+        offer.file = file;
+        offer.epoch = epoch;
+        return;
+    }
+    if (approved && (! trial || trial->bytes == 0 || ! approved->sameCostAndLayer (trial->offer)))
+    {
+        error = "Sample bank changed or unavailable. Review this preset again.";
+        return;
+    }
     state = nlohmann::json::object();
     state["synth_version"] = "99999.9.9";   // same trick the .fxp path uses
     state["preset_name"] = f.getFileNameWithoutExtension().toStdString();
@@ -4722,28 +4646,50 @@ void ErraSynthAudioProcessor::cancelBankTrial()
 }
 
 void ErraSynthAudioProcessor::requestSerum2 (const juce::File& file, ImportCallback done,
-                                                std::shared_ptr<std::atomic<bool>> claim)
+                                             std::shared_ptr<std::atomic<bool>> claim,
+                                             BankReview review, BankApproval approved)
 {
+    if (approved && (approved->file != file || approved->epoch != bankEpoch_.load()
+                     || approved->zones <= 0 || review))
+    {
+        if (done) done (false, true);
+        return;
+    }
     cancelBankTrial();
     if (! bankPool_) bankPool_ = std::make_unique<juce::ThreadPool> (1);
     auto job = std::make_shared<SerumImport>();
     job->file = file;
     job->complete = std::move (done);
+    job->review = std::move (review);
+    job->approved = std::move (approved);
     job->claim = claim ? std::move (claim) : std::make_shared<std::atomic<bool>> (false);
     job->epoch = bankEpoch_.load();
     const auto roots = serumImportRoots();
     queuedBank_ = job;
-    setImportMessage ("Preparing " + file.getFileNameWithoutExtension());
+    if (! job->review) setImportMessage ("Preparing " + file.getFileNameWithoutExtension());
     // Only the larger sample budget is opt-in. Both paths use one worker per instance.
     const bool expand = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_EXPERIMENTAL_BANKS", {}) == "1";
-    bankPool_->addJob ([this, job, roots, expand]
+    const bool inspect = (bool) job->review;
+    bankPool_->addJob ([this, job, roots, expand, inspect]
     {
         serum2::instrument::BankTrial trial;
-        trial.expand = expand;
+        trial.expand = expand || inspect || job->approved;
+        trial.inspect = inspect;
+        trial.approved = job->approved.get();
         trial.cancelled = [this, &job] { return bankEpoch_.load() != job->epoch || job->claim->load(); };
         try
         {
-            if (! trial.cancelled()) job->read (roots, &trial);
+            const auto modified = job->file.getLastModificationTime();
+            if (job->approved && modified != job->approved->modified)
+                job->error = "Preset changed. Review the sample bank again.";
+            else if (! trial.cancelled())
+                job->read (roots, &trial);
+            if (inspect || job->approved)
+            {
+                job->offer.modified = modified;
+                if (modified != job->file.getLastModificationTime())
+                    job->error = "Preset changed during import.";
+            }
         }
         catch (const std::exception& e) { job->error = juce::String (e.what()); }
         catch (...) { job->error = "Could not prepare Serum 2 preset"; }
@@ -4757,6 +4703,13 @@ void ErraSynthAudioProcessor::finishBankTrial()
     if (! queuedBank_ || ! queuedBank_->ready.load (std::memory_order_acquire)) return;
     auto job = std::move (queuedBank_);
     auto done = std::move (job->complete);
+    if (job->review)
+    {
+        if (! job->claim->exchange (true) && job->epoch == bankEpoch_.load() && ! moduleEditBusy())
+            job->review (job->error.isEmpty() && job->offer.zones > 0
+                         ? std::make_shared<const serum2::BankOffer> (job->offer) : nullptr);
+        return;
+    }
     if (job->claim->exchange (true))
     {
         setImportMessage ("Preset load cancelled");
@@ -4771,9 +4724,14 @@ void ErraSynthAudioProcessor::finishBankTrial()
     bool ok = false;
     try
     {
-        beginImport();
-        ok = applySerumImport (*job);
-        if (ok) commitUndoPoint();
+        if (job->approved && job->error.isNotEmpty())
+            failImport (job->error);
+        else
+        {
+            beginImport();
+            ok = applySerumImport (*job);
+            if (ok) commitUndoPoint();
+        }
     }
     catch (...) { ok = failImport ("Could not finish Serum 2 import. Check the current patch."); }
     if (done) done (ok, false);
@@ -4867,7 +4825,9 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
     // loadPresetFile, not loadFromFile: same document, but it also pulls the
     // sample audio back in when the preset keeps it in a folder beside itself
     // (M3). For a preset that carries its samples inline the two are identical.
-    const bool loaded = vital->loadPresetFile (f, error, &lastImportNotes, &lastImportDropped);   // same threading note as importFxp
+    errasynth::demo::Data demo;
+    VitalEngine::Tags tags;
+    const bool loaded = vital->loadPresetFile (f, error, &lastImportNotes, &lastImportDropped, &demo, &tags);
     traceImport ("  engine loadFile end ok=" + juce::String (loaded ? 1 : 0));
     if (! loaded)
         return failImport (error.empty() ? juce::String ("could not load .vital") : juce::String (error));
@@ -4879,7 +4839,7 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
     // extension is read off the file rather than written as ".vital": this path
     // serves .errasynth too, and a status bar that renames the file it just
     // loaded is the kind of small lie that costs an hour later.
-    return succeedImport (f.getFileExtension().toLowerCase());
+    return succeedImport (f.getFileExtension().toLowerCase(), std::move (demo), std::move (tags));
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
@@ -5694,7 +5654,7 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
         // M3 existed, and the note says so on the status bar.
         juce::String assetNote;
         preset_assets::AssetWriter assets;
-        const auto text = serialisePreset (*vital, out, assetNote, &assets);
+        const auto text = serialisePreset (*vital, out, assetNote, &assets, {}, presetDemo());
         ok = assets.publish (out, text.toRawUTF8(), text.getNumBytesAsUTF8());
 
         if (! ok)
@@ -5960,7 +5920,7 @@ ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double startSeconds,
                                              double lengthSeconds, const juce::String& label,
                                              int firstKey, int maxKeys, float sensitivity,
-                                             bool force, bool onePerSound, float soundMergeDb)
+                                             bool force, bool onePerSound, float soundMergeDb, KitDraft* draft)
 {
     SliceKitReport report;
 
@@ -6016,16 +5976,19 @@ ErraSynthAudioProcessor::sliceFileSpanToKit (const juce::File& wav, double start
 
     const int sourceChannels = juce::jmax (1, (int) reader->numChannels);
     juce::AudioBuffer<float> audio (sourceChannels, (int) span);
-    reader->read (&audio, 0, (int) span, from, true, true);
+    if (! reader->read (&audio, 0, (int) span, from, true, true))
+        return refuse ("Audio read failed. No kit was applied.");
 
     report = sliceBufferToKit (std::move (audio), sourceRate,
                                label.isNotEmpty() ? label : wav.getFileNameWithoutExtension(),
-                               firstKey, maxKeys, sensitivity, force, onePerSound, soundMergeDb);
+                               firstKey, maxKeys, sensitivity, force, onePerSound, soundMergeDb, draft);
 
     //  Where the sample came from, so SAMPLE's browser shows the file the kit was
     //  cut out of rather than nothing. Set here and not in the core because the
     //  core does not know about files - a span is what it was handed.
-    if (report.ok)
+    if (draft != nullptr)
+        draft->source = wav;
+    else if (report.ok)
         if (auto* s = vital->getSample())
             s->setLastBrowsedFile (wav.getFullPathName().toStdString());
 
@@ -6036,7 +5999,7 @@ ErraSynthAudioProcessor::SliceKitReport
 ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, double sampleRate,
                                            const juce::String& label,
                                            int firstKey, int maxKeys, float sensitivity,
-                                           bool force, bool onePerSound, float soundMergeDb)
+                                           bool force, bool onePerSound, float soundMergeDb, KitDraft* draft)
 {
     SliceKitReport report;
 
@@ -6099,6 +6062,7 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
 
     const double started = juce::Time::getMillisecondCounterHiRes();
 
+    if (draft != nullptr) *draft = {};
     const osslice::Result sliced = osslice::slice (audio, sourceRate, options);
 
     report.detail = sliced.note;
@@ -6200,10 +6164,33 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
         spec.sample_rate = (int) sourceRate;
 
         specs.push_back (spec);
+        if (draft != nullptr)
+        {
+            draft->starts.push_back (from);
+            auto& clip = draft->clips.emplace_back (juce::jmin (2, sourceChannels), pieceLength);
+            clip.copyFrom (0, 0, spec.left, pieceLength);
+            if (spec.right != nullptr)
+                clip.copyFrom (1, 0, spec.right, pieceLength);
+        }
     }
 
     if (specs.empty())
         return refuse ("every piece came out too short to play");
+
+    if (draft != nullptr)
+    {
+        if (! onePerSound)
+            draft->sourceAudio = std::move (audio);
+        draft->label = label;
+        draft->rate = (int) sourceRate;
+        draft->firstKey = firstKey;
+        report.ok = true;
+        report.pieces = (int) specs.size();
+        report.firstKey = firstKey;
+        report.lastKey = firstKey + report.pieces - 1;
+        report.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
+        return report;
+    }
 
     //  The one hand-over. Everything above is offline work on this thread; this
     //  line is the only thing the audio thread ever sees change.
@@ -6251,6 +6238,43 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     setImportMessage (report.message);
     refreshGui();
     return report;
+}
+
+bool ErraSynthAudioProcessor::kitTargetEmpty() const
+{
+    const auto* sample = vital != nullptr ? vital->getSample() : nullptr;
+    return sample && sample->zoneCount() == 1 && sample->zoneSampleLength (0) == 0;
+}
+
+bool ErraSynthAudioProcessor::publishKit (const KitDraft& draft)
+{
+    auto* sample = vital != nullptr ? vital->getSample() : nullptr;
+    if (! sample || ! kitTargetEmpty() || draft.clips.empty() || draft.rate <= 0 || draft.firstKey < 0
+        || draft.firstKey + (int) draft.clips.size() > vital::Sample::kMaxZones)
+        return false;
+    std::vector<vital::Sample::ZoneSpec> specs;
+    for (const auto& clip : draft.clips)
+    {
+        if (clip.getNumChannels() < 1 || clip.getNumSamples() < 8
+            || clip.getNumSamples() > 1764000) return false; // Vital clamps longer zones
+        vital::Sample::ZoneSpec spec;
+        spec.name = osslice::pieceName ((int) specs.size(), (int) draft.clips.size()).toStdString();
+        spec.low_key = spec.high_key = spec.root = draft.firstKey + (int) specs.size();
+        spec.gain = 1.0f;
+        spec.left = clip.getReadPointer (0);
+        spec.right = clip.getNumChannels() > 1 ? clip.getReadPointer (1) : nullptr;
+        spec.length = clip.getNumSamples();
+        spec.sample_rate = draft.rate;
+        specs.push_back (spec);
+    }
+    // Final message-thread recheck. Vital builds a complete Bank then publishes once.
+    // Leave user level, routing and enable state untouched.
+    if (! kitTargetEmpty() || sample->replaceZones (specs) != (int) specs.size()) return false;
+    sample->setName (draft.label.toStdString());
+    sample->setLastBrowsedFile (draft.source.getFullPathName().toStdString());
+    setImportMessage ("Applied kit: " + draft.label);
+    refreshGui();
+    return true;
 }
 
 //  The render, separated from the numbers taken off it. See the declaration for
@@ -6665,6 +6689,63 @@ juce::String ErraSynthAudioProcessor::analyseLoadedPreset (double seconds, int n
 }
 
 // ================= audio =================
+#if ! ERRA_FX_ONLY
+void VitalEngine::processBypassRelease (const juce::MidiMessageMetadata& event, int position)
+{
+    if (event.numBytes != 3) return;
+    const auto msg = event.getMessage();
+    const int channel = msg.getChannel() - 1;
+    if (msg.isNoteOff())
+        getEngine()->noteOff (msg.getNoteNumber(), msg.getFloatVelocity(), position, channel);
+    else if (msg.isSustainPedalOff())
+        midi_manager_->processSustain (msg, position, channel);
+    else if (msg.isSostenutoPedalOff())
+        midi_manager_->processSostenuto (msg, position, channel);
+    else if (msg.isAllNotesOff() || msg.isResetAllControllers())
+        midi_manager_->processAllNotesOff (msg, position, channel);
+    else if (msg.isAllSoundOff() && getEngine()->getNumActiveVoices() != 0)
+        midi_manager_->processAllSoundsOff();
+}
+
+void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer,
+                                                   juce::MidiBuffer& midi)
+{
+    buffer.clear();
+    if (! vitalInitialised || ! audioPrepared()) return;
+    juce::ScopedNoDenormals noDenormals;
+    samplePreview_.interruptPlayback();
+    demoPlayer_->mix (buffer, getSampleRate(), true); // existing non-blocking interruption
+
+    // No new attacks, MIDI learn or deferred keyboard events. Keep held
+    // host voices independent, and let releases elapse behind the mute.
+    auto* engine = vital->getEngine();
+    noteSequencer_.retireRoll ([engine] (int pitch) { engine->noteOff (pitch, 0.f, 0, 0); });
+    const int frames = buffer.getNumSamples();
+    // Use the normal preallocated scratch and keyboard lock so the displayed
+    // key state follows host releases too. Never append to the host buffer.
+    auto& events = instrumentMidi_.beginBlock (midi);
+    vital->processKeyboardEvents (events, juce::jmax (1, frames));
+    errasynth::MidiChunkCursor cursor (events);
+    auto release = [this] (const juce::MidiMessageMetadata& event, int pos) {
+        vital->processBypassRelease (event, pos);
+    };
+    for (int offset = 0; offset < juce::jmax (1, frames); offset += vital::kMaxBufferSize)
+    {
+        const int count = juce::jmin (frames - offset, (int) vital::kMaxBufferSize);
+        cursor.dispatch (offset, juce::jmax (1, count), release);
+        if (count <= 0) continue;
+        if (engine->getNumActiveVoices() != 0)
+        {
+            bypassQuietFrames_ = 0;
+            engine->process (count);
+        }
+        else if (bypassQuietFrames_ >= 0)
+            bypassQuietFrames_ = engine->advanceBypassTails (bypassQuietFrames_, count)
+                                     ? bypassQuietFrames_ + count : -1;
+    }
+}
+#endif
+
 void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -6691,6 +6772,9 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         processBlockBypassed (buffer, midi);
         return;
     }
+   #if ! ERRA_FX_ONLY
+    if (buffer.getNumSamples() > 0) bypassQuietFrames_ = 0;
+   #endif
 
     const int totalSamples = buffer.getNumSamples();
     const int numChannels = getTotalNumOutputChannels();
@@ -6834,7 +6918,12 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         // while stopped is visible as a line that stays put.
         seqPpq_.store (playing ? ppq1 : ppq0, std::memory_order_relaxed);
 
-        noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing);
+        // A host clock is not permission to perform a newly authored roll.
+        // Standalone retains its explicit local transport.
+        if (hostBpm <= 0.0 || legacyMix_.load())
+            noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing);
+        else
+            noteSequencer_.retireRoll ([this] (int pitch) { vital->getEngine()->noteOff (pitch, 0.f, 0, 0); });
     }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
@@ -6888,6 +6977,8 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     audioTap_.write (buffer.getArrayOfReadPointers(),
                      juce::jmin (numChannels, buffer.getNumChannels()),
                      totalSamples);
+    // Monitor-only playback after the REC and agent taps.
+    demoPlayer_->mix (buffer, AudioProcessor::getSampleRate(), isNonRealtime());
     if (timing.active())
     {
         timing.voices = vital->getEngine()->getNumActiveVoices();
@@ -7467,6 +7558,10 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         // JSON dump is already UTF-8. Write the same four NUL-terminated
         // fields without converting megabytes of PCM through juce::String.
         auto doc = captureEngineState (*vital);
+        errasynth::demo::encode (doc, presetDemo());
+       #if ! ERRA_FX_ONLY
+        doc["erra_pattern_source"] = legacyMix_.load() ? "legacy" : "host";
+       #endif
         const auto modules = userModulesToJson (&doc["settings"]);
         const auto engine = doc.dump();
         juce::MemoryBlock block;

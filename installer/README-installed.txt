@@ -4,6 +4,19 @@ ErraSynth - installed
 The installer has already put everything in place. There is nothing left to
 copy by hand - just restart your DAW and rescan plug-ins.
 
+ErraSynth Sessions
+------------------
+The optional Sessions task adds 420 presets with embedded MIDI to the
+current user's content library. Open PRESETS and look for ErraSynth Sessions.
+Existing files are kept. To add missing presets for another account or retry
+an interrupted import, run Sessions\AddSessions.exe from the installation
+folder as that user without administrator rights. Edit your library copies.
+The installer replaces the templates on upgrade and removes them on uninstall.
+
+The six factory effects include Tidefold and Tide Teeth. A user module with
+the same name takes priority, including its panel. Back up your module folders
+along with your DAW projects.
+
 Build your own effects using MODULES > FAUST GUIDE. Copy the entire
 ModuleKit folder to Documents before editing. Start with START_HERE.html.
 
@@ -69,7 +82,7 @@ First launch creates your content folders automatically.
                             the preset name.
     Wavetables\             wavetables.
     Modules\                your own DSP effects, one <name>.wasm plus a
-                            same-named <name>.json beside it. Four factory
+                            same-named <name>.json beside it. Six factory
                             modules ship in a Modules\ folder next to the
                             plugin binary; a module of the same name here
                             takes precedence.

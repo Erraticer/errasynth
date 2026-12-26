@@ -75,11 +75,13 @@ namespace osui
         std::function<void()> onAgent;
 
     private:
+        void showNextFact();
         void setUpdate (const update::Result& r);
         bool statusIsLink() const;
         void openReleasePage();
 
         juce::TextButton agent_ { "EXTERNAL AGENT" };
+        juce::TextButton nextFact_ { "NEXT TIP" };
         juce::TextButton continue_ { "CONTINUE" };
         juce::Image logo_;
 
@@ -90,7 +92,8 @@ namespace osui
 
         update::Checker checker_;
         update::Result update_;
-        juce::String fact_;
+        juce::StringArray facts_;
+        juce::Random factRandom_;
         int factIndex_ = -1;
         bool began_ = false;
 

@@ -283,11 +283,7 @@ namespace osui
         static constexpr int kChipW = 212;
         static constexpr int kChipH = 44;
 
-        //  Room the footer's three close answers take on the right, so the
-        //  sentence beside them knows where it has to stop. Wider than the
-        //  buttons are: "CLOSE WITHOUT SAVING" is 168 of the 378, and a button
-        //  whose label touches its own edge reads as clipped rather than tight.
-        static constexpr int kCloseAskW = 392;
+        static constexpr int kCloseAskW = 456;
 
         //  The palette under the chips: one heading line, then rows of
         //  "swatch + slot name".
@@ -332,7 +328,7 @@ namespace osui
         //  and would have disagreed with itself the first time a slot was added.
         static juce::String allLabel()
         {
-            return "ALL " + juce::String ((int) skinSlotItems().size());
+            return ui ("ALL ", "全部 ") + juce::String ((int) skinSlotItems().size());
         }
 
         //  The one spelling of a colour on screen: "FFE0E6EF", always eight
@@ -363,31 +359,38 @@ namespace osui
             addAndMakeVisible (picker_);
             picker_.addChangeListener (this);
 
-            auto button = [this] (juce::TextButton& b, const char* text,
+            auto button = [this] (juce::TextButton& b, const char* text, const char* chinese,
                                   std::function<void()> fn)
             {
-                b.setButtonText (text);
+                b.setComponentID (text);
+                b.setButtonText (ui (text, chinese));
                 b.onClick = std::move (fn);
                 addAndMakeVisible (b);
             };
 
-            button (scopeAll_, "WHOLE",   [this] { setScope (ostheme::SectionId::none); });
-            button (scopeSec_, "SECTION", [this] { setScope (sectionOfPage (page_)); });
-            button (copy_,     "COPY",    [this] { copyCurrent(); });
-            scopeAll_.setTooltip ("Apply this colour across the skin");
-            scopeSec_.setTooltip ("Apply this colour to this section only");
-            button (paste_,    "PASTE",   [this] { pasteIntoCurrent(); });
-            button (reset_,    "RESET",   [this] { resetCurrent(); });
+            button (flat_, "FLAT", "平面", [this] { setRaised (false); });
+            button (raised_, "RAISED", "立体", [this] { setRaised (true); });
+            button (undoButton_, "UNDO", "撤销", [this] { stepHistory (false); });
+            button (redoButton_, "REDO", "重做", [this] { stepHistory (true); });
+            revert_.setTooltip (ui ("Reload the saved skin", "从文件重新载入皮肤，放弃当前修改"));
+            reset_.setTooltip (ui ("Restore the stock colour or clear this section override", "恢复当前颜色的默认值，或取消本页的独立配色"));
+            button (scopeAll_, "WHOLE", "整套皮肤", [this] { setScope (ostheme::SectionId::none); });
+            button (scopeSec_, "SECTION", "仅此页", [this] { setScope (sectionOfPage (page_)); });
+            button (copy_,     "COPY", "复制", [this] { copyCurrent(); });
+            scopeAll_.setTooltip (ui ("Apply this colour across the skin", "修改整套皮肤的颜色，保留各页独立配色"));
+            scopeSec_.setTooltip (ui ("Apply this colour to this section only", "只修改当前页的颜色"));
+            button (paste_,    "PASTE", "粘贴", [this] { pasteIntoCurrent(); });
+            button (reset_,    "RESET", "恢复默认", [this] { resetCurrent(); });
 
-            button (save_,     "SAVE",         [this] { save(); });
-            save_.setTooltip ("Save edits. Factory skins create a personal copy.");
-            button (saveAs_,   "SAVE AS",      [this] { saveAs(); });
-            saveAs_.setTooltip ("Enter a new name to save a separate skin");
-            button (revert_,   "REVERT",       [this] { revert(); });
-            button (folder_,   "OPEN FOLDER",  [this] { openFolder(); });
+            button (save_,     "SAVE", "保存", [this] { save(); });
+            save_.setTooltip (ui ("Save edits. Factory skins create a personal copy.", "保存修改。内置皮肤会自动创建副本。"));
+            button (saveAs_,   "SAVE AS", "另存新皮肤", [this] { saveAs(); });
+            saveAs_.setTooltip (ui ("Enter a new name to save a separate skin", "输入新名称，另存为独立皮肤"));
+            button (revert_,   "REVERT", "重新载入", [this] { revert(); });
+            button (folder_,   "OPEN FOLDER", "打开文件夹", [this] { openFolder(); });
             //  Closing is the one verb that can throw away work, so it asks
             //  first when there is anything to throw away. See requestClose().
-            button (close_,    "CLOSE",        [this] { requestClose(); });
+            button (close_,    "CLOSE", "关闭", [this] { requestClose(); });
 
             //  The confirmation lives in the footer band rather than in an
             //  AlertWindow. Every popup in this editor is a desktop window at
@@ -396,19 +399,19 @@ namespace osui
             //  question "save this skin?" appearing in the wrong place, at the
             //  wrong size, over the panel that is asking it, is not a question
             //  anyone should have to answer twice.
-            button (closeSave_,    "SAVE & CLOSE",         [this] { if (save()) doClose(); });
-            button (closeDiscard_, "CLOSE WITHOUT SAVING", [this] { doClose(); });
-            button (closeCancel_,  "CANCEL",               [this] { cancelClose(); });
+            button (closeSave_,    "SAVE & CLOSE", "保存并关闭", [this] { if (save()) doClose(); });
+            button (closeDiscard_, "DISCARD", "放弃修改", [this] { discard(); });
+            button (preview_, "KEEP PREVIEW", "保留预览", [this] { keepPreview_ = true; doClose(); });
+            button (closeCancel_,  "CANCEL", "取消", [this] { cancelClose(); });
 
-            name_.setTextToShowWhenEmpty ("name for SAVE AS", (juce::Colour) osui::kOffText);
+            name_.setTextToShowWhenEmpty (ui ("name for SAVE AS", "新皮肤名称"), (juce::Colour) osui::kOffText);
             name_.setJustification (juce::Justification::centredLeft);
             name_.setFont (osui::valueFont());
             addAndMakeVisible (name_);
 
-            //  The reading under the tabs says where the skin came from and
-            //  what the last verb did. Same slot the old footer used.
+            // First-use guidance and feedback share one footer line.
             status_.setJustificationType (juce::Justification::centredLeft);
-            status_.setFont (osui::labelFont());
+            status_.setFont (osui::labelFont (kFontBody));
             addAndMakeVisible (status_);
         }
 
@@ -444,10 +447,19 @@ namespace osui
         {
             pendingShot_ = false;
             buildPages();
-            takeBaseline();
+            closeConfirm_ = false;
+            if (! keepPreview_ || historyName_ != ostheme::loadedName())
+            {
+                name_.clear();
+                range_ = ostheme::SectionId::none;
+                takeBaseline();
+            }
+            else if (externalChange())
+                syncExternal();
+            keepPreview_ = false;
             refreshChanges();
             setPage (defaultPageIndex());
-            status_.setText ("opened " + skinsDir.getFullPathName(), juce::dontSendNotification);
+            status_.setText (changesPending() ? saveHint() : pickHint(), juce::dontSendNotification);
 
             dumpTestRects();
 
@@ -476,8 +488,9 @@ namespace osui
             // `scale` are only known once the page has been laid out and drawn,
             // and the test needs them to turn a click into a picture pixel.
             testDumps_ = 40;
-            if (! isTimerRunning())
-                startTimer (kShotDelayMs);
+            // The initial shot can precede the first editor tick that dims
+            // inactive modules. Refresh once after their enabled state settles.
+            schedulePreview();
         }
 
         //  ColourSelector builds its own children and none of them answer to the
@@ -546,6 +559,8 @@ namespace osui
                 }
             };
 
+            for (auto* b : { &flat_, &raised_, &undoButton_, &redoButton_, &preview_ })
+                dress (*b, false);
             dress (copy_, false);  dress (paste_, false);  dress (reset_, false);
             dress (scopeAll_, false); dress (scopeSec_, false);
             dress (save_, true);   dress (saveAs_, false); dress (revert_, false);
@@ -565,7 +580,7 @@ namespace osui
             name_.setColour (juce::TextEditor::outlineColourId,      (juce::Colour) osui::kBorder);
             name_.setColour (juce::TextEditor::focusedOutlineColourId, (juce::Colour) osui::kAccentOsc.base);
 
-            status_.setColour (juce::Label::textColourId, (juce::Colour) osui::kOffText);
+            status_.setColour (juce::Label::textColourId, ostheme::captionOn (osui::kCardBg, osui::kBodyText));
             repaint();   // the scope mark is drawn in paintOverChildren
             repaint();
         }
@@ -602,13 +617,16 @@ namespace osui
                 //  final") would otherwise run under ALL 59, and at 11.5 the
                 //  chip is wide enough for that to happen with a name of about
                 //  thirty characters.
-                chip.setWidth (juce::jmin (allButton_.getX() - chip.getX() - 12,
-                                           juce::roundToInt (f.getStringWidthFloat (nm)) + 20));
+                chip.setWidth (juce::jmin (flat_.getX() - chip.getX() - 102,
+                                           juce::GlyphArrangement::getStringWidthInt (f, nm) + 36));
                 g.setColour (field);
                 g.fillRoundedRectangle (chip.toFloat(), 5.0f);
                 g.setColour (bodyT);
                 g.setFont (f);
-                g.drawText (nm, chip, juce::Justification::centred, false);
+                g.drawText (nm, chip.reduced (5, 0), juce::Justification::centred, true);
+                g.setFont (osui::labelFont (kFontBody));
+                g.drawText (ui ("Skin style", "整体样式"), flat_.getBounds().translated (-86, 0).withWidth (76),
+                            juce::Justification::centredRight);
 
                 // the view switch: pages, or all 59 at once for consistency
                 const auto allBtn = allButton_;
@@ -685,36 +703,14 @@ namespace osui
                 g.setColour (line.withAlpha (0.6f));
                 g.drawHorizontalLine (foot_.getY(), (float) foot_.getX(), (float) foot_.getRight());
 
-                //  The question, in the band the verbs came from. It says what
-                //  is actually at stake rather than "unsaved changes": closing
-                //  does not revert the window, because the table was never a
-                //  copy - it only leaves the palette with no file to write it
-                //  to, and that is a different sentence.
                 if (closeConfirm_)
                 {
-                    const int n = (int) changes_.size();
                     g.setColour (headT);
                     g.setFont (osui::valueFont (kFontBody));
-                    g.drawText (juce::String (n) + (n == 1 ? " change is" : " changes are")
-                                    + " only in memory",
+                    g.drawText (zh() ? juce::String::fromUTF8 ("保留预览仅本次有效。放弃修改将恢复到编辑前或上次保存时的外观。")
+                                     : "Keep preview for this session or discard unsaved edits?",
                                 foot_.reduced (14, 0).withTrimmedRight (kCloseAskW),
-                                juce::Justification::centredLeft, false);
-
-                    g.setColour (offT);
-                    g.setFont (osui::labelFont (kFontMeta));
-                    //  The middle dot, not a hyphen standing in for a dash: this
-                    //  panel already separates its facts with a dot in the chip
-                    //  line, the subtitle and the palette count, and one more
-                    //  improvised dash is how a panel ends up with four kinds of
-                    //  punctuation that all mean "and".
-                    g.drawText ("  " + dot() + "  the window keeps them; the file does not",
-                                foot_.reduced (14, 0).withTrimmedRight (kCloseAskW)
-                                     .withTrimmedLeft (juce::roundToInt (
-                                         osui::valueFont (kFontBody)
-                                             .getStringWidthFloat (juce::String (n)
-                                                 + (n == 1 ? " change is" : " changes are")
-                                                 + " only in memory")) + 10),
-                                juce::Justification::centredLeft, false);
+                                juce::Justification::centredLeft, true);
                 }
             }
         }
@@ -834,13 +830,13 @@ namespace osui
             //  repaints when the box under the cursor changes.
             if (hotSlot_ >= 0 && ! hotRect_.isEmpty() && ! closeConfirm_)
             {
-                auto label = skinSlotName (hotSlot_);
+                auto label = displaySlot (hotSlot_);
                 const int nh = countOnPage (hotSlot_);
                 if (nh > 1)
-                    label << "  " << dot() << "  " << nh << " places";
+                    label << "  " << dot() << "  " << nh << ui (" places", " 处");
 
                 const auto f = osui::valueFont (kFontMeta);
-                const int tw = juce::roundToInt (f.getStringWidthFloat (label)) + 14;
+                const int tw = juce::GlyphArrangement::getStringWidthInt (f, label) + 14;
 
                 juce::Rectangle<int> hb;
                 if (! hotRect_.isEmpty())
@@ -957,7 +953,7 @@ namespace osui
                 //  a person is scanning for.
                 g.setColour (c.second == activeSlot() ? headT : bodyT);
                 g.setFont (osui::labelFont (kFontMeta));
-                g.drawFittedText (skinSlotName (c.second),
+                g.drawFittedText (displaySlot (c.second),
                                   c.first.withY (c.first.getY() + 21).withHeight (15),
                                   juce::Justification::centredLeft, 1, 0.85f);
 
@@ -993,11 +989,13 @@ namespace osui
             // ---- what is picked ----
             {
                 auto r = pickedRow_;
-                const auto title = pickedTitle();
+                const auto title = ui ("Editing  /  ", "当前编辑  /  ")
+                    + (range_ == ostheme::SectionId::none ? ui ("Whole skin", "整套皮肤")
+                       : sectionKey (range_).toUpperCase() + ui (" only", " 仅此页"));
                 g.setColour (headT);
                 const auto font = osui::labelFont (kFontHead).withExtraKerningFactor (0.02f);
                 g.setFont (font);
-                const int tw = juce::roundToInt (std::ceil (font.getStringWidthFloat (title))) + 6;
+                const int tw = juce::GlyphArrangement::getStringWidthInt (font, title) + 6;
                 g.drawText (title, r.removeFromLeft (std::min (r.getWidth(), tw)),
                             juce::Justification::centredLeft, false);
 
@@ -1048,8 +1046,8 @@ namespace osui
                 g.drawText (displayHexOf (c),
                             text.removeFromTop (17), juce::Justification::centredLeft, false);
 
-                const auto nm  = skinSlotName (slot);
-                const auto use = skinSlotUse (slot);
+                const auto nm  = displaySlot (slot);
+                const auto use = zh() ? skinSlotName (slot) : skinSlotUse (slot);
                 {
                     auto row = text.removeFromTop (17);
                     g.setColour (bodyT);
@@ -1057,8 +1055,8 @@ namespace osui
                     //  caption step when the sizes were re-plumbed, so the one
                     //  line that names the colour stayed the smallest text on
                     //  the card while the hex above it grew.
-                    g.setFont (osui::valueFont (kFontBody));
-                    const int nw = juce::roundToInt (g.getCurrentFont().getStringWidthFloat (nm)) + 1;
+                    g.setFont (osui::valueFont (zh() ? kFontHead : kFontBody));
+                    const int nw = juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), nm) + 6;
                     g.drawText (nm, row.removeFromLeft (juce::jmin (row.getWidth(), nw)),
                                 juce::Justification::centredLeft, false);
                     if (use.isNotEmpty() && row.getWidth() > 24)
@@ -1097,7 +1095,7 @@ namespace osui
             {
                 g.setColour (offT);
                 g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f));
-                g.drawText ("PALETTE", juce::Rectangle<int> (palBlock_.getX(), palBlock_.getY(),
+                g.drawText (ui ("PALETTE", "本页配色"), juce::Rectangle<int> (palBlock_.getX(), palBlock_.getY(),
                                                              palBlock_.getWidth(), kPalHeadH),
                             juce::Justification::centredLeft, false);
 
@@ -1109,10 +1107,10 @@ namespace osui
                 //  drawn under the floor. Full offText is 5.11:1.
                 {
                     const auto f = osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f);
-                    const int hw = juce::roundToInt (f.getStringWidthFloat ("PALETTE")) + 10;
+                    const int hw = juce::GlyphArrangement::getStringWidthInt (f, ui ("PALETTE", "本页配色")) + 10;
                     g.setColour (offT);
                     g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText (juce::String (palCount_) + " on this page",
+                    g.drawText (juce::String (palCount_) + ui (" on this page", " 色"),
                                 juce::Rectangle<int> (palBlock_.getX() + hw, palBlock_.getY(),
                                                       palBlock_.getWidth() - hw, kPalHeadH),
                                 juce::Justification::centredLeft, false);
@@ -1169,9 +1167,9 @@ namespace osui
                     //  It follows the name rather than sitting at the cell's
                     //  right edge: 30 px of air between a word and a mark makes
                     //  the mark look like it belongs to whatever comes next.
-                    const auto nm = skinSlotName (slot);
-                    const auto nameFont = osui::valueFont (kFontBody);
-                    const int nameW = juce::roundToInt (nameFont.getStringWidthFloat (nm));
+                    const auto nm = displaySlot (slot);
+                    const auto nameFont = osui::valueFont (zh() ? kFontHead : kFontBody);
+                    const int nameW = juce::GlyphArrangement::getStringWidthInt (nameFont, nm);
                     const int nameAvail = r.getWidth() - 18 - 8;
 
                     auto markRect = [&] { return juce::Rectangle<int> (
@@ -1209,7 +1207,7 @@ namespace osui
                     const auto last = palRects_.back().first;
                     const auto f = osui::valueFont (kFontMeta);
                     const auto label = "+" + juce::String (palHidden_);
-                    const int w = juce::roundToInt (f.getStringWidthFloat (label)) + 14;
+                    const int w = juce::GlyphArrangement::getStringWidthInt (f, label) + 14;
 
                     palMore_ = { last.getRight() + 6, last.getCentreY() - 9,
                                  juce::jmin (w, juce::jmax (0, palBlock_.getRight() - last.getRight() - 6)),
@@ -1241,13 +1239,13 @@ namespace osui
                 auto r = changeStrip_;
                 g.setColour (offT);
                 g.setFont (osui::labelFont (kFontMeta).withExtraKerningFactor (0.10f));
-                g.drawText ("CHANGES", r.removeFromTop (18), juce::Justification::centredLeft, false);
+                g.drawText (shapeChanged() ? ui ("CHANGES   /   SKIN STYLE", "修改记录  /  整体样式") : ui ("CHANGES", "修改记录"), r.removeFromTop (18), juce::Justification::centredLeft, false);
 
                 if (changes_.empty())
                 {
                     g.setColour (offT);
                     g.setFont (osui::valueFont (kFontMeta));
-                    g.drawText ("No changes", r.removeFromTop (18), juce::Justification::centredLeft, false);
+                    g.drawText (shapeChanged() ? (ostheme::baseStyle().neu ? ui ("Flat to raised", "平面 → 立体") : ui ("Raised to flat", "立体 → 平面")) : ui ("No changes", "暂无修改"), r.removeFromTop (18), juce::Justification::centredLeft, false);
                 }
                 else
                 {
@@ -1296,7 +1294,7 @@ namespace osui
                         auto text = row.withTrimmedLeft (now.getRight() - row.getX() + 8);
                         g.setColour (bodyT);
                         g.setFont (osui::valueFont (kFontMeta));
-                        g.drawFittedText (skinSlotName (ch.slot),
+                        g.drawFittedText (displaySlot (ch.slot),
                                           text.removeFromLeft (juce::jmin (text.getWidth(), 86)),
                                           juce::Justification::centredLeft, 1, 0.85f);
                         text.removeFromLeft (6);
@@ -1336,7 +1334,7 @@ namespace osui
                         {
                             g.setColour (offT);
                             g.setFont (osui::valueFont (kFontMeta));
-                            g.drawFittedText ("+" + juce::String (hidden) + " more",
+                            g.drawFittedText ("+" + juce::String (hidden) + ui (" more", " 项"),
                                               juce::Rectangle<int> (changeStrip_.getX(), top,
                                                                     changeStrip_.getWidth(), 18),
                                               juce::Justification::centredLeft, 1, 0.85f);
@@ -1349,7 +1347,7 @@ namespace osui
         void paintOverChildren (juce::Graphics& g) override
         {
             const auto acc = (juce::Colour) osui::kAccentOsc.base;
-            const auto on  = (juce::Colour) osui::kHeadingText;
+            const auto on  = ostheme::captionOn (acc, osui::kHeadingText);
 
             auto mark = [&g, &acc, &on] (juce::TextButton& b, bool selected)
             {
@@ -1367,6 +1365,8 @@ namespace osui
                 }
             };
 
+            mark (flat_, ! ostheme::baseStyle().neu);
+            mark (raised_, ostheme::baseStyle().neu);
             mark (scopeAll_, range_ == ostheme::SectionId::none);
             mark (scopeSec_, range_ != ostheme::SectionId::none);
         }
@@ -1384,6 +1384,8 @@ namespace osui
             picture_ = b;
 
             allButton_ = { head_.getRight() - 88 - 14, head_.getY() + 9, 88, 20 };
+            raised_.setBounds (allButton_.getX() - 88, head_.getY() + 7, 68, 24);
+            flat_.setBounds (raised_.getX() - 62, raised_.getY(), 58, 24);
 
             // ---- tabs ----
             //  Every tab is as wide as its own label plus one shared padding,
@@ -1537,10 +1539,12 @@ namespace osui
                 const auto f = osui::valueFont (kFontBody);
                 int nameW = 0;
                 for (int s : onPage)
-                    nameW = juce::jmax (nameW, juce::roundToInt (f.getStringWidthFloat (skinSlotName (s))));
+                    nameW = juce::jmax (nameW, juce::GlyphArrangement::getStringWidthInt ((zh() ? osui::valueFont (kFontHead) : f), displaySlot (s)));
 
+                // JUCE Font widths omit fallback glyphs. Leave room for the
+                // outline marker and use shaped text widths for CJK labels.
                 const int swatchW = 11, swatchGap = 5, colGap = 14;
-                const int colW = swatchW + swatchGap + nameW + colGap;
+                const int colW = swatchW + swatchGap + nameW + colGap + (zh() ? 6 : 0);
                 const int cols = juce::jmax (1, lower.getWidth() / juce::jmax (1, colW));
                 palCols_ = cols;
 
@@ -1648,14 +1652,23 @@ namespace osui
                 row.removeFromLeft (4);
                 paste_.setBounds (row.removeFromLeft (60));
                 row.removeFromLeft (4);
-                reset_.setBounds (row.removeFromLeft (58));
+                reset_.setBounds (row.removeFromLeft (76));
+                redoButton_.setBounds (row.removeFromRight (58));
+                row.removeFromRight (4);
+                undoButton_.setBounds (row.removeFromRight (58));
+                const auto section = sectionOfPage (page_);
+                scopeSec_.setEnabled (section != ostheme::SectionId::none);
+                scopeSec_.setButtonText (zh() || section == ostheme::SectionId::none
+                                         ? ui ("SECTION", "仅此页") : sectionKey (section).toUpperCase() + " ONLY");
+                reset_.setButtonText (range_ == ostheme::SectionId::none
+                                      ? ui ("RESET", "恢复默认") : ui ("INHERIT", "跟随全局"));
             }
 
             // ---- foot ----
             //
             //  Two layouts for one band, swapped rather than stacked. Normally
             //  the verbs; when something is unsaved and CLOSE was pressed, the
-            //  three answers and the sentence they answer. Replacing the band
+            //  four answers and the sentence they answer. Replacing the band
             //  instead of adding a row keeps the picture at a fixed height, so
             //  nothing the user was looking at moves while they decide.
             {
@@ -1669,6 +1682,7 @@ namespace osui
 
                 closeSave_.setVisible (confirm);
                 closeDiscard_.setVisible (confirm);
+                preview_.setVisible (confirm);
                 closeCancel_.setVisible (confirm);
 
                 if (confirm)
@@ -1681,7 +1695,9 @@ namespace osui
 
                     closeCancel_.setBounds  (ask.removeFromRight (76));
                     ask.removeFromRight (8);
-                    closeDiscard_.setBounds (ask.removeFromRight (168));
+                    closeDiscard_.setBounds (ask.removeFromRight (84));
+                    ask.removeFromRight (8);
+                    preview_.setBounds (ask.removeFromRight (118));
                     ask.removeFromRight (8);
                     closeSave_.setBounds    (ask.removeFromRight (118));
                 }
@@ -1693,11 +1709,11 @@ namespace osui
                     fb.removeFromRight (6);
                     save_.setBounds   (fb.removeFromRight (56));
                     fb.removeFromRight (4);
-                    saveAs_.setBounds (fb.removeFromRight (70));
+                    saveAs_.setBounds (fb.removeFromRight (zh() ? 88 : 70));
                     fb.removeFromRight (4);
-                    revert_.setBounds (fb.removeFromRight (64));
+                    revert_.setBounds (fb.removeFromRight (zh() ? 74 : 64));
                     fb.removeFromRight (10);
-                    name_.setBounds   (fb.removeFromRight (168));
+                    name_.setBounds   (fb.removeFromRight (zh() ? 150 : 168));
                     fb.removeFromRight (10);
                     status_.setBounds (fb);
                 }
@@ -2111,7 +2127,10 @@ namespace osui
             {
                 juce::Graphics ig (p.image);
                 ig.addTransform (juce::AffineTransform::scale (p.px));
-                ig.fillAll ((juce::Colour) osui::kPageBg);
+                {
+                    ostheme::SectionScope scope (p.section);
+                    ig.fillAll ((juce::Colour) osui::kPageBg);
+                }
                 p.comp->paintEntireComponent (ig, true);
             }
 
@@ -2338,7 +2357,9 @@ namespace osui
         void setAllMode (bool on)
         {
             allMode_ = on;
-            picked_.clear();
+            // Keep the picker connected when moving between page and palette.
+            picked_.assign (1, activeSlot());
+            active_ = picked_.front();
             selectedRect_ = {};
             pickedInherited_ = false;
             palScroll_ = 0;
@@ -2553,51 +2574,19 @@ namespace osui
             return n;
         }
 
-        juce::String pickedTitle() const
-        {
-            if (picked_.empty())
-                return "Pick a colour";
-            if (picked_.size() == 1 && picked_[0] == (int) ostheme::ColorId::pageBg
-                && selectedRect_.isEmpty())
-                return "page background";
-            return skinSlotName (active_);
-        }
-
         juce::String pickedSubtitle() const
         {
-            if (picked_.empty())
-                return {};
-            const auto use = skinSlotUse (active_);
-            juce::String s;
-            const auto sep = juce::String ("  ") + dot() + "  ";
-            if (pickedInherited_)
-                s << (active_ == (int) ostheme::ColorId::pageBg
-                          // Most plots and cards draw no floor of their own - they
-                          // show the page through a groove. Saying "page
-                          // background" flat sounds like a miss; saying this
-                          // makes it the answer.
-                          ? juce::String ("this spot shows the page through") + sep
-                          : juce::String ("this spot has no colour of its own") + sep + "inherits ");
-            s << use;
-
-            //  The per-slot count used to be written here as well as on the
-            //  badge of every chip, so one click said "11" twice, in two
-            //  places, four lines apart. The badge stays - it is the number
-            //  attached to the card it belongs to - and this line is left for
-            //  things the badge cannot say.
-            //
-            //  A pin is one of them: the mark on the palette and the grid is a
-            //  5 px ring, which says "somewhere" but not "how many". In WHOLE
-            //  this is the only sentence that reports a region's override at
-            //  all, because no single region is being edited.
-            if (const int pin = pinnedCount (active_); pin > 0)
-                s << sep << (pin == 1 ? juce::String ("pinned in 1 section")
-                                      : juce::String ("pinned in ") + juce::String (pin)
-                                            + " sections");
-
-            if (range_ != ostheme::SectionId::none)
-                s << sep << sectionKey (range_);
-            return s;
+            if (picked_.empty()) return ui ("Pick a colour", "请选择颜色");
+            if (range_ == ostheme::SectionId::none)
+            {
+                const int count = pinnedCount (active_);
+                if (count > 0)
+                    return juce::String (count) + (count == 1 ? ui (" section has its own colour", " 个区域有独立配色")
+                                                              : ui (" sections have their own colours", " 个区域有独立配色"));
+            }
+            else if (readSlot (active_, range_) == 0)
+                return ui ("Inherits the global colour", "当前跟随全局");
+            return pickedInherited_ ? ui ("Uses the underlying colour", "此处使用底层颜色") : juce::String();
         }
 
         // --------------------------------------------------------------------
@@ -2661,8 +2650,50 @@ namespace osui
             ostheme::SectionId section;
             juce::uint32 before, after;
             double time;
+            bool shape = false;
         };
         std::vector<ColourEdit> undo_, redo_;
+
+        // Bit zero is the base. Preserve section exceptions across A/B and undo,
+        // even when an exception temporarily matches the selected base shape.
+        static juce::uint32 shapeBits()
+        {
+            static_assert (ostheme::kSectionCount <= 32);
+            juce::uint32 bits = ostheme::baseStyle().neu ? 1u : 0u;
+            for (std::size_t i = 1; i < ostheme::kSectionCount; ++i)
+                if (ostheme::sections()[i].hasStyle && ostheme::sections()[i].style.neu)
+                    bits |= 1u << i;
+            return bits;
+        }
+
+        static void restoreShape (juce::uint32 bits)
+        {
+            ostheme::baseStyle().neu = (bits & 1u) != 0;
+            for (std::size_t i = 1; i < ostheme::kSectionCount; ++i)
+                if (ostheme::sections()[i].hasStyle)
+                    ostheme::sections()[i].style.neu = (bits & (1u << i)) != 0;
+        }
+
+        void setRaised (bool raised)
+        {
+            if (raised == ostheme::baseStyle().neu) return;
+            if (closeConfirm_) cancelClose();
+            if (externalChange()) syncExternal();
+            const auto before = shapeBits();
+            if (raised == ((baseShape_ & 1u) != 0))
+                restoreShape (baseShape_);
+            else
+                ostheme::patchBaseStyle (ostheme::StyleKey::shape, raised ? "neu" : "flat");
+            pushEdit ({ 0, ostheme::SectionId::none, before, shapeBits(), -1, true });
+            edited();
+        }
+
+        void pushEdit (const ColourEdit& edit)
+        {
+            redo_.clear();
+            if (undo_.size() >= 128) undo_.erase (undo_.begin());
+            if (edit.before != edit.after) undo_.push_back (edit);
+        }
 
         static juce::uint32 readSlot (int slot, ostheme::SectionId section)
         {
@@ -2673,7 +2704,8 @@ namespace osui
 
         static void writeSlot (const ColourEdit& edit, juce::uint32 value)
         {
-            if (edit.section == ostheme::SectionId::none)
+            if (edit.shape) restoreShape (value);
+            else if (edit.section == ostheme::SectionId::none)
                 ostheme::table()[(std::size_t) edit.slot] = juce::Colour (value);
             else
                 ostheme::sections()[(std::size_t) edit.section].colours[(std::size_t) edit.slot] = value;
@@ -2685,12 +2717,12 @@ namespace osui
             // Empty history must not fall through to synth undo.
             if (from.empty() || closeConfirm_) return true;
             auto edit = from.back();
-            if (historyName_ != ostheme::loadedName()
-                || readSlot (edit.slot, edit.section) != (redo ? edit.before : edit.after))
+            if (externalChange()
+                || (edit.shape ? shapeBits() : readSlot (edit.slot, edit.section)) != (redo ? edit.before : edit.after))
             {
-                undo_.clear();
-                redo_.clear();
-                status_.setText ("Skin changed elsewhere. History cleared.", juce::dontSendNotification);
+                syncExternal();
+                refreshChanges();
+                status_.setText (ui ("Skin changed elsewhere. History cleared.", "皮肤已在其他位置修改，撤销记录已清空。"), juce::dontSendNotification);
                 return true;
             }
             from.pop_back();
@@ -2707,8 +2739,8 @@ namespace osui
             const auto slot = activeSlot();
             const auto before = readSlot (slot, range_);
             if (before == next) return;
-            if (historyName_ != ostheme::loadedName())
-                takeBaseline();
+            if (closeConfirm_) cancelClose();
+            if (externalChange()) syncExternal();
             const double now = juce::Time::getMillisecondCounterHiRes();
             ColourEdit edit { slot, range_, before, next, continuous ? now : -1.0 };
             if (continuous && redo_.empty() && ! undo_.empty())
@@ -2721,9 +2753,7 @@ namespace osui
                     undo_.pop_back();
                 }
             }
-            redo_.clear();
-            if (undo_.size() >= 128) undo_.erase (undo_.begin());
-            if (edit.before != next) undo_.push_back (edit);
+            pushEdit (edit);
             writeSlot (edit, next);
             picker_.setCurrentColour (valueOf (slot), juce::dontSendNotification);
             edited();
@@ -2742,7 +2772,7 @@ namespace osui
             clip_ = valueOf (activeSlot());
             hasClip_ = true;
             paste_.setEnabled (true);
-            status_.setText ("copied " + ostheme::hexOf (clip_), juce::dontSendNotification);
+            status_.setText (ui ("copied ", "已复制 ") + ostheme::hexOf (clip_), juce::dontSendNotification);
             dumpTestState();
         }
 
@@ -2784,6 +2814,7 @@ namespace osui
             schedulePreview();
 
             refreshChanges();
+            status_.setText (changesPending() ? saveHint() : pickHint(), juce::dontSendNotification);
             refreshSkinColours();
 
             //  The list's row rects come from resized(), and how many rows fit
@@ -2862,12 +2893,10 @@ namespace osui
             //  own or it sits there saying "nothing yet" over a skin it just
             //  watched change. Same timer as the shape watch, for the same
             //  reason: neither half of the skin belongs to this panel alone.
-            bool changed = historyName_ != ostheme::loadedName() || ostheme::table() != lastSeen_;
-            for (std::size_t i = 0; ! changed && i < lastSections_.size(); ++i)
-                changed = lastSections_[i] != ostheme::sections()[i].colours;
-            if (changed)
+            if (externalChange())
             {
-                if (historyName_ != ostheme::loadedName()) takeBaseline();
+                if (closeConfirm_) cancelClose();
+                syncExternal();
                 refreshChanges();
 
                 //  A colour that moved outside this panel moves the preview too.
@@ -2921,6 +2950,7 @@ namespace osui
             undo_.clear();
             redo_.clear();
             historyName_ = ostheme::loadedName();
+            baseShape_ = shapeBits();
             base_.table = ostheme::table();
             base_.sections = ostheme::sections();
         }
@@ -2946,6 +2976,9 @@ namespace osui
             //  This is also the watcher's bookmark: whatever was read here is
             //  what the next tick compares against, so a table that stops
             //  moving stops waking the panel.
+            lastShape_ = shapeBits();
+            undoButton_.setEnabled (! undo_.empty());
+            redoButton_.setEnabled (! redo_.empty());
             lastSeen_ = ostheme::table();
             for (std::size_t i = 0; i < lastSections_.size(); ++i)
                 lastSections_[i] = ostheme::sections()[i].colours;
@@ -2994,6 +3027,12 @@ namespace osui
         bool save (bool asCopy = false)
         {
             auto nm = name_.getText().trim();
+            if (asCopy && nm.isEmpty())
+            {
+                status_.setText (saveHint(), juce::dontSendNotification);
+                name_.grabKeyboardFocus();
+                return false;
+            }
             const bool useCurrent = nm.isEmpty() && ! asCopy;
             if (useCurrent)
                 nm = ostheme::loadedName();
@@ -3005,7 +3044,15 @@ namespace osui
             {
                 if (closeConfirm_)
                     cancelClose();
-                status_.setText (error, juce::dontSendNotification);
+                auto message = error;
+                if (zh())
+                {
+                    if (error == "Name in use. Choose a new name.") message = juce::String::fromUTF8 ("名称已被使用，请换一个名称。");
+                    if (error == "Enter a valid skin name.") message = juce::String::fromUTF8 ("请输入有效的皮肤名称。");
+                    if (error == "Reserved skin name. Choose a new name.") message = juce::String::fromUTF8 ("这是内置皮肤名称，请换一个名称。");
+                    if (error == "File changed. Save under a new name.") message = juce::String::fromUTF8 ("文件已更改，请使用新名称另存。");
+                }
+                status_.setText (message, juce::dontSendNotification);
                 name_.grabKeyboardFocus();
                 name_.selectAll();
                 return false;
@@ -3016,7 +3063,7 @@ namespace osui
 
             takeBaseline();
             refreshChanges();
-            status_.setText ("Saved " + ostheme::skinFileName (nm),
+            status_.setText (ui ("Saved ", "已保存 ") + ostheme::skinFileName (nm),
                              juce::dontSendNotification);
 
             //  Ctrl+S while the close question is up answers it: nothing is
@@ -3047,7 +3094,7 @@ namespace osui
                 status_.setText (r.detail, juce::dontSendNotification);
                 return; // Preserve the edit baseline when the file is unavailable.
             }
-            status_.setText ("reverted to " + r.name,
+            status_.setText (ui ("reverted to ", "已载入 ") + r.name,
                              juce::dontSendNotification);
 
             if (onChanged != nullptr)
@@ -3076,20 +3123,146 @@ namespace osui
         // --------------------------------------------------------------------
         //  Closing
         //
-        //  The panel edits the live table, so closing it does not discard
-        //  anything - the window keeps wearing the new colours either way. What
-        //  closing loses is the *record*: the change list, and the ability to
-        //  write the result to a file. That is still worth a question, because
-        //  the alternative is a person re-deriving an hour of decisions from
-        //  memory after the session history is cleared.
-        //
-        //  So: nothing changed -> close. Something changed -> the footer turns
-        //  into the question. Never a modal, never a second window.
-        // --------------------------------------------------------------------
-        bool changesPending() const { return ! changes_.empty(); }
+        bool keepPreview_ = false;
+        juce::uint32 baseShape_ = 0, lastShape_ = 0;
+        bool shapeChanged() const { return baseShape_ != shapeBits(); }
+        bool changesPending() const { return shapeChanged() || ! changes_.empty(); }
+
+        static juce::String ui (const char* en, const char* cn)
+        {
+            return juce::String::fromUTF8 (zh() ? cn : en);
+        }
+
+        // Only display labels are translated. Files and automation use the original keys.
+        static juce::String displaySlot (int slot)
+        {
+            const auto key = skinSlotName (slot);
+            if (! zh()) return key;
+            static const struct { const char* key; const char* label; } labels[] = {
+                { "background", "全局背景" },
+                { "widgetBg", "控件背景" },
+                { "headingBg", "标题背景" },
+                { "body", "滑杆底色" },
+                { "bodyText", "正文文字" },
+                { "headingText", "标题文字" },
+                { "border", "边框" },
+                { "textBg", "文本框背景" },
+                { "rotaryBody", "旋钮表面" },
+                { "rotaryBorder", "旋钮边框" },
+                { "hand", "指针" },
+                { "arcUnselect", "旋钮空弧" },
+                { "pageBg", "页面背景" },
+                { "offText", "辅助文字" },
+                { "danger", "警示文字" },
+                { "fieldBg", "输入区背景" },
+                { "fieldBgDeep", "输入区底色" },
+                { "plotBg", "图表背景" },
+                { "cardBg", "模块面板" },
+                { "minor", "辅助色" },
+                { "warning", "开启状态" },
+                { "remove", "删除操作" },
+                { "keyWhite", "白键" },
+                { "keyBlack", "黑键" },
+                { "keyLabel", "琴键文字" },
+                { "osc", "振荡器" },
+                { "env", "包络" },
+                { "filter", "滤波器" },
+                { "fx", "效果器" },
+                { "reverb", "混响" },
+                { "delay", "延迟" },
+                { "voice", "声部" },
+                { "lfo", "低频振荡" },
+                { "random", "随机" },
+                { "matrix", "调制矩阵" },
+                { "distort", "失真" },
+                { "eq", "均衡器" },
+                { "comp", "压缩器" },
+                { "chorus", "合唱" },
+                { "phaser", "移相器" },
+                { "shift", "移频器" },
+                { "engine", "引擎" }
+            };
+            const bool second = key.endsWithChar ('2');
+            const auto base = second ? key.dropLastCharacters (1) : key;
+            for (const auto& item : labels)
+                if (base == item.key)
+                    return juce::String::fromUTF8 (item.label) + (second ? " 2" : "");
+            return key;
+        }
+
+        static bool zh()
+        {
+            static const bool chinese = juce::SystemStats::getUserLanguage().startsWithIgnoreCase ("zh");
+            return chinese;
+        }
+
+        static juce::String pickHint()
+        {
+            return zh() ? juce::String::fromUTF8 ("点预览或色块选颜色，在右侧调色。")
+                        : "Pick a colour in the preview or palette, then adjust it on the right.";
+        }
+
+        static juce::String saveHint()
+        {
+            return zh() ? juce::String::fromUTF8 ("输入名称后点“另存新皮肤”，下次从 SKIN 选择。")
+                        : "Enter a new name and choose SAVE AS. Find your copy in SKIN.";
+        }
+
+        // A second editor may edit a different slot. Discard only our own
+        // changes, and never roll that editor back to our opening snapshot.
+        void syncExternal()
+        {
+            if (historyName_ != ostheme::loadedName())
+            {
+                name_.clear();
+                takeBaseline();
+                return;
+            }
+            undo_.clear();
+            redo_.clear();
+            if (lastShape_ != shapeBits()) baseShape_ = shapeBits();
+            for (std::size_t slot = 0; slot < lastSeen_.size(); ++slot)
+            {
+                if (lastSeen_[slot] != ostheme::table()[slot])
+                    base_.table[slot] = ostheme::table()[slot];
+                for (std::size_t i = 0; i < lastSections_.size(); ++i)
+                    if (lastSections_[i][slot] != ostheme::sections()[i].colours[slot])
+                        base_.sections[i].colours[slot] = ostheme::sections()[i].colours[slot];
+            }
+        }
+
+        bool externalChange() const
+        {
+            if (historyName_ != ostheme::loadedName() || lastShape_ != shapeBits()
+                || ostheme::table() != lastSeen_) return true;
+            for (std::size_t i = 0; i < lastSections_.size(); ++i)
+                if (lastSections_[i] != ostheme::sections()[i].colours) return true;
+            return false;
+        }
+
+        void discard()
+        {
+            if (externalChange())
+            {
+                cancelClose();
+                status_.setText (ui ("Skin changed elsewhere. Review before closing.", "皮肤已在其他位置修改，请核对后再关闭。"), juce::dontSendNotification);
+                return;
+            }
+            ostheme::table() = base_.table;
+            for (std::size_t i = 0; i < base_.sections.size(); ++i)
+                ostheme::sections()[i].colours = base_.sections[i].colours;
+            restoreShape (baseShape_);
+            edited();
+            doClose();
+        }
 
         void requestClose()
         {
+            if (externalChange())
+            {
+                syncExternal();
+                refreshChanges();
+            }
             if (! changesPending())
             {
                 doClose();
@@ -3337,9 +3510,8 @@ namespace osui
         juce::TextButton scopeAll_, scopeSec_, copy_, paste_, reset_,
                          save_, saveAs_, revert_, folder_, close_;
 
-        //  The three answers to "save this skin before closing?", shown in the
-        //  footer band in place of the verbs when closeConfirm_ is set.
-        juce::TextButton closeSave_, closeDiscard_, closeCancel_;
+        juce::TextButton flat_, raised_, undoButton_, redoButton_;
+        juce::TextButton closeSave_, preview_, closeDiscard_, closeCancel_;
 
         juce::TextEditor name_;
         juce::Label      status_;

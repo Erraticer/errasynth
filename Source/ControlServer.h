@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "json/json.h"          // the nlohmann json already vendored with vital
 #include <atomic>
+#include <array>
 #include <memory>
 #include <functional>
 #include <string>
@@ -76,6 +77,10 @@ public:
     {
         std::vector<juce::AudioBuffer<float>> clips;
         int rate = 0;
+        // In-process only. No request key selects this mode.
+        bool warp = false;
+        std::array<std::array<float, 192>, 4> frames {};
+        nlohmann::json ticket;
     };
 
     juce::String dispatchLocal (const juce::String& line, LocalAudition* audition = nullptr)
@@ -89,7 +94,7 @@ public:
     }
 
     // In-process only. Asset snapshots never cross the socket.
-    juce::String editAiAsset (osai::TurnAssets&, const nlohmann::json&);
+    juce::String editAiAsset (osai::TurnAssets&, const nlohmann::json&, LocalAudition* = nullptr);
     nlohmann::json aiSampleStamp();
     bool landAiSample (osai::TurnAssets&, const juce::File&, const juce::String&,
                        const std::function<void (bool)>& snapshot, const nlohmann::json& expected = {});
@@ -357,7 +362,7 @@ private:
     //  (see SampleAnalyzer.h) so the two cannot disagree.
     juce::String handleSample (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleModules (const nlohmann::json& request);
-    juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope);
+    juce::String handleLibrary (const nlohmann::json& request, const nlohmann::json& envelope, LocalAudition* = nullptr);
     juce::String handleGenerate (const nlohmann::json& request, const nlohmann::json& envelope);
     //  The editor, not the instrument: bring a tab to the front and render it,
     //  and time a wave shape rebuild. The page half needs a window and fails

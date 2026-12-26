@@ -558,13 +558,10 @@ namespace osui
         void timerCallback() override;
         juce::Rectangle<int> closeButtonArea() const;
 
-        //  The character on screen, and where it came from.  A name with no
-        //  folder, or a folder that will not load, leaves pack_ invalid and the
-        //  reason in packError_ - paint() then draws the built-in character
-        //  rather than an empty window.  That branch is the fallback, not a
-        //  path anything normal takes: the shipped character is seeded as a
-        //  pack on first run (ErraSynthAudioProcessor::ensureFactoryMascot).
-        void loadCharacter (const juce::String& name);
+        // A successful load replaces the current character. An empty Default
+        // pack is valid here and paints the built-in drawing.
+        juce::String loadCharacter (const juce::String& name);
+        void openCharactersFolder();
         void selectCharacter (const juce::String& name);
         void paintPack (juce::Graphics&, juce::Rectangle<int> stage, juce::Rectangle<int> reflect);
         void paintVector (juce::Graphics&, juce::Rectangle<int> stage, juce::Rectangle<int> reflect);
@@ -610,7 +607,8 @@ namespace osui
         const juce::Image& reflectionFor (const juce::Image& frame, int contentBottom, int rows);
 
         osui::mascot::Pack pack_;
-        juce::String       packError_;
+        juce::String       characterName_ { osui::mascot::kDefaultPackName };
+        juce::String       savedCharacterError_;
 
         //  The frame the cached answers were derived from, and what they were.
         //  The frame is the key and not enough on its own for the reflection:

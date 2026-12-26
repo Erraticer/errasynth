@@ -1,6 +1,6 @@
 // Build a user effect without writing to the factory source or output trees.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +13,7 @@ function run() {
       || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(id)) {
     throw Error('Usage: node module.mjs new my_drive | node module.mjs build my_drive');
   }
-  if (existsSync(path.join(root, 'src', id.toLowerCase()+'.dsp')))
+  if (readdirSync(path.join(root, 'src')).some(file => file.toLowerCase() === id.toLowerCase() + '.dsp'))
     throw Error('Choose a new name to avoid shadowing a factory effect.');
   mkdirSync(work, {recursive:true});
   const file = path.join(work, id+'.dsp');

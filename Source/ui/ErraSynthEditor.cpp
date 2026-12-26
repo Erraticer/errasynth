@@ -140,6 +140,7 @@ namespace osui
         constexpr int kMeterItem         = 3;
         //  The tempo tick, for the same reason and by the same rule.
         constexpr int kTempoItem         = 4;
+        constexpr int kOpenMascotsItem   = 5;
 
         //  The window's geometry, in the terms the format is defined in
         //  (docs/MASCOT_FORMAT.md 6.1):
@@ -250,10 +251,7 @@ namespace osui
         //  install seeded, and nothing has to be rebuilt to add one.
         //
         //  Default is listed even with no folder of its own, because it always
-        //  applies - as the built-in vector drawing.  Same rule as "Default" in
-        //  the skin list, and it is also what an unreadable preference lands on:
-        //  a name that has gone from the list is read back as the default, never
-        //  as an empty window (see the clamp in the constructor).
+        //  applies as the built-in vector drawing.
         juce::StringArray mascotCharacterNames()
         {
             auto names = osui::mascot::packNames (ErraSynthAudioProcessor::erraSynthMascotsDir());
@@ -297,20 +295,10 @@ namespace osui
         addAndMakeVisible (meter_);
         meter_.setVisible (osui::UiSettings::get().mascotMeter());
 
-        // The character the user last chose.  A name that is no longer on disk
-        // is not an error here either: loadCharacter leaves the pack empty and
-        // the built-in drawing covers for it, which is the right answer for a
-        // folder someone deleted between two sessions.
-        //
-        //  A name that has gone from the *list* is a different thing, and it is
-        //  read back as the default: the setting outlives the folders, and a
-        //  window showing the current folder's painting while the menu says the
-        //  name is not on offer would be one window claiming two characters.
-        if (const auto names = mascotCharacterNames(); ! names.contains (UiSettings::get().mascotName()))
-            UiSettings::get().setMascotName (names.isEmpty() ? juce::String (osui::mascot::kDefaultPackName)
-                                                             : names[0]);
-
-        loadCharacter (osui::UiSettings::get().mascotName());
+        const auto saved = UiSettings::get().mascotName();
+        savedCharacterError_ = loadCharacter (saved);
+        if (savedCharacterError_.isNotEmpty() && saved != osui::mascot::kDefaultPackName)
+            loadCharacter (osui::mascot::kDefaultPackName);
 
         startTimerHz (30);
 
@@ -412,42 +400,50 @@ namespace osui
         return { getWidth() - box - inset, inset, box, box };
     }
 
-    //  Points the window at a character.  Deliberately silent about a name with
-    //  no folder: "Default" with nothing on disk is a legal state - it means the
-    //  built-in drawing - and the pack the user last picked can be deleted
-    //  between two sessions without either of those being a problem to report.
-    void MascotBody::loadCharacter (const juce::String& name)
+    juce::String MascotBody::loadCharacter (const juce::String& name)
     {
-        pack_ = osui::mascot::Pack();
-        packError_.clear();
+        const auto folder = ErraSynthAudioProcessor::erraSynthMascotsDir().getChildFile (name);
+        osui::mascot::Pack candidate;
 
-        const juce::File dir =
-            ErraSynthAudioProcessor::erraSynthMascotsDir().getChildFile (name);
+        if ((name != osui::mascot::kDefaultPackName || folder.exists())
+            && ! osui::mascot::loadPack (folder, candidate))
+            return candidate.error;
 
-        if (! dir.isDirectory())
-            return;
-
-        if (! osui::mascot::loadPack (dir, pack_))
-            packError_ = pack_.error;
+        pack_ = std::move (candidate);
+        characterName_ = name;
+        feetFrame_ = nullptr;
+        reflFrame_ = nullptr;
+        refl_ = {};
+        return {};
     }
 
     void MascotBody::selectCharacter (const juce::String& name)
     {
-        if (name.isEmpty())
+        if (const auto error = loadCharacter (name); error.isNotEmpty())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    "Cannot load " + name,
+                                                    error + "\n\nStill showing " + characterName_ + ".",
+                                                    "OK", this);
+            return;
+        }
+
+        savedCharacterError_.clear();
+        UiSettings::get().setMascotName (name);
+        repaint();
+    }
+
+    void MascotBody::openCharactersFolder()
+    {
+        const auto folder = ErraSynthAudioProcessor::erraSynthMascotsDir();
+        const auto result = folder.createDirectory();
+        if (result.wasOk() && folder.startAsProcess())
             return;
 
-        osui::UiSettings::get().setMascotName (name);
-        loadCharacter (name);
-        repaint();
-
-        //  A pack that is there but will not load gets said out loud rather than
-        //  silently drawn as the built-in character: "I picked mine and nothing
-        //  happened" is the one outcome that tells the author nothing about what
-        //  is wrong with their folder.
-        if (packError_.isNotEmpty())
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                                    "Character: " + name,
-                                                    packError_, "OK", this);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                "Cannot open Mascots folder",
+                                                folder.getFullPathName() + "\n" + result.getErrorMessage(),
+                                                "OK", this);
     }
 
     void MascotBody::timerCallback()
@@ -1226,14 +1222,20 @@ namespace osui
             // and an index into a list that moved is a click on the wrong
             // character.
             const auto names = mascotCharacterNames();
-            const auto current = osui::UiSettings::get().mascotName();
-
             juce::PopupMenu characters;
+
+            if (savedCharacterError_.isNotEmpty())
+            {
+                characters.addSectionHeader ("Using " + characterName_ + "   /   "
+                                             + UiSettings::get().mascotName() + " unavailable");
+            }
 
             for (int i = 0; i < names.size(); ++i)
                 characters.addItem (kCharacterItemBase + i, names[i], true,
-                                    names[i] == current);
+                                    names[i] == characterName_);
 
+            characters.addSeparator();
+            characters.addItem (kOpenMascotsItem, "Open Mascots Folder");
             menu.addSubMenu ("Character", characters);
 
             //  How big the character is, on the window itself rather than in
@@ -1281,6 +1283,10 @@ namespace osui
                                     {
                                         if (safe->onCloseRequest != nullptr)
                                             safe->onCloseRequest();
+                                    }
+                                    else if (result == kOpenMascotsItem)
+                                    {
+                                        safe->openCharactersFolder();
                                     }
                                     else if (result == kMeterItem)
                                     {
@@ -2004,10 +2010,7 @@ namespace osui
         // survive the user opening a preset from outside the library - which
         // used to move lastPresetDir and silently empty the browser.
         //
-        //  Stale is allowed here and nowhere else: this is the menu behind a
-        //  chevron the user clicks over and over, and the 5 s list it may get
-        //  back is the same list it would have scanned.  A save or an import
-        //  bumps the generation, so the user's own action is never behind.
+        // Navigation needs paths and ordering only.
         return ErraSynthAudioProcessor::scanPresetLibrary (true);
     }
 
@@ -2513,9 +2516,8 @@ namespace osui
 
     void PresetBar::updateSkinButton()
     {
-        // Canonical, so a settings file that still spells the stock table the
-        // pre-rename way reads on the button as the name the menu lists.
-        auto name = ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
+        // A missing file may have left us wearing the fallback.
+        const auto name = ostheme::loadedName();
 
         // The label is the word alone. A skin's name is the author's to choose
         // and there is 60px to print it in, so any name long enough to be worth
@@ -2542,10 +2544,9 @@ namespace osui
         // disk, every time it is opened, so a skin dropped into the folder shows
         // up without restarting the plugin.
         auto names = ostheme::listSkins (ErraSynthAudioProcessor::erraSynthSkinsDir());
-        // Keep Classic as the legacy loader fallback, outside the file-based picker.
-        if (names.size() > 1)
+        const auto current = ostheme::loadedName();
+        if (names.size() > 1 && current != ostheme::kStockSkinName)
             names.removeString (ostheme::kStockSkinName);
-        const auto current = ostheme::canonicalSkinName (osui::UiSettings::get().themeName());
 
         juce::PopupMenu menu;
         for (int i = 0; i < names.size(); ++i)
@@ -6859,13 +6860,8 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
     // one file check per session; see ensureFactoryPreset().
     ErraSynthAudioProcessor::ensureFactoryPreset();
 
-    //  The preset library is walked in the background from here, once per
-    //  process.  Nothing in this window waits for it - it exists so that the
-    //  click that opens the preset menu is not also the first scan, which on
-    //  this machine is 1.2 s of cold disk.  A window closed before it finishes
-    //  costs nothing: the walk is a pool job and the pool outlives the editor.
-    ErraSynthAudioProcessor::warmPresetLibraryAsync();
-
+    // Enumerate presets on demand. Opening an editor alone must not
+    // start file reads that can outlive the host's last JUCE instance.
     ostheme::tagSection (keyboard_, ostheme::SectionId::keyboard);
     ostheme::tagSection (dock_,     ostheme::SectionId::dock);
     ostheme::tagSection (tabs_,     ostheme::SectionId::tabs);
@@ -7829,7 +7825,14 @@ void ErraSynthEditor::buildPages()
         auto place = [this] (const char* name, juce::Component* page)
         {
             if (page != nullptr)
-                tabs_.addTab (name, osui::kPageBg, page, true);
+            {
+                juce::Colour bg;
+                {
+                    ostheme::SectionScope scope (*page);
+                    bg = osui::kPageBg;
+                }
+                tabs_.addTab (name, bg, page, true);
+            }
         };
 
 #if ERRA_FX_ONLY
@@ -8953,7 +8956,11 @@ void ErraSynthEditor::refreshWindowSkin()
     // stock switch from 33 527 px to 29 652 px and stopped, because the fill above
     // paints over it inside the content box.
     for (int i = 0; i < tabs_.getNumTabs(); ++i)
+    {
+        auto* page = tabs_.getTabContentComponent (i);
+        ostheme::SectionScope scope (page != nullptr ? ostheme::sectionOf (*page) : ostheme::SectionId::none);
         tabs_.setTabBackgroundColour (i, juce::Colour (osui::kPageBg));
+    }
 
     //  The walk starts at the editor, not at `body_`.
     //

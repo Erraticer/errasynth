@@ -23,6 +23,10 @@ StartupCard::StartupCard()
     addAndMakeVisible (agent_);
     agent_.onClick = [this] { if (onAgent) onAgent(); };
    #endif
+    addChildComponent (nextFact_);
+    nextFact_.setMouseClickGrabsKeyboardFocus (false);
+    nextFact_.onClick = [this] { showNextFact(); };
+
     addAndMakeVisible (continue_);
     continue_.onClick = [this]
     {
@@ -61,12 +65,12 @@ void StartupCard::begin()
     //  first time they are told about it. See Facts.h - both pools are seeded,
     //  and the language picked here is the one the settings switch chose.
     facts::ensureFile();
-    juce::Random rng;
     const auto lang = UiSettings::get().factLanguage();
-    zh_ = lang.equalsIgnoreCase ("zh");
-    const auto lines = facts::load (lang);
-    factIndex_ = facts::pickIndex (lines, rng);
-    fact_ = factIndex_ >= 0 ? lines[factIndex_] : juce::String();
+    zh_ = lang == "zh";
+    facts_ = facts::load (lang);
+    nextFact_.setButtonText (zh_ ? facts::utf8 ("换一条") : juce::String ("NEXT TIP"));
+    nextFact_.setVisible (facts_.size() > 1);
+    showNextFact();
 
     //  The button is the one painted-by-the-LnF string on the card, and the
     //  LnF's face is a Latin subset - a Chinese label on it would be squares
@@ -83,6 +87,20 @@ void StartupCard::begin()
                     });
 
     repaint();
+}
+
+void StartupCard::showNextFact()
+{
+    if (facts_.isEmpty() || (facts_.size() == 1 && factIndex_ >= 0))
+        return;
+
+    // Draw from every index except the one already on screen.
+    const int previous = factIndex_;
+    factIndex_ = factRandom_.nextInt (facts_.size() - (previous >= 0 ? 1 : 0));
+    if (previous >= 0 && factIndex_ >= previous)
+        ++factIndex_;
+
+    repaint (factArea_);
 }
 
 void StartupCard::setUpdate (const update::Result& r)
@@ -149,8 +167,15 @@ static bool needsCjkFace (const juce::String& s)
 static juce::Font faceFor (const juce::String& s, float height, bool bold)
 {
     if (needsCjkFace (s))
-        return juce::Font (juce::FontOptions ("Microsoft YaHei", height,
+    {
+       #if JUCE_MAC
+        constexpr auto family = "PingFang SC";
+       #else
+        constexpr auto family = "Microsoft YaHei";
+       #endif
+        return juce::Font (juce::FontOptions (family, height,
                                               bold ? juce::Font::bold : juce::Font::plain));
+    }
     return bold ? osui::valueFont (height) : osui::labelFont (height);
 }
 
@@ -195,8 +220,9 @@ void StartupCard::resized()
     body.removeFromTop (1);
     body.removeFromTop (kRuleGap);
 
-    factTitleArea_ = body.removeFromTop (12);
-    body.removeFromTop (8);
+    factTitleArea_ = body.removeFromTop (18);
+    nextFact_.setBounds (factTitleArea_.removeFromRight (90));
+    body.removeFromTop (4);
     factArea_ = body;
 }
 
@@ -264,6 +290,7 @@ void StartupCard::paint (juce::Graphics& g)
     g.fillRect (juce::Rectangle<int> (card_.getX() + kPad, ruleY_,
                                       card_.getWidth() - 2 * kPad, 1));
 
+    if (factIndex_ >= 0)
     {
         const juce::String title = zh_ ? facts::utf8 ("冷知识") : juce::String ("DID YOU KNOW");
         auto font = faceFor (title, osui::metrics::kFontCaption, false);
@@ -273,19 +300,16 @@ void StartupCard::paint (juce::Graphics& g)
         g.drawText (title, factTitleArea_, juce::Justification::centredLeft, false);
     }
 
-    if (fact_.isNotEmpty())
+    if (factIndex_ >= 0)
     {
         //  A layout, not drawFittedText: that one shrinks the type until the text
         //  fits its box, so a long fact written by a user would come out at 9px
         //  and the card would look broken rather than full. Here the type keeps
         //  its size and the box clips the tail - see Facts.h on keeping a fact to
         //  about two lines.
-        juce::AttributedString as (fact_);
-        as.setFont (needsCjkFace (fact_)
-                        ? juce::Font (juce::FontOptions ("Microsoft YaHei",
-                                                        (float) osui::metrics::kFontEmphasis,
-                                                        juce::Font::plain))
-                        : osui::labelFont (osui::metrics::kFontEmphasis));
+        const auto& fact = facts_[factIndex_];
+        juce::AttributedString as (fact);
+        as.setFont (faceFor (fact, osui::metrics::kFontEmphasis, false));
         as.setColour (osui::kBodyText.withAlpha (0.88f));
         as.setWordWrap (juce::AttributedString::byWord);
 

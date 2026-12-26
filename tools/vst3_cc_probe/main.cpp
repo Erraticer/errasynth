@@ -202,7 +202,7 @@ int main (int argc, char** argv)
         { 129, "pitch bend" }, { 128, "channel pressure" }, { 74, "CC74 slide" },
         {  64, "sustain" },     {  65, "portamento" },      {  1, "mod wheel" },
         {   7, "volume" },      {  11, "expression" },      { 123, "all notes off" },
-        {   3, "CC3 (NOT wanted)" }, { 120, "CC120 (NOT wanted)" }
+        {   3, "CC3 (NOT wanted)" }, { 120, "all sound off" }
     };
 
     for (auto& e : expected)
@@ -213,14 +213,34 @@ int main (int argc, char** argv)
 
     std::printf ("total controllers seen: %d\n", (int) perController.size());
 
-    const bool paramsOk = total > 852
+    // The original 16 x 9 CC IDs and the shared sink are project data.
+    // Check actual VST3 ParamIDs, not AudioPluginInstance's index strings.
+    constexpr int legacy[] = { 1, 7, 11, 64, 65, 74, 123, 128, 129 };
+    constexpr int base = 0x6d636d00;
+    int position = 0;
+    bool layoutOk = true;
+    for (auto* p : *params)
+    {
+        const auto name = p->getName (128);
+        if (! name.startsWith ("MIDI CC "))
+            continue;
+
+        const auto expectedName = position < 144 ? "MIDI CC " + juce::String (position / 9) + "|" + juce::String (legacy[position % 9])
+                                : position == 144 ? juce::String ("MIDI CC (unused)")
+                                                  : "MIDI CC " + juce::String (position - 145) + "|120";
+        auto* hosted = instance->getHostedParameter (p->getParameterIndex());
+        layoutOk = layoutOk && hosted != nullptr && hosted->getParameterID() == juce::String (base + position)
+                  && name == expectedName && ! p->isAutomatable();
+        ++position;
+    }
+    const bool paramsOk = layoutOk && position == 161 && total > 852
                             && perController.count (129) == 1
                             && perController.count (128) == 1
                             && perController.count (74)  == 1
                             && perController.count (64)  == 1
                             && perController.count (123) == 1
                             && perController.count (3)   == 0
-                            && perController.count (120) == 0
+                            && perController[120] == 16
                             && perController[129] == 16;
 
     std::printf ("parameters verdict: %s\n", paramsOk ? "PASS" : "FAIL");
@@ -528,7 +548,47 @@ int main (int argc, char** argv)
     const bool bendOk = f0 > 1.0 && f1 > 1.0 && std::abs (up - 200.0) < 60.0 && std::abs (back) < 30.0;
 
     std::printf ("bend verdict: %s\n", bendOk ? "PASS" : "FAIL");
-    const bool allOk = paramsOk && bendOk && wheelOk && memberOk && mpeOk
+    // A repeated CC120 value of zero must cut each new note. A saved sink
+    // value and the new defaults must remain harmless after component recall.
+    auto peak = [&] (juce::MidiMessage event)
+    {
+        juce::MidiBuffer midi;
+        midi.addEvent (event, 0);
+        rec.clear();
+        render (12, &midi);
+        float level = 0;
+        for (auto x : rec)
+        {
+            if (! std::isfinite (x))
+                return -1.0f;
+            level = juce::jmax (level, std::abs (x));
+        }
+        return level;
+    };
+
+    bool panicOk = true;
+    for (const int channel : { 1, 1, 16 })
+    {
+        const auto before = peak (juce::MidiMessage::noteOn (channel, 48, (juce::uint8) 100));
+        const auto after = peak (juce::MidiMessage::allSoundOff (channel));
+        panicOk = panicOk && before > 1.0e-4f && after >= 0 && after < 1.0e-6f;
+    }
+
+    juce::MemoryBlock saved;
+    instance->getStateInformation (saved);
+    instance->setStateInformation (saved.getData(), (int) saved.getSize());
+    const auto restarted = peak (juce::MidiMessage::noteOn (1, 48, (juce::uint8) 100));
+    for (auto* p : *params)
+        if (p->getName (128).endsWith ("|120"))
+            p->setValueNotifyingHost (p->getDefaultValue());
+
+    const auto held = peak (juce::MidiMessage::controllerEvent (1, 3, 0));
+    const auto stopped = peak (juce::MidiMessage::allSoundOff (1));
+    panicOk = panicOk && saved.getSize() > 0 && restarted > 1.0e-4f && held > 1.0e-4f
+              && stopped >= 0 && stopped < 1.0e-6f;
+    std::printf ("CC120 repeated zero, recall and sink verdict: %s\n", panicOk ? "PASS" : "FAIL");
+
+    const bool allOk = paramsOk && panicOk && bendOk && wheelOk && memberOk && mpeOk
                        && mpeDefaultOk && sameBlockOk && freshOk;
     std::printf ("verdict: %s\n", allOk ? "PASS" : "FAIL");
 

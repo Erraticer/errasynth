@@ -117,6 +117,19 @@ namespace errasynth
     class NoteSequencer
     {
     public:
+        // Audio thread or suspended engine. Project restore can reuse voices.
+        // Retire held roll keys before the next host event, without CC123.
+        template <class Release>
+        void retireRoll (Release&& release) noexcept
+        {
+            if (! wasPlaying_ && ! pendingCount_) return;
+            for (int i = 0; i < pendingCount_; ++i) release (pending_[i].pitch);
+            pendingCount_ = 0;
+            wasPlaying_ = false;
+            lastPpq_ = -1.;
+            allOffRequested_.store (false);
+        }
+
         static constexpr int kPendingMax = 256;   // note-offs in flight at once
 
         NoteSequencer() = default;

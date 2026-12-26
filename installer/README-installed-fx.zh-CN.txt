@@ -40,11 +40,12 @@ ErraSynth FX — 已安装
   FX        效果链 —— 与合成器的 FX 页是同样十个效果器，链条顺序由你决定：
             压缩、滤波、失真、移相、合唱、镶边、延迟、混响、EQ、移频。
             每一个都有自己的开关。
-  MODULES   你自己的 DSP 效果（wasm），一个模块一个目录。
+  MODULES   六个出厂效果模块，包括 Tidefold 和 Tide Teeth，也可加载自制 WASM 模块。
+            个人库中的同名模块和面板优先。
   MATRIX    调制源，以及它们到效果参数的走线 —— 静态效果变成会动的效果，靠的
             就是这一页。
-  PRESETS   预设浏览器。预设存在 Documents\ErraSynth\Presets\，与合成器是同一个
-            库。
+  PRESETS   预设浏览器。Sessions 预设包仅随合成器安装。
+            FX 与合成器共用内容库，默认预设目录为 Documents\ErraSynth\Presets\。
 
 它没有 TRANSCRIBE 页（那是把音频分析成音符的功能，属于音源侧的活），所以这个
 安装包里不带 ONNX 运行库和模型文件 —— 这也是它比合成器那个包小的原因。

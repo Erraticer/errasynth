@@ -26,11 +26,13 @@ public:
         juce::String name, change, listenFor;
         // Optional mono or linked-stereo peak envelope, common scale [0,1].
         std::array<float, 96> peaks {};
+        std::array<float, 192> wave {};
     };
     struct Batch
     {
         juce::String auditionId;
-        std::array<Row, 3> rows;        // current, candidate 1, candidate 2
+        std::array<Row, 4> rows;        // current + 2 model or 3 local versions
+        juce::String error;
     };
     enum class Action { generate, play, stop, apply, cancel };
     struct Request
@@ -39,7 +41,7 @@ public:
         std::uint64_t serial;
         juce::String auditionId;
         int slot;                       // 0..2
-        int index;                      // 0..2, -1 for whole batch
+        int index;                      // 0..3, -1 for whole batch
         Note note;
     };
     enum class Reason { stale, presetChanged, undoConflict };
@@ -53,7 +55,7 @@ public:
     WaveCompare()
     {
         setTitle ("波表对比");
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
         {
             add (plays[i], "listen" + juce::String (i), [this, i] { listen (i); });
             if (i > 0)
@@ -69,7 +71,7 @@ public:
     int preferredHeight() const
     {
         return state == State::closed ? 0 : state == State::ready || state == State::applying
-                                                ? fullHeight : smallHeight;
+                                                ? fullHeight + (localExample ? 46 : 0) : smallHeight;
     }
 
     // Explicit opt-in entry point. Returns false for invalid conditions or
@@ -81,6 +83,8 @@ public:
             || ! std::isfinite (single.seconds) || single.seconds < 0.05 || single.seconds > 5)
             return false;
         if (! stopPreview()) return false;
+        heard.fill (false);
+        focusRow = 2;
         slot = oscSlot;
         note = single;
         batch = {};
@@ -96,13 +100,15 @@ public:
         if (state != State::generating || ! matches (request, Action::generate)) return false;
         if (result.auditionId.trim().isEmpty())
         {
+            hint = result.error;
             state = State::failed;
             update();
             return false;
         }
         batch = std::move (result);
         state = State::ready;
-        update();
+        if (update() && localExample && canListen && isShowing() && hasKeyboardFocus (true))
+            plays[2].grabKeyboardFocus();
         return true;
     }
 
@@ -113,6 +119,12 @@ public:
         if (! playing (request) || ! std::isfinite (position)) return;
         if (! permitted()) { refreshPermission(); return; }
         fraction = juce::jlimit (0.0f, 1.0f, position);
+        if (localExample && active > 0 && fraction > 0 && ! heard[(size_t) active])
+        {
+            heard[(size_t) active] = true;
+            update();
+            return;
+        }
         repaint (lane (active));
     }
 
@@ -174,6 +186,8 @@ public:
     void setLocalExample (bool local)
     {
         localExample = local;
+        again.setTooltip (local ? "按当前 OSC 1 波表重新渲染三档，不自动播放"
+                                : "按当前音色重新渲染同一对候选，不调用模型，不自动播放");
         repaint();
     }
 
@@ -181,6 +195,7 @@ public:
     {
         const bool enabled = permitted();
         if (! enabled && ! stopPreview()) return;
+        if (! enabled) heard.fill (false);
         if (enabled != canListen) update();
     }
 
@@ -195,7 +210,7 @@ public:
         const int right = getWidth() - 10;
         cancel.setBounds (right - 54, 6, 54, 28);
         again.setBounds (right - 144, 6, 84, 28);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
         {
             auto r = lane (i).reduced (0, 8);
             plays[i].setBounds (r.removeFromLeft (32));
@@ -218,6 +233,29 @@ public:
             const bool warning = state != State::generating && state != State::applied;
             text (g, compactText (osc), header, warning ? juce::Colour (kWarning)
                                                         : juce::Colour (kHeadingText), true);
+            return;
+        }
+        if (localExample)
+        {
+            const auto guide = juce::String ("SETTINGS > AI MAY PLAY THE KEYBOARD");
+            if (! canListen && header.getWidth() < 290)
+            {
+                text (g, "试听已关闭   SETTINGS", header.removeFromTop (19), kWarning, true, 11);
+                text (g, "AI MAY PLAY THE KEYBOARD", header, kWarning, false, 11);
+            }
+            else if (! canListen)
+            {
+                if (header.getWidth() >= 510)
+                    text (g, "OSC 1   波表相位弯曲", header.removeFromLeft (146), kHeadingText, true);
+                text (g, "试听已关闭   " + guide, header, kWarning, true, 12);
+            }
+            else
+            {
+                text (g, "OSC 1   波表相位弯曲", header.removeFromLeft (146), kHeadingText, true);
+                text (g, hint.isNotEmpty() ? hint : juce::String ("先试听，再应用"), header,
+                      hint.isEmpty() ? juce::Colour (kBodyText) : juce::Colour (kWarning), false, 12);
+            }
+            for (int i = 0; i < 4; ++i) drawRow (g, i);
             return;
         }
         const auto spec = "MIDI " + juce::String (note.midi) + "   ·   力度 "
@@ -314,13 +352,41 @@ private:
         auto r = lane (i);
         g.setColour (kBorder.withMultipliedAlpha (0.58f));
         g.fillRect (r.removeFromTop (1));
-        if (listening)
+        if (listening || (localExample && focusRow == i))
         {
-            g.setColour (accent().withAlpha (0.065f));
+            g.setColour (accent().withAlpha (listening ? 0.105f : 0.065f));
             g.fillRoundedRectangle (r.toFloat().expanded (5, 0), 4);
         }
         r.removeFromLeft (42);
         r.removeFromRight (widthOfApply() + 14);
+        if (localExample)
+        {
+            text (g, i ? row.name : juce::String ("原音"), r.removeFromLeft (48),
+                  i == focusRow ? accent() : juce::Colour (kHeadingText), true, 14);
+            if (r.getWidth() < 192)
+                text (g, row.change, r, kBodyText, false, 12);
+            else
+            {
+                text (g, row.change, r.removeFromLeft (108), kBodyText, false, 12);
+                auto plot = r.withSizeKeepingCentre (juce::jmin (320, r.getWidth() - 12), 30).toFloat();
+                juce::Path path;
+                for (size_t n = 0; n < row.wave.size(); ++n)
+                {
+                    const float x = plot.getX() + plot.getWidth() * (float) n / (row.wave.size() - 1);
+                    const float y = plot.getCentreY() - juce::jlimit (-1.f, 1.f, row.wave[n]) * 13.f;
+                    if (n == 0) path.startNewSubPath (x, y);
+                    else path.lineTo (x, y);
+                }
+                g.setColour (focusRow == i ? accent() : juce::Colour (kBodyText).withAlpha (0.72f));
+                g.strokePath (path, juce::PathStrokeType (1.5f, juce::PathStrokeType::beveled));
+            }
+            if (listening)
+            {
+                g.setColour (accent());
+                g.fillRect (10.f, (float) lane (i).getBottom() - 2, (float) lane (i).getWidth() * fraction, 2.f);
+            }
+            return;
+        }
         text (g, tag (i), r.removeFromLeft (42), i == 0 ? juce::Colour (kBodyText) : accent(), true);
         const auto preview = r.getWidth() < 270 ? Rect()
                              : r.removeFromRight (juce::jmin (240, r.getWidth() / 3));
@@ -356,13 +422,14 @@ private:
     {
         switch (state)
         {
-            case State::generating:  return osc + (localExample ? "  正在渲染本地示例…" : "  正在渲染两组候选…");
-            case State::applied:     return osc + "  已应用 " + tag (committing) + "  ·  "
+            case State::generating:  return osc + (localExample ? "  正在渲染三档波表…" : "  正在渲染两组候选…");
+            case State::applied:     if (localExample) return osc + "  已应用 · " + batch.rows[committing].name;
+                                     return osc + "  已应用 " + tag (committing) + "  ·  "
                                              + batch.rows[committing].name;
             case State::preset:      return "预设已切换，旧候选已失效";
             case State::conflict:    return osc + "  波表有后续编辑，撤销已跳过";
             case State::stale:       return osc + "  音色已改变，候选已过期";
-            case State::failed:      return "候选渲染失败，请重新渲染";
+            case State::failed:      return hint.isNotEmpty() ? hint : juce::String ("候选渲染失败，请重新渲染");
             case State::applyFailed: return "未能确认应用结果，请重新渲染";
             default:                 return {};
         }
@@ -382,30 +449,41 @@ private:
         const bool changed = lastHeight != height;
         lastHeight = height;
         const bool ready = state == State::ready;
-        const bool full = height == fullHeight;
+        const bool full = height >= fullHeight;
         canListen = full && permitted();
         if (ready && ! isTimerRunning()) startTimer (100);
         if (! ready) stopTimer();
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
         {
             auto& b = plays[i];
+            if (i == 3 && ! localExample)
+            {
+                b.setVisible (false);
+                applies[2].setVisible (false);
+                continue;
+            }
             const auto& row = batch.rows[i];
             b.transport = true;
             b.stopping = i == active;
             b.setVisible (full);
             b.setEnabled (ready && canListen);
-            b.setButtonText ((b.stopping ? "停止 " : "试听 ") + tag (i) + " " + row.name);
+            const auto label = localExample ? (i ? row.name : juce::String ("原音")) : tag (i) + " " + row.name;
+            b.setButtonText ((b.stopping ? "停止 " : "试听 ") + label);
             b.setTitle (b.getButtonText());
-            b.setTooltip (! canListen ? juce::String ("SETTINGS > AI MAY AUDITION 已关闭")
+            b.setTooltip (! canListen ? juce::String ("请在 SETTINGS 开启 AI MAY PLAY THE KEYBOARD")
+                                      : localExample ? b.getButtonText() + " · MIDI 60 · 2 s · 图示波表首帧"
                                       : b.getButtonText() + "\n" + row.change + "\n" + row.listenFor);
             if (i == 0) continue;
             auto& a = applies[i - 1];
             a.commit = true;
             a.setButtonText (state == State::applying && committing == i ? "应用中…" : "应用 " + tag (i));
-            a.setTitle (a.getButtonText());
+            if (localExample) a.setButtonText ("应用");
+            a.setTitle (localExample ? "应用 " + label : a.getButtonText());
             a.setVisible (full);
-            a.setEnabled (ready);
-            a.setTooltip ("只替换 OSC " + juce::String (slot + 1) + " 波表 · " + row.name);
+            a.setEnabled (ready && (! localExample || (canListen && heard[(size_t) i])));
+            a.setTooltip (localExample ? (a.isEnabled() ? juce::String ("追加 Wave Warp 并移除直流偏移，保留原有帧和调制")
+                                                       : juce::String ("先试听这一档"))
+                                       : "只替换 OSC " + juce::String (slot + 1) + " 波表 · " + row.name);
         }
         again.setVisible (height > 0 && state != State::generating);
         again.setEnabled (state != State::applying);
@@ -462,20 +540,23 @@ private:
         hint.clear();
         if (stopping) { update(); return; }
         active = i;
+        focusRow = i;
         const auto request = next (Action::play, i);
         if (update() && serial == request.serial) send (request);
     }
     void apply (int i)
     {
-        if (state != State::ready || i < 1 || i > 2 || ! onRequest || ! stopPreview()) return;
+        if (state != State::ready || i < 1 || i > (localExample ? 3 : 2) || ! onRequest) return;
+        if (localExample && (! permitted() || ! heard[(size_t) i])) return;
+        if (! stopPreview()) return;
         committing = i;
         const auto request = next (Action::apply, i);
         state = State::applying;
         if (update() && serial == request.serial) send (request);
     }
 
-    std::array<Button, 3> plays;
-    std::array<Button, 2> applies;
+    std::array<Button, 4> plays;
+    std::array<Button, 3> applies;
     Button again, cancel;
     Note note;
     Batch batch;
@@ -483,6 +564,8 @@ private:
     int slot = 0, active = -1, committing = -1, lastHeight = 0;
     std::uint64_t serial = 0;
     float fraction = 0;
+    std::array<bool, 4> heard {};
+    int focusRow = 2;
     bool canListen = false, localExample = false;
     juce::String hint;
 };

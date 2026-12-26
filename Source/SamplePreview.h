@@ -83,7 +83,7 @@ public:
     //  Playback then uses only this private buffer. A long audition never
     //  pins an engine BankRead across callbacks or borrows the editor's PCM.
     void setSource (const float* pcm, int length, double sourceRate,
-                    const osui::sampleedit::Edit* shape = nullptr, const float* right = nullptr)
+                    const osui::sampleedit::Edit* shape = nullptr, const float* right = nullptr, bool repeat = false)
     {
         ++sourceId_;
         takeGate();
@@ -97,6 +97,7 @@ public:
         //  The shape is copied with the audio and read on the audio thread, so
         //  moving a fade handle while the button is held cannot make the block
         //  half-old/half-new: the two are published together under the gate.
+        looping_ = repeat;
         shapeOn_ = shape != nullptr;
         shape_ = shape != nullptr ? *shape : osui::sampleedit::Edit();
         shapeGain_ = shapeOn_ ? shape_.levelGain() : 1.0f;
@@ -106,6 +107,24 @@ public:
         {
             pcm_.assign (pcm, pcm + length);
             if (right != nullptr) right_.assign (right, right + length);
+            if (looping_)
+            {
+                // Smooth a non-zero boundary on the private preview copy only.
+                // Keep the head and period intact. No per-wrap work or allocation.
+                const auto bridge = [length, sourceRate] (std::vector<float>& x)
+                {
+                    if (x.empty()) return;
+                    const int count = juce::jmin (length / 4, (int) std::lround (sourceRate * 0.001));
+                    const float head = x.front();
+                    for (int k = 0; k < count; ++k)
+                    {
+                        auto& v = x[(size_t) (length - count + k)];
+                        v += (head - v) * ((k + 1.0f) / count);
+                    }
+                };
+                bridge (pcm_);
+                bridge (right_);
+            }
             length_ = length;
             sourceRate_ = sourceRate;
         }
@@ -162,6 +181,10 @@ public:
     }
 
     bool isActive() const noexcept { return active_.load (std::memory_order_relaxed); }
+
+    // Audio thread only. Drop playback without waiting on the editor or
+    // releasing its PCM. A new press initialises its own cursor and envelope.
+    void interruptPlayback() noexcept { active_.store (false, std::memory_order_release); }
 
     //  0..1 across the slice this audition was given, published by the audio
     //  thread every block. The caller maps it into "where in the file" (see
@@ -253,8 +276,11 @@ private:
                 envelope_ = juce::jmin (1.0f, envelope_ + fadeIn);
             }
 
+            // Preserve fractional overshoot at the seam, including on rate conversion.
+            if (looping_ && position_ >= length_)
+                position_ = std::fmod (position_, (double) length_);
             const int index = (int) position_;
-            if (index >= last)
+            if (! looping_ && index >= last)
             {
                 //  The window ran out under the button. Stopping is the honest
                 //  answer: the file is over, not the gesture.
@@ -265,7 +291,8 @@ private:
 
             const float fraction = (float) (position_ - index);
             const float a = pcm[index];
-            const float b = pcm[index + 1];
+            const int next = index == last ? 0 : index + 1;
+            const float b = pcm[next];
             float value = (a + (b - a) * fraction) * envelope_ * kGain;
 
             if (shaped)
@@ -282,7 +309,7 @@ private:
             if (stereo != nullptr)
             {
                 const float r = stereo[index];
-                other = (r + (stereo[index + 1] - r) * fraction) * envelope_ * kGain;
+                other = (r + (stereo[next] - r) * fraction) * envelope_ * kGain;
                 if (right == nullptr) value = 0.5f * (value + other);
             }
 
@@ -295,6 +322,8 @@ private:
             position_ += step;
         }
 
+        if (looping_ && position_ >= length_)
+            position_ = std::fmod (position_, (double) length_);
         progress_.store (juce::jlimit (0.0f, 1.0f, (float) (position_ * invLength)),
                          std::memory_order_relaxed);
         peak_.store (loudest, std::memory_order_relaxed);
@@ -315,6 +344,7 @@ private:
     double position_ = 0.0;
     float envelope_ = 0.0f;
     bool releasing_ = false;
+    bool looping_ = false;
 
     //  The take's edit, or a default one. Copied under the gate with the audio;
     //  read on the audio thread only while the gate is held. shapeGain_ is

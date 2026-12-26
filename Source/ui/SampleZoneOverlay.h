@@ -83,10 +83,12 @@
 // both complete types here. One include, because that header already is the UI's
 // single point of contact with the engine.
 #include "Visualisers.h"
+#include "Audio/ZoneOffsets.h"
 
 namespace osui
 {
     class SampleZoneOverlay : public juce::Component,
+                              public juce::TooltipClient,
                               private juce::Timer,
                               private juce::ChangeListener,
                               private juce::KeyListener
@@ -99,6 +101,9 @@ namespace osui
               bar_ (keyboard_)
         {
             jassert (proc.engine().getKeyboardState() != nullptr);
+            keyboard_.setOctaveForMiddleC (SampleView::middleC);
+            addChildComponent (fine_);
+            addChildComponent (pan_);
 
             // ------------------------------------------------------------------
             //  The keyboard band is a real keyboard, not a picture of one.
@@ -239,6 +244,12 @@ namespace osui
             // stale. It stands down while a drag is in flight - see
             // timerCallback.
             startTimerHz (12);
+        }
+
+        void visibilityChanged() override
+        {
+            if (! isVisible()) { fine_.finish(); pan_.finish(); }
+            else resync (false);
         }
 
         ~SampleZoneOverlay() override
@@ -920,6 +931,12 @@ namespace osui
 
         void resized() override
         {
+            auto offsets = offsetArea();
+            fine_.setVisible (! offsets.isEmpty());
+            pan_.setVisible (! offsets.isEmpty());
+            fine_.setBounds (offsets.removeFromLeft (86));
+            pan_.setBounds (offsets.withTrimmedLeft (5));
+
             // The two child components are the whole of the bottom band - the
             // rest of the bands are painted - so this is where they get their
             // rectangles. Same rectangle for both: the handle is positioned by
@@ -1281,6 +1298,14 @@ namespace osui
             }
         }
 
+        juce::String getTooltip() override
+        {
+            const auto pos = getMouseXYRelative();
+            if (tableBand().contains (pos) && columnAt (pos) == kColGain)
+                return "Gain for this zone on played notes. Raw preview bypasses it.";
+            return {};
+        }
+
         // The cursor is the cheapest possible documentation of the map's three
         // gestures, and the only one that needs no text: resize at an edge, a
         // crosshair where a root can be dragged.
@@ -1430,6 +1455,171 @@ namespace osui
         }
 
     private:
+        // The header edits the selected zone only. Keep numbers, never a Zone&
+        // across writes: even one change publishes a replacement sample bank.
+        class OffsetField final : public juce::Component, public juce::SettableTooltipClient
+        {
+        public:
+            OffsetField (SampleZoneOverlay& owner, bool fine) : map_ (owner), fine_ (fine)
+            {
+                setComponentID (fine ? "zoneFine" : "zonePan");
+                setName (fine ? "Zone fine tune" : "Zone pan offset");
+                setWantsKeyboardFocus (true);
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            }
+
+            ~OffsetField() override { finish(); }
+
+            void refresh()
+            {
+                auto* s = map_.proc_.engine().getSample();
+                const int row = s ? s->selectedZone() : -1;
+                const int version = s ? s->getBankVersion() : -1;
+                if (row != row_ || version != version_) finish();
+                const bool loaded = s && row >= 0 && row < s->zoneCount() && s->zoneSampleLength (row) > 0;
+                const bool enabled = loaded && (map_.fine_.writing() || map_.pan_.writing() || ! map_.proc_.moduleEditBusy());
+                if (row == row_ && version == version_ && enabled == isEnabled() && loaded == loaded_) return;
+                row_ = row;
+                version_ = version;
+                loaded_ = loaded;
+                value_ = loaded ? (fine_ ? s->zone (row).fine_tune_cents : s->zone (row).pan_offset * 100.f) : 0.f;
+                setEnabled (enabled);
+                setMouseCursor (enabled ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+                setTooltip (! loaded ? "Load audio into this zone first."
+                           : ! enabled ? "Finish the current edit first."
+                           : fine_ ? "Zone tuning in cents, added to Tune. Drag vertically or use Left/Right. Double-click to reset. Play a key to hear it."
+                                   : "Zone pan offset, added to Pan. Drag vertically or use Left/Right. Double-click to reset. Play a key to hear it.");
+                repaint();
+            }
+
+            bool writing() const { return writing_; }
+
+            void finish()
+            {
+                armed_ = false;
+                if (writing_)
+                {
+                    writing_ = false;
+                    map_.proc_.endUndoGesture();
+                }
+            }
+
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                if (! e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || ! valid()) return;
+                armed_ = true;
+                start_ = value_;
+            }
+
+            void mouseDrag (const juce::MouseEvent& e) override
+            {
+                if (! armed_) return;
+                if (! valid()) { finish(); map_.resync (true); return; }
+                const int dy = e.getDistanceFromDragStartY();
+                if (! writing_ && std::abs (dy) < 2) return;
+                const float target = juce::jlimit (-100.f, 100.f, start_ - (float) dy);
+                if (target == value_) return;
+                if (! writing_)
+                {
+                    map_.proc_.beginUndoGesture();
+                    writing_ = true;
+                }
+                auto* s = map_.proc_.engine().getSample();
+                if (! valid() || ! s->setZoneOffsets (row_, fine_ ? target : s->zone (row_).fine_tune_cents,
+                                                     fine_ ? s->zone (row_).pan_offset : target / 100.f))
+                {
+                    finish();
+                    map_.resync (true);
+                    return;
+                }
+                // The rest of the map can follow at its normal 12 Hz. Avoid
+                // rebuilding every row on each pixel of an offset drag.
+                version_ = s->getBankVersion();
+                value_ = target;
+                repaint();
+            }
+
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                // JUCE sends mouseDoubleClick *after* mouseUp. Check the
+                // original press before a resync can retarget the reset.
+                const bool reset = armed_ && ! writing_ && e.getNumberOfClicks() == 2 && valid();
+                finish();
+                if (reset) commit (0);
+                else map_.resync (false);
+            }
+            bool keyPressed (const juce::KeyPress& key) override
+            {
+                if (writing_ || ! isEnabled()) return false;
+                if (key == juce::KeyPress::leftKey)  { commit (value_ - 1); return true; }
+                if (key == juce::KeyPress::rightKey) { commit (value_ + 1); return true; }
+                return false;
+            }
+
+            void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+            void mouseExit (const juce::MouseEvent&) override { repaint(); }
+            void focusGained (FocusChangeType) override { repaint(); }
+            void focusLost (FocusChangeType) override { finish(); repaint(); }
+            void visibilityChanged() override { if (! isShowing()) finish(); }
+            void enablementChanged() override { if (! isEnabled()) finish(); repaint(); }
+
+            void paint (juce::Graphics& g) override
+            {
+                ostheme::SectionScope scope (*this);
+                const bool hot = isEnabled() && (isMouseOverOrDragging() || hasKeyboardFocus (false));
+                const auto box = getLocalBounds().toFloat().reduced (.5f);
+                g.setColour (kWidgetBg.withAlpha (isEnabled() ? 1.f : .45f));
+                g.fillRoundedRectangle (box, 3);
+                g.setColour (hot ? juce::Colour (kAccentOsc.base) : kBodyText.withAlpha (isEnabled() ? .35f : .18f));
+                g.drawRoundedRectangle (box, 3, 1);
+                auto text = getLocalBounds().reduced (5, 0);
+                g.setFont (valueFont (10.f));
+                g.setColour (isEnabled() ? juce::Colour (kBodyText) : juce::Colour (kOffText));
+                g.drawText (fine_ ? "FINE" : "PAN", text.removeFromLeft (fine_ ? 26 : 23), juce::Justification::centredLeft);
+                const int n = juce::roundToInt (value_);
+                const auto v = fine_ ? (n > 0 ? "+" : "") + juce::String (n) + " ct"
+                                     : n == 0 ? juce::String ("C") : (n < 0 ? "L " : "R ") + juce::String (std::abs (n));
+                g.setFont (valueFont (11.5f));
+                g.setColour (isEnabled() ? juce::Colour (kAccentOsc.base) : juce::Colour (kOffText));
+                g.drawText (loaded_ ? v : "-", text, juce::Justification::centredRight, false);
+            }
+
+        private:
+            bool valid() const
+            {
+                auto* s = map_.proc_.engine().getSample();
+                return isEnabled() && loaded_ && s && row_ == map_.table_.selected && row_ == s->selectedZone()
+                    && version_ == s->getBankVersion() && (writing_ || ! map_.proc_.moduleEditBusy());
+            }
+
+            void commit (float target)
+            {
+                if (valid())
+                {
+                    auto* s = map_.proc_.engine().getSample();
+                    erra_sample::commitOffsets (map_.proc_, row_, version_, fine_ ? target : s->zone (row_).fine_tune_cents,
+                                               fine_ ? s->zone (row_).pan_offset : target / 100.f);
+                }
+                map_.resync (false);
+            }
+
+            SampleZoneOverlay& map_;
+            const bool fine_;
+            int row_ = -1, version_ = -1;
+            float value_ = 0, start_ = 0;
+            bool loaded_ = false, armed_ = false, writing_ = false;
+        };
+
+        // Keep the root and key range together at the right. Only the zone
+        // name truncates when space is tight; no table rows are sacrificed.
+        juce::Rectangle<int> offsetArea() const
+        {
+            auto info = titleBand().withRight (autoMapRect().getX()).reduced (kPad + 3, 0);
+            if (! compact_ || info.getWidth() < 222) return {};
+            if (info.getWidth() >= 368) info.removeFromRight (145);
+            return info.removeFromRight (160).reduced (0, 3);
+        }
+
         // ------------------------------------------------------------------
         //  Constants
         // ------------------------------------------------------------------
@@ -1541,6 +1731,8 @@ namespace osui
         // ------------------------------------------------------------------
         void resync (bool force)
         {
+            fine_.refresh();
+            pan_.refresh();
             auto* s = proc_.engine().getSample();
             if (s == nullptr)
             {
@@ -1644,6 +1836,8 @@ namespace osui
                 s->selectZone (index);
 
             table_.selected = index;
+            fine_.refresh();
+            pan_.refresh();
             // The band is a window on 128 keys, so a row whose zone is off the
             // visible octaves has to bring it back - otherwise selecting row 4
             // in the table leaves a keyboard showing row 1's root and no sign of
@@ -2854,17 +3048,20 @@ namespace osui
             auto info = band.withRight (autoMapRect().getX()).reduced (kPad + 3, 0);
             g.setColour (kHeadingText);
             g.setFont (valueFont (12.0f));
+            const auto offsets = offsetArea();
+            auto name = offsets.isEmpty() ? info : info.withRight (offsets.getX() - 6);
             if (titleHot_ != TitleHot::none)
             {
                 g.drawText (titleHot_ == TitleHot::autoMap ? "Distribute all ranges and roots evenly"
                             : titleHot_ == TitleHot::plus ? "Add an empty zone"
-                            : "Remove the selected zone", info, juce::Justification::centredLeft);
+                            : "Remove the selected zone", name, juce::Justification::centredLeft);
             }
             else if (juce::isPositiveAndBelow (table_.selected, table_.count()))
             {
                 const auto& z = table_.rows[(size_t) table_.selected];
-                auto range = info.removeFromRight (juce::jmin (160, info.getWidth() / 2));
-                g.drawText (z.name.isEmpty() ? "Unnamed zone" : z.name, info, juce::Justification::centredLeft);
+                auto range = offsets.isEmpty() ? name.removeFromRight (juce::jmin (160, name.getWidth() / 2))
+                                               : info.withLeft (offsets.getRight());
+                g.drawText (z.name.isEmpty() ? "Unnamed zone" : z.name, name, juce::Justification::centredLeft);
                 g.setFont (labelFont (12.0f));
                 g.drawText (noteLabel (z.lowKey) + " - " + noteLabel (z.highKey)
                             + "     Root " + noteLabel (z.root), range, juce::Justification::centredRight);
@@ -3650,6 +3847,7 @@ namespace osui
         //  Members
         // ------------------------------------------------------------------
         ErraSynthAudioProcessor& proc_;
+        OffsetField fine_ { *this, true }, pan_ { *this, false };
         sampleedit::ZoneTable table_;
         int bankVersion_ = -1;
 

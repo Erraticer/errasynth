@@ -134,12 +134,16 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         //  the zone map uses, so it cannot disagree with what the editor shows.
         Json rows = Json::array();
 
-        const bool ran = onMessageThread ([this, &rows]
+        // Return the identifiers of these exact rows, even during a bank change.
+        int bankVersion = -1, sampleVersion = -1;
+        const bool ran = onMessageThread ([this, &rows, &bankVersion, &sampleVersion]
             {
                 vital::Sample* sample = processor.engine().getSample();
                 if (sample == nullptr)
                     return;
 
+                bankVersion = sample->getBankVersion();
+                sampleVersion = sample->getVersion();
                 for (int z = 0; z < sample->zoneCount(); ++z)
                 {
                     const vital::Sample::Zone& zone = sample->zone (z);
@@ -156,6 +160,8 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
                     row["high"] = zone.high_key;
                     row["root"] = zone.root;
                     row["gain"] = zone.gain;
+                    row["fineTuneCents"] = zone.fine_tune_cents;
+                    row["panOffset"] = zone.pan_offset;
                     row["length"] = sample->zoneSampleLength (z);
                     row["rate"] = sample->zoneSampleRate (z);
                     rows.push_back (row);
@@ -172,22 +178,8 @@ juce::String ControlServer::handleSample (const Json& request, const Json& envel
         //  The table's republish counter. It is what distinguishes "one publish
         //  for the whole kit" from "one per row": N rows in and +1 here is S0
         //  working, +N is the setter loop S0 replaced.
-        int bankVersion = -1;
-        int sampleVersion = -1;
-        const bool read2 = onMessageThread ([this, &bankVersion, &sampleVersion]
-            {
-                if (vital::Sample* sample = processor.engine().getSample())
-                {
-                    bankVersion = sample->getBankVersion();
-                    sampleVersion = sample->getVersion();
-                }
-            });
-
-        if (read2)
-        {
-            b["bankVersion"] = bankVersion;
-            b["sampleVersion"] = sampleVersion;
-        }
+        b["bankVersion"] = bankVersion;
+        b["sampleVersion"] = sampleVersion;
 
         return reply (b, envelope);
     }

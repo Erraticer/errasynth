@@ -48,7 +48,7 @@
 
 using namespace errasynth_control;
 
-juce::String ControlServer::handleLibrary (const Json& request, const Json& envelope)
+juce::String ControlServer::handleLibrary (const Json& request, const Json& envelope, LocalAudition* local)
 {
     const std::string cmd = request.value ("cmd", std::string());
 
@@ -208,19 +208,23 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 return fail ("slot 0..2 required");
             const int slot = request["slot"].get<int>();
             Json table;
+            const bool warp = apply && local && local->warp;
+            auto& pending = warp ? local->ticket : pendingAudition;
             const Json* recipe = &request;
             if (apply)
             {
-                if (! pendingAudition.is_object() || pendingAudition.at ("slot") != slot
-                    || ! request.count ("auditionId") || request.at ("auditionId") != pendingAudition.at ("id"))
+                if (! pending.is_object() || pending.at ("slot") != slot
+                    || ! request.count ("auditionId") || request.at ("auditionId") != pending.at ("id"))
                     return fail ("unknown or superseded audition", "STALE_AUDITION");
-                const auto& recipes = pendingAudition.at ("recipes");
+                const auto& recipes = pending.at ("recipes");
                 if (! request.count ("index") || ! request.at ("index").is_number_integer()
                     || request.at ("index") < 1 || request.at ("index") > (int) recipes.size())
                     return fail ("choose a candidate index from the audition", "BAD_ARGUMENT");
                 recipe = &recipes.at (request.at ("index").get<int>() - 1);
             }
-            if (! wave_design::generate (*recipe, table))
+            if (warp)
+                table = erra_analysis::warpedTable (pending.at ("source"), recipe->at ("power").get<double>());
+            else if (! wave_design::generate (*recipe, table))
                 return fail ("expected 1..128 nonzero spectrum weights in [-1,1]; use frames=1 or endHarmonics with 2..256 frames");
             Json b;
             std::string generationError;
@@ -236,7 +240,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                     if (! guard.isLocked() || processor.isSuspended()) { busy = true; return; }
                     current.captureControls (src);
                     const double bpm = current.renderTempo (processor.uiBpm()).bpm;
-                    stale = pendingAudition.at ("guard") != erra_analysis::auditionGuard (
+                    stale = pending.at ("guard") != erra_analysis::auditionGuard (
                         current, sources, src.getPresetName(), juce::roundToInt (processor.getSampleRate()), bpm);
                     if (stale) return;
                 }
@@ -250,7 +254,7 @@ juce::String ControlServer::handleLibrary (const Json& request, const Json& enve
                 });
             })) return fail ("wavetable generation failed or timed out");
             if (busy) return fail ("instrument busy", "PATCH_BUSY");
-            if (apply) pendingAudition = nullptr;
+            if (apply) pending = nullptr;
             if (stale) return fail ("instrument changed; audition again", "STALE_AUDITION");
             if (! generationError.empty()) return fail (generationError);
             if (apply && ! b.is_null()) b["applied"] = true;
@@ -1064,7 +1068,7 @@ namespace
     catch (...) { return {}; }
 }
 
-juce::String ControlServer::editAiAsset (osai::TurnAssets& assets, const nlohmann::json& request)
+juce::String ControlServer::editAiAsset (osai::TurnAssets& assets, const nlohmann::json& request, LocalAudition* local)
 {
     juce::String result;
     const bool ran = onMessageThread ([&]
@@ -1091,7 +1095,8 @@ juce::String ControlServer::editAiAsset (osai::TurnAssets& assets, const nlohman
         }
         else key = "OSC " + std::to_string (1 + std::clamp (request.value ("slot", 0), 0, 2));
         const auto before = readAsset (processor, key);
-        result = dispatchLocal (request.dump());
+        result = local && local->warp ? handleLibrary (request, Json::object(), local)
+                                      : dispatchLocal (request.dump());
         const auto after = readAsset (processor, key);
         if (before && after && before->revision == after->revision && before->same (*after)) return;
         if ((before && after) || Json::parse (result.toStdString()).value ("ok", false))

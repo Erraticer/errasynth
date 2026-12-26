@@ -215,6 +215,45 @@ int main()
         }
     }
     std::puts ("PASS shared upsampled PCM, distinct native padding and loop mip routing");
+    // Long bypass starts *after* the voice is gone. The first echo may still
+    // be in the future, so a silent block alone cannot mark the chain idle.
+    for (bool delay : { false, true })
+    {
+        auto synth = std::make_unique<ErraSynthAudioProcessor>();
+        synth->setRateAndBufferSizeDetails (48000, 257);
+        synth->prepareToPlay (48000, 257);
+        CHECK (synth->setControlValue ("osc_1_random_phase", 0.f));
+        CHECK (synth->setControlValue ("env_1_release", .1f));
+        CHECK (synth->setControlValue (delay ? "delay_on" : "reverb_on", 1.f));
+        CHECK (synth->setControlValue (delay ? "delay_dry_wet" : "reverb_dry_wet", .8f));
+        CHECK (synth->setControlValue ("delay_sync", 0.f));
+        CHECK (synth->setControlValue ("delay_frequency", 1.f));
+        CHECK (synth->setControlValue ("reverb_decay_time", 1.f));
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> audio (2, 257);
+        auto block = [&] (bool direct = false) {
+            audio.clear();
+            if (direct) synth->processBlockBypassed (audio, midi);
+            else synth->processBlock (audio, midi);
+            midi.clear();
+            return audio.getMagnitude (0, 257);
+        };
+        for (int i = 0; i < 100; ++i) block();
+        midi.addEvent (juce::MidiMessage::noteOn (1, 57, .5f), 0);
+        for (int i = 0; i < 16; ++i) block();
+        midi.addEvent (juce::MidiMessage::noteOff (1, 57), 0);
+        for (int i = 0; i < 48; ++i) block();
+        CHECK (synth->engine().getEngine()->getNumActiveVoices() == 0);
+        if (delay) synth->getBypassParameter()->setValueNotifyingHost (1.f);
+        for (int i = 0; i < 6 * 48000; i += 257) CHECK (block (! delay) == 0.f);
+        if (delay) synth->getBypassParameter()->setValueNotifyingHost (0.f);
+        for (int i = 0; i < 48000; i += 257) CHECK (block() < 1.e-6f);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 57, .5f), 0);
+        block();
+        CHECK (block() > 1.e-5f);
+        synth->releaseResources();
+    }
+    std::puts ("PASS idle instrument bypass retires delay and reverb history");
 
     {
         using Sample = vital::Sample;
@@ -489,6 +528,112 @@ int main()
         for (auto& reader : readers) reader.join();
         CHECK (bad.load() == 0);
         std::puts ("PASS four concurrent bank readers, analysis and state capture during 512 replacements");
+    }
+    // A bypassed instrument must hear releases without replaying attacks.
+    // Check the parameter and JUCE entry points with the real voice queue.
+    for (bool direct : { false, true })
+    {
+        using Midi = juce::MidiMessage;
+        auto p = std::make_unique<ErraSynthAudioProcessor>();
+        p->setRateAndBufferSizeDetails (48000, 257);
+        p->prepareToPlay (48000, 257);
+        CHECK (p->setControlValue ("mpe_enabled", 0.f));
+        auto& engine = *p->engine().getEngine();
+        auto* bypass = p->getBypassParameter();
+        CHECK (bypass != nullptr);
+        juce::AudioBuffer<float> audio (2, 257);
+        juce::MidiBuffer midi;
+        auto block = [&] (bool muted) {
+            audio.clear();
+            if (muted) audio.setSample (1, 256, 1.f);
+            if (direct && muted) p->processBlockBypassed (audio, midi);
+            else p->processBlock (audio, midi);
+            midi.clear();
+            return audio.getMagnitude (0, 257);
+        };
+        for (int cc : { 0, 64, 66, 120, 123 })
+        {
+            midi.addEvent (Midi::noteOn (2, 57, .5f), 0);
+            block (false);
+            CHECK (block (false) > 1.e-5f);
+            if (cc == 64 || cc == 66)
+            {
+                midi.addEvent (Midi::controllerEvent (2, cc, 127), 0);
+                block (false);
+                midi.addEvent (Midi::noteOff (2, 57), 0);
+                block (false);
+            }
+            if (! direct) bypass->setValueNotifyingHost (1.f);
+            midi.addEvent (Midi::noteOn (3, 64, .5f), 1);
+            midi.addEvent (cc ? Midi::controllerEvent (2, cc, 0) : Midi::noteOff (2, 57), 256);
+            CHECK (block (true) == 0.f);
+            CHECK (engine.getNumPressedNotes() == 0);
+            if (cc == 0 || cc == 123)
+                CHECK (! p->engine().getKeyboardState()->isNoteOn (2, 57));
+            for (int i = 0; i < 100; ++i) CHECK (block (true) == 0.f);
+            CHECK (engine.getNumActiveVoices() == 0);
+            if (! direct) bypass->setValueNotifyingHost (0.f);
+            CHECK (block (false) < 1.e-6f);
+        }
+        midi.addEvent (Midi::noteOn (2, 57, .5f), 0);
+        midi.addEvent (Midi::noteOn (3, 57, .5f), 1);
+        block (false);
+        if (! direct) bypass->setValueNotifyingHost (1.f);
+        midi.addEvent (Midi::noteOn (2, 57, (juce::uint8) 0), 128);
+        CHECK (block (true) == 0.f && engine.getNumPressedNotes() == 1);
+        for (int i = 0; i < 100; ++i) CHECK (block (true) == 0.f);
+        std::vector<float> preview (2048, .5f);
+        p->previewTranscribeSegment (preview.data(), (int) preview.size(), 48000.);
+        p->engine().getKeyboardState()->noteOn (4, 65, .5f);
+        CHECK (block (true) == 0.f && p->samplePreviewPhase() < 0.f);
+        if (! direct) bypass->setValueNotifyingHost (0.f);
+        CHECK (block (false) > 1.e-5f && engine.getNumActiveVoices() == 1);
+        midi.addEvent (Midi::noteOff (3, 57), 0);
+        for (int i = 0; i < 100; ++i) block (false);
+        CHECK (engine.getNumActiveVoices() == 0);
+        p->releaseResources();
+    }
+    std::puts ("PASS bypass release, pedals, panic, preview and independent held keys");
+    // A killed SIMD neighbour can still have a non-zero envelope the next
+    // time its group runs. Compare actual audio, not just the voice count.
+    {
+        using Midi = juce::MidiMessage;
+        auto attack = [] (bool panic, bool bypass, bool mpe, int pitch) {
+            auto p = std::make_unique<ErraSynthAudioProcessor>();
+            p->setRateAndBufferSizeDetails (48000, 256);
+            p->prepareToPlay (48000, 256);
+            p->setControlValue ("osc_1_random_phase", 0.f);
+            p->setControlValue ("mpe_enabled", mpe ? 1.f : 0.f);
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            auto block = [&] (bool muted) {
+                audio.clear();
+                if (muted) p->processBlockBypassed (audio, midi);
+                else p->processBlock (audio, midi);
+                midi.clear();
+            };
+            for (int i = 0; i < 32; ++i) block (false);
+            if (panic) midi.addEvent (Midi::noteOn (2, 57, .5f), 0);
+            for (int i = 0; i < 32; ++i) block (false);
+            if (panic)
+                for (int i = 0; i < 2; ++i)
+                    midi.addEvent (Midi::allSoundOff (2), 255);
+            block (bypass);
+            midi.addEvent (Midi::noteOn (mpe ? 3 : 2, pitch, .5f), 0);
+            block (false);
+            const float peak = audio.getMagnitude (0, 256);
+            p->releaseResources();
+            return peak;
+        };
+        for (bool mpe : { false, true })
+        {
+            const int pitch = mpe ? 60 : 57;
+            const float reference = attack (false, false, mpe, pitch);
+            CHECK (reference > 1.e-5f);
+            for (bool bypass : { false, true })
+                CHECK (std::abs (attack (true, bypass, mpe, pitch) - reference) < .0001f);
+        }
+        std::puts ("PASS repeated CC120 leaves no retired voice in the next attack");
     }
     // A host can probe the instrument with a regular note on the MPE
     // master and follow it with All Notes Off rather than a Note Off.
@@ -1039,6 +1184,59 @@ int main()
         }
         CHECK (active);
         std::puts ("PASS Serum 2 modulation active before first audio block");
+    }
+    {
+        // A muted oscillator must never start at the init patch's level.
+        // Check the rendered output as well as the target and the smoother.
+        auto source = std::make_unique<ErraSynthAudioProcessor>();
+        source->setRateAndBufferSizeDetails (48000, 64);
+        source->prepareToPlay (48000, 64);
+        CHECK (source->setControlValue ("osc_1_on", 1.f));
+        CHECK (source->setControlValue ("osc_1_level", 0.f));
+        CHECK (source->setControlValue ("osc_1_random_phase", 0.f));
+        CHECK (source->setControlValue ("env_1_attack", 0.f));
+        CHECK (source->setControlValue ("filter_1_cutoff", 75.f));
+        juce::TemporaryFile preset (".errasynth");
+        CHECK (source->savePreset (preset.getFile()));
+        juce::MemoryBlock state;
+        source->getStateInformation (state);
+        CHECK (state.getSize() > 0);
+        for (int mode : { 0, 1, 2 })
+        {
+            auto trial = std::make_unique<ErraSynthAudioProcessor>();
+            auto restore = [&] { trial->setStateInformation (state.getData(), (int) state.getSize()); };
+            if (mode == 2) restore();
+            trial->setRateAndBufferSizeDetails (48000, 64);
+            trial->prepareToPlay (48000, 64);
+            if (mode == 1) restore();
+            if (mode == 0) CHECK (trial->importPreset (preset.getFile()));
+            auto& controls = trial->engine().getControls();
+            auto* level = controls.at ("osc_1_level");
+            CHECK (level->value() == 0.f);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+            juce::AudioBuffer<float> audio (2, 64);
+            auto render = [&] {
+                audio.clear();
+                trial->processBlock (audio, midi);
+                midi.clear();
+            };
+            for (int block = 0; block < 8; ++block)
+            {
+                render();
+                CHECK (audio.getMagnitude (0, 64) < 1.e-6f);
+            }
+            CHECK (controls.at ("filter_1_cutoff")->output()->buffer[0][0] == 75.f);
+            auto* lane = trial->findBridge ("osc_1_level");
+            CHECK (lane);
+            lane->setValue (0.8f);
+            render();
+            const auto moving = level->output()->buffer[0][0];
+            CHECK (moving > 0.f && moving < level->value());
+            for (int block = 0; block < 32; ++block) render();
+            CHECK (audio.getMagnitude (0, 64) > 1.e-5f);
+        }
+        std::puts ("PASS silent oscillator on immediate import and both host restores, live automation still ramps");
     }
     auto processor = std::make_unique<ErraSynthAudioProcessor>();
     auto& p = *processor;

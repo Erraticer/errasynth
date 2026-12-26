@@ -3159,7 +3159,7 @@ public:
        #if ! ERRA_FX_ONLY
         addAndMakeVisible (waveExample_);
         waveExample_.setComponentID ("waveExample");
-        waveExample_.setTooltip ("用两组固定谐波对比 OSC 1，无需连接模型。也可在对话中要求对比两版波表。");
+        waveExample_.setTooltip ("对比当前 OSC 1 波表的三档相位弯曲，保留原有帧和调制。无需连接模型。");
         waveExample_.onClick = [this]
         {
             if (! stopping_ && ! isThreadRunning())

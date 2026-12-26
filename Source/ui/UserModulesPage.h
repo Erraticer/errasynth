@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ControlWidgets.h"
+#include "ValueEntry.h"
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"
 #include "NeuStyle.h"
@@ -17,6 +18,7 @@
 #include "PluginProcessor.h"
 #include "wasm_module_chain.h"
 #include "usermod/ModuleEdits.h"
+#include "TidePanel.h"
 
 // ============================================================================
 //  USER MODULES — the tab where a patch can be extended with DSP the engine did
@@ -241,8 +243,16 @@ namespace osui
                 "factory modules of the same name.");
             addAndMakeVisible (availableButton_);
 
-            refreshButton_.onClick = [this] { scanModulesDir(); };
-            refreshButton_.setTooltip ("Rescan factory and user modules.");
+            refreshButton_.onClick = [this]
+            {
+                scanModulesDir();
+                // Reload sidecars for the current rack without reloading DSP,
+                // reseeding existing slots or changing the chain order.
+                const auto scroll = viewport_.getViewPosition();
+                rebuild();
+                viewport_.setViewPosition (scroll);
+            };
+            refreshButton_.setTooltip ("Rescan factory and user modules and refresh rack layouts.");
             addAndMakeVisible (refreshButton_);
 
             faustGuide_.setComponentID ("faustGuide");
@@ -422,6 +432,8 @@ namespace osui
             area.removeFromTop (osui::metrics::kGapHair);
 
             viewport_.setBounds (area);
+            for (auto& card : cards_)
+                card->fitPanelToViewport (viewport_.getHeight());
             content_.setSize (juce::jmax (100, viewport_.getMaximumVisibleWidth()),
                               juce::jmax (viewport_.getHeight(), contentHeight()));
 
@@ -665,7 +677,62 @@ namespace osui
                     return;
                 }
 
+                // ControlKnob remembers the first press for a double click. Never
+                // let that snapshot contain an instantaneous LFO value.
+                if (e.mods.isLeftButtonDown() && e.getNumberOfClicks() <= 1 && hasActiveModulation())
+                    setValue (baseValue(), juce::dontSendNotification);
                 ControlKnob::mouseDown (e);
+            }
+
+            // The shared value plate edits module units. The engine parameter
+            // behind this knob is only a normalised slot, with a different init.
+            void bindEntry (const errasynth::UserParamInfo& p, std::function<void (float)> write)
+            {
+                setName (juce::String (p.label.empty() ? p.address : p.label));
+                auto reset = [this, init = p.init, write]
+                {
+                    setValue (init, juce::dontSendNotification);
+                    write (init); // also when the modulated dial already shows init
+                };
+                auto open = [this, init = p.init, reset, write]
+                {
+                    auto* entry = findValueEntry (*this);
+                    if (entry == nullptr)
+                    {
+                        reset(); // card-only hosts without an editor overlay
+                        return;
+                    }
+
+                    const auto range = getNormalisableRange();
+                    auto text = [this] (double v)
+                    {
+                        return juce::String (v, juce::jlimit (0, 6, getNumDecimalPlacesToDisplay()));
+                    };
+                    ValueEntry::Spec spec;
+                    spec.name = getName();
+                    spec.text = text (range.snapToLegalValue (baseValue()));
+                    spec.range = text (range.start) + " - " + text (range.end);
+                    spec.fallback = "default " + text (init);
+                    spec.accent = entryAccent();
+
+                    juce::Component::SafePointer<SlotKnob> safe (this);
+                    entry->openFor (*this, spec,
+                        [safe, write, range] (const juce::String& input)
+                        {
+                            const double v = input.getDoubleValue();
+                            if (! safe || ! std::isfinite (v)) return;
+                            const double value = range.snapToLegalValue (v);
+                            safe->setValue (value, juce::dontSendNotification);
+                            write ((float) value);
+                        },
+                        [range] (double v, int steps)
+                        {
+                            return range.snapToLegalValue (v + steps * range.interval);
+                        },
+                        [safe, reset] { if (safe) reset(); }, [] {});
+                };
+                setEntryRequestHandler (open);
+                setValueEntryRequests (open, reset);
             }
 
             // What the dial shows, in the module's own range: the value the module
@@ -2785,6 +2852,7 @@ namespace osui
             }
 
             int meterIndex() const { return index_; }
+            void setDisplayName (const juce::String& name) { displayName_ = name; }
 
             // Called on the page's 12 Hz tick.
             //
@@ -2859,93 +2927,68 @@ namespace osui
             }
 
         private:
+            juce::String displayName_;
+            juce::String caption (const errasynth::UserMeterInfo& m) const
+            {
+                return (displayName_.isEmpty() ? juce::String (m.label) : displayName_).toUpperCase();
+            }
+
             // A horizontal meter reads left to right, with its name at the left
             // and its number at the right: the bar in the middle is the part
             // that changes, so it gets the room.
             void paintHorizontal (juce::Graphics& g, juce::Rectangle<float> r,
                                   const errasynth::UserMeterInfo& m, float t)
             {
-                //  ★ Narrow column (a band of five or more meters): the three
-                //    zones do not fit, so the same three things are stacked -
-                //    name and number on one line, bar full width underneath.
-                //    Nothing is dropped: a bar with no number is a coloured
-                //    sliver, which is the very thing the old two-column band
-                //    existed to avoid.  See kStackBelow.
-                if (r.getWidth() < kStackBelow)
+                const auto label = caption (m);
+                const auto font = osui::labelFont (9.5f);
+                const auto digits = osui::valueFont (10.0f);
+                const auto text = readoutText (m);
+                const int labelW = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, label)) + 2;
+                const int valueW = (int) std::ceil (osui::tabularWidth (text, digits)) + 2;
+
+                // Reserve the complete reading first. Switch the entire strip
+                // to the stacked layout if the actual caption cannot fit.
+                auto area = r.toNearestInt().reduced (7, 0);
+                const int nameW = juce::jmin (92, int (r.getWidth() * 0.34f)) - 14;
+                const int numW = juce::jmax (valueW, juce::jmin (68, int (r.getWidth() * 0.22f)) - 7);
+                juce::Rectangle<int> name, number, bar;
+                if (r.getWidth() >= kStackBelow && labelW <= nameW
+                    && area.getWidth() >= nameW + numW + 48)
                 {
-                    auto area = r.reduced (7.0f, 5.0f);
-                    auto head = area.removeFromTop (12.0f);
-
-                    const auto numFont = osui::valueFont (10.0f);
-                    const auto text    = readoutText (m);
-                    const int  numW    = (int) std::ceil (osui::tabularWidth (text, numFont));
-
-                    //  Placed from the right first: if only one of the two fits,
-                    //  the reading stays.  The number is what makes a strip a
-                    //  readout; the name can be looked up in the module.
-                    if (numW > 0 && numW + 6 < head.getWidth())
+                    name = area.removeFromLeft (nameW);
+                    number = area.removeFromRight (numW);
+                    bar = area.withTrimmedLeft (9).withTrimmedRight (2).reduced (0, 6);
+                }
+                else
+                {
+                    area.reduce (0, 4);
+                    auto head = area.removeFromTop (12);
+                    if (labelW + valueW + 4 > head.getWidth() && area.getHeight() >= 20)
                     {
-                        g.setColour (osui::kHeadingText);
-                        osui::drawTabular (g, text, head.removeFromRight (numW).toNearestInt(),
-                                           numFont, juce::Justification::centredRight);
+                        name = head;
+                        number = area.removeFromTop (12);
                     }
-
-                    if (head.getWidth() > 12.0f)
+                    else
                     {
-                        //  Same ink and case as the wide layout's name zone -
-                        //  the column got narrower, the rank did not change.
-                        g.setColour (osui::kBodyText);
-                        g.setFont (osui::labelFont (9.5f));
-                        g.drawText (juce::String (m.label).toUpperCase(), head.toNearestInt(),
-                                    juce::Justification::centredLeft, false);
+                        number = head.removeFromRight (valueW);
+                        name = head.withTrimmedRight (juce::jmin (4, head.getWidth()));
                     }
-
-                    fillBar (g, area.reduced (0.0f, 4.0f), t);
-                    return;
+                    bar = area.reduced (0, 2);
                 }
 
-                const float nameW = juce::jmin (r.getWidth() * 0.34f,
-                                                juce::jmax (44.0f, 92.0f));
-                const float numW  = juce::jmin (r.getWidth() * 0.22f, 68.0f);
-
-                auto area     = r;
-                auto nameArea = area.removeFromLeft (nameW).reduced (7.0f, 0.0f);
-                auto numArea  = area.removeFromRight (numW);
-                auto bar      = area.reduced (2.0f, 6.0f);
-
-                if (nameArea.getWidth() > 12.0f)
+                g.setColour (osui::kHeadingText);
+                if (valueW <= number.getWidth())
+                    osui::drawTabular (g, text, number, digits, juce::Justification::centredRight);
+                else if (! number.isEmpty())
                 {
-                    //  A meter is read at a glance, and its label is what says
-                    //  which meter. 0.55 of kBodyText put it at 2.5:1, so the row
-                    //  of strips read as bars with grey noise above them.
-                    //
-                    //  ★ The plate decides the ink, and this plate is the deepest
-                    //    one in the page: kFieldBgDeep #d0d7e4. On it kOffText is
-                    //    3.90:1 - the "quiet" token is under the floor here, so
-                    //    the label takes kBodyText (5.11) and the *rank* is said
-                    //    by type instead: upper case, 9.5 Regular, above a heavy
-                    //    number. Same rule as the AI page's three inks.
-                    g.setColour (osui::kBodyText);
-                    g.setFont (osui::labelFont (9.5f));
-                    g.drawText (juce::String (m.label).toUpperCase(), nameArea.toNearestInt(),
-                                juce::Justification::centredLeft, false);
+                    g.setFont (digits);
+                    g.drawFittedText (text, number, juce::Justification::centredRight, 1);
                 }
-
-                fillBar (g, bar, t);
-
-                if (numArea.getWidth() > 24.0f)
-                {
-                    //  The reading in the value ink, at one advance per figure:
-                    //  this number is rewritten twelve times a second, and
-                    //  MiSans's digits are proportional, so a left edge that
-                    //  moves with every tick is a number that shivers. Same
-                    //  treatment as a dial's readout (ControlCells) - and the
-                    //  same split: label in bodyText, value in headingText.
-                    g.setColour (osui::kHeadingText);
-                    const auto font = osui::valueFont (10.0f);
-                    osui::drawTabular (g, readoutText (m), numArea.toNearestInt(), font,
-                                       juce::Justification::centredRight);
-                }
+                g.setColour (osui::kBodyText);
+                g.setFont (font);
+                if (! name.isEmpty())
+                    g.drawText (label, name, juce::Justification::centredLeft, true);
+                fillBar (g, bar.toFloat(), t);
             }
 
             //  The bar itself, in both layouts: a left-to-right gradient from
@@ -2981,7 +3024,7 @@ namespace osui
                     //  job, so it takes the same ink rather than a third weight.
                     g.setColour (osui::kBodyText);
                     g.setFont (osui::labelFont (8.5f));
-                    g.drawText (juce::String (m.label).toUpperCase(), nameRow.toNearestInt(),
+                    g.drawText (caption (m), nameRow.toNearestInt(),
                                 juce::Justification::centred, false);
                     bar.removeFromTop (2.0f);
                 }
@@ -3288,11 +3331,14 @@ namespace osui
                 //   moves, which is never what that gesture meant.  It comes out
                 //   of the grid and goes to the header, where a two-state
                 //   parameter belongs, and the grid is left as eight dials.
-                bypassParam_ = findBypassParameter();
+                // Resolve once: allocation, meter ownership and layout must all
+                // see the same sidecar, even during a disk refresh.
+                const auto layout = readLayout();
+                bypassParam_ = tide_ ? -1 : findBypassParameter();
 
                 //  ★ 必须在建旋钮**之前**：sidecar 里声明成琴键的参数不能再占一个
                 //    旋钮格位，否则同一批参数会以两种样子同时出现在卡片上。
-                preScanWidgets();
+                preScanWidgets (layout);
 
                 if (bypassParam_ >= 0)
                 {
@@ -3385,14 +3431,14 @@ namespace osui
                 //    表头序号 —— sidecar 按名字摆位的映射一位不动）。
                 {
                     const int meterCount = (int) host_.meters().size();
-                    const auto taken = vizMeterNames();
+                    const auto taken = vizMeterNames (layout);
 
                     meterWidgets_.reserve ((size_t) meterCount);
                     for (int i = 0; i < meterCount; ++i)
                     {
                         const auto& m = host_.meters()[(size_t) i];
 
-                        if (taken.contains (juce::String (m.label))
+                        if (tide_ || taken.contains (juce::String (m.label))
                             || taken.contains (juce::String (m.address)))
                         {
                             meterWidgets_.push_back (nullptr);
@@ -3413,7 +3459,7 @@ namespace osui
                 // parameter names to cells, so every cell has to exist first.
                 // No `<name>.ui.json` = this returns immediately and the card
                 // is the card it was built as.
-                loadCanvasLayout();
+                loadCanvasLayout (layout);
             }
 
             // ---- the frame --------------------------------------------------------
@@ -3436,7 +3482,7 @@ namespace osui
             void resized() override
             {
                 auto area = getLocalBounds().reduced (osui::metrics::kPageEdgeX,
-                                                      osui::metrics::kPageEdgeY);
+                                                      tide_ ? kPanelInset : osui::metrics::kPageEdgeY);
 
                 auto header = area.removeFromTop (kHeaderH);
                 remove_.setBounds (header.removeFromRight (72).reduced (0, 1));
@@ -3462,7 +3508,7 @@ namespace osui
                     warning_.setBounds (area.removeFromBottom (kWarnH));
                 }
 
-                area.removeFromTop (kHeaderGap);
+                area.removeFromTop (tide_ ? kPanelInset : kHeaderGap);
 
                 // ★ The meter band comes off the bottom of the content area
                 //   *before* anything else is laid out, so the dials and the
@@ -3519,6 +3565,8 @@ namespace osui
                 if (canvasActive_)
                 {
                     rebuildCanvasCells (area);
+                    if (tide_)
+                        tide_->setBounds (canvasRectOf (area, tideRect_));
 
                     //  Pictures take their rectangles from the same conversion
                     //  the dials use, so a logo declared at 0.67..1.00 lines up
@@ -3612,9 +3660,12 @@ namespace osui
                     // keeps kCaptionH whatever the cell's height is, because a
                     // canvas may hand a dial a taller cell and the name must
                     // not grow with it.
+                    // Avoid turning wide blank margins into modulation targets.
+                    if (tide_ && cell.getWidth() > cell.getHeight() + 24)
+                        cell = cell.withSizeKeepingCentre (cell.getHeight() + 24, cell.getHeight());
                     const int capH = juce::jmin (kCaptionH, juce::jmax (0, cell.getHeight() - 8));
                     knobs_[(size_t) c]->setBounds (cell.removeFromTop (cell.getHeight() - capH)
-                                                       .reduced (kCellPad, 2));
+                                                       .reduced (kCellPad, tide_ ? 1 : 2));
                     captions_[(size_t) c]->setBounds (cell);
                 }
 
@@ -3834,7 +3885,7 @@ namespace osui
                 knob.setRange ((double) p.min, (double) p.max,
                                (double) juce::jmax (1e-6f, p.step));
                 knob.setValue ((double) host_.pendingValue (param), juce::dontSendNotification);
-                knob.setDoubleClickReturnValue (true, (double) p.init);
+                knob.bindEntry (p, [this, param] (float v) { writeModuleParam (proc_, host_, param, v); });
                 //  Same as the bypass switch above: no slot name.  A number
                 //  that no longer matches the card's position is noise, and the
                 //  user never typed it anywhere.
@@ -3918,6 +3969,8 @@ namespace osui
                 for (auto& k : knobs_)
                     if (auto* slot = dynamic_cast<SlotKnob*> (k.get()))
                         slot->refreshConnections();
+                for (auto& knob : canvasSlotKnobs_)
+                    knob->refreshConnections();
 
                 // ★★ 每个旋钮这一拍显示什么、要不要把 base 推回模块。
                 //
@@ -5684,19 +5737,33 @@ namespace osui
             //  ★ 键叫 `reads` 而不是 `meter`：`meter` 在 canvas 里已经是
             //    "把某条表头摆到某个矩形"（见 loadCanvasLayout 里那段），
             //    一个名字两种含义迟早出事。
-            juce::StringArray vizMeterNames() const
+            juce::var readLayout()
+            {
+                const auto file = juce::File (juce::String (host_.sourcePath())).withFileExtension ("ui.json");
+                if (! file.existsAsFile())
+                    return {};
+                juce::var root;
+                const auto err = juce::JSON::parse (file.loadFileAsString(), root);
+                if (err.failed())
+                {
+                    moddrag::trace ("canvas      " + file.getFileName()
+                                        + " parse failed: " + err.getErrorMessage());
+                    return {};
+                }
+                const auto panel = root.getProperty ("erraPanel", juce::var());
+                tide_ = TidePanel::create (proc_, host_, panel);
+                if (! tide_)
+                    return root;
+
+                auto title = panel["title"].toString().trim();
+                if (title.isEmpty()) title = root["displayName"].toString().trim();
+                if (title.isNotEmpty()) title_.setText (title, juce::dontSendNotification);
+                return panel;
+            }
+
+            juce::StringArray vizMeterNames (const juce::var& root) const
             {
                 juce::StringArray names;
-
-                const juce::File file = juce::File (juce::String (host_.sourcePath()))
-                                            .withFileExtension ("ui.json");
-                if (! file.existsAsFile())
-                    return names;
-
-                juce::var root;
-                if (juce::JSON::parse (file.loadFileAsString(), root).failed())
-                    return names;
-
                 const auto itemsVar = root.getProperty ("canvas", juce::var())
                                           .getProperty ("items", juce::var());
                 if (! itemsVar.isArray())
@@ -5713,19 +5780,9 @@ namespace osui
                 return names;
             }
 
-            void preScanWidgets()
+            void preScanWidgets (const juce::var& root)
             {
                 widgetParams_.clear();
-
-                const juce::File file = juce::File (juce::String (host_.sourcePath()))
-                                            .withFileExtension ("ui.json");
-                if (! file.existsAsFile())
-                    return;
-
-                juce::var root;
-                if (juce::JSON::parse (file.loadFileAsString(), root).failed())
-                    return;
-
                 const auto itemsVar = root.getProperty ("canvas", juce::var())
                                           .getProperty ("items", juce::var());
                 if (! itemsVar.isArray())
@@ -5863,21 +5920,19 @@ namespace osui
                 juce::Rectangle<float> rect;       // 0..1 of the content area
             };
 
-            void loadCanvasLayout()
+            void loadCanvasLayout (const juce::var& root)
             {
-                const juce::File file = juce::File (juce::String (host_.sourcePath()))
-                                            .withFileExtension ("ui.json");
-                if (! file.existsAsFile())
-                    return;
+                const auto file = juce::File (juce::String (host_.sourcePath())).withFileExtension ("ui.json");
 
-                juce::var root;
-                const auto err = juce::JSON::parse (file.loadFileAsString(), root);
-                if (err.failed())
+                // Optional UI-only aliases. Keep discovery, lookup, routing and
+                // state tied to the original module and meter identifiers.
+                auto alias = [] (const juce::var& obj)
                 {
-                    moddrag::trace ("canvas      " + file.getFileName()
-                                        + " parse failed: " + err.getErrorMessage());
-                    return;
-                }
+                    const auto v = obj.getProperty ("displayName", juce::var());
+                    return v.isString() ? v.toString().trim() : juce::String();
+                };
+                if (auto name = alias (root); name.isNotEmpty())
+                    title_.setText (name, juce::dontSendNotification);
 
                 const auto canvasVar = root.getProperty ("canvas", juce::var());
                 if (! canvasVar.isObject())
@@ -6045,6 +6100,7 @@ namespace osui
                                 over.isString() && over.toString().isNotEmpty())
                                 text = over.toString();
 
+                            knob->setName (text);
                             auto caption = std::make_unique<juce::Label>();
                             caption->setText (text, juce::dontSendNotification);
                             caption->setFont (osui::labelFont (11.5f));
@@ -6132,6 +6188,13 @@ namespace osui
                     //    不画半条曲线 —— 那样看着像"模块坏了"。
                     if (itemVar.hasProperty ("viz"))
                     {
+                        if (tide_)
+                        {
+                            tideRect_ = frac;
+                            addAndMakeVisible (*tide_);
+                            tide_->toBack();
+                            continue;
+                        }
                         const juce::String styleName =
                             itemVar.getProperty ("style", juce::var()).toString().trim();
                         const juce::String want =
@@ -6285,6 +6348,8 @@ namespace osui
                         }
 
                         canvasMeterRects_[(size_t) mi] = frac;
+                        if (auto* widget = meterWidgets_[(size_t) mi].get())
+                            widget->setDisplayName (alias (itemVar));
                         continue;
                     }
 
@@ -6304,6 +6369,12 @@ namespace osui
                         continue;
                     }
 
+                    if (tide_)
+                    {
+                        const auto text = tide_->caption (want);
+                        captions_[(size_t) c]->setText (text, juce::dontSendNotification);
+                        knobs_[(size_t) c]->setName (text);
+                    }
                     CanvasItem it;
                     it.cell = c;
                     it.rect = frac;
@@ -6518,8 +6589,20 @@ namespace osui
             // picture, a meter strip, room to breathe) - `rows` in the sidecar.
             // Still arithmetic: a clamped declared number, never a rectangle
             // read back from a live layout (see the ★ above).
+            // Keep both ends of the scrolled rack readable. At the standard
+            // 277 px viewport this leaves 265 px plus a 6 px gap per card.
+            void fitPanelToViewport (int height)
+            {
+                if (tide_)
+                    panelBodyH_ = juce::jlimit (234, 4 * kCellH, height - 2 * metrics::kPanelGap
+                                                - kHeaderH - 3 * kPanelInset);
+            }
+
             int getCardHeight() const
             {
+                if (tide_)
+                    return panelBodyH_ + kHeaderH + 3 * kPanelInset
+                         + (hasWarnings_ ? kWarnGap + kWarnH : 0);
                 const int rows = canvasActive_ ? canvasRows_ : cardRows();
                 return osui::metrics::kPageEdgeY * 2 + kHeaderH + kHeaderGap
                      + rows * kCellH
@@ -6642,6 +6725,10 @@ namespace osui
             std::vector<std::unique_ptr<MeterWidget>> meterWidgets_;
             std::vector<juce::Rectangle<float>>       canvasMeterRects_;   // empty = this meter is on the band
 
+            static constexpr int              kPanelInset = 3;
+            int                               panelBodyH_ = 234;
+            std::unique_ptr<TidePanel>         tide_;
+            juce::Rectangle<float>            tideRect_;
             bool                              canvasActive_ = false;
             int                               canvasRows_   = 0;
         };

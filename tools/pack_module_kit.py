@@ -10,7 +10,15 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-FACTORY = ('color_machine', 'glitch_crush', 'lofi_tape', 'duck_shape')
+# Exact example names and extra assets. Never walk a user's src/ or out/.
+FACTORY = {
+    'color_machine': ('color_machine.png',),
+    'glitch_crush': ('glitch_crush.png',),
+    'lofi_tape': (),
+    'duck_shape': (),
+    'Tidefold': ('wet.png',),  # referenced by the backwards-compatible canvas
+    'tide_teeth': (),
+}
 
 
 def files():
@@ -22,13 +30,12 @@ def files():
                  'faust/module.mjs', 'faust/build.mjs', 'faust/tools/render_check.mjs',
                  'faust/package.json', 'faust/package-lock.json'):
         yield path, path
-    for name in FACTORY:
+    for name, artwork in FACTORY.items():
         source = 'faust/src/' + name + '.dsp'
         yield source, source
-        for ext in ('.json', '.wasm', '.ui.json', '.png', '.back.png'):
-            path = f'faust/out/{name}/{name}{ext}'
-            if ext in ('.json', '.wasm') or (ROOT / path).is_file():
-                yield path, path
+        for filename in (name + '.json', name + '.wasm', name + '.ui.json', *artwork):
+            path = f'faust/out/{name}/{filename}'
+            yield path, path
 
 
 def bundle_dependencies(faust, cache):

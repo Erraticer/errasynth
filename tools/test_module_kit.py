@@ -21,6 +21,26 @@ class Links(HTMLParser):
             assert (self.root / link).exists(), link
 
 
+def check_examples(faust):
+    names = {"color_machine", "glitch_crush", "lofi_tape", "duck_shape", "Tidefold", "tide_teeth"}
+    art = {"Tidefold/wet.png", "color_machine/color_machine.png", "glitch_crush/glitch_crush.png"}
+    expected = {f"{n}/{n}{ext}" for n in names for ext in (".json", ".wasm", ".ui.json")} | art
+    out = faust / "out"
+    assert {p.name for p in (faust / "src").iterdir()} == {n + ".dsp" for n in names}
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()} == expected
+    for name, style in (("Tidefold", "dynamics3"), ("tide_teeth", "combSpectrum")):
+        ui = json.loads((out / name / (name + ".ui.json")).read_bytes())
+        panel = ui["erraPanel"]
+        assert panel["version"] == 1 and panel["style"] == style
+        assert any(i.get("style") == style and i.get("viz") for i in panel["canvas"]["items"])
+        items = ui["canvas"]["items"]
+        assert items
+        if name == "Tidefold":
+            assert any(i.get("image") == "wet.png" for i in items)
+            assert (out / name / "wet.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    print("PASS six examples, native layouts, fallback canvases and artwork")
+
+
 def test(offline_cache=None):
     with tempfile.TemporaryDirectory(prefix="Erra Faust 测试 ") as tmp:
         archive = Path(tmp) / "kit.zip"
@@ -32,6 +52,7 @@ def test(offline_cache=None):
         root = Path(tmp) / "ModuleKit"
         Links(root).feed((root / "START_HERE.html").read_text(encoding="utf-8"))
         faust = root / "faust"
+        check_examples(faust)
         work = faust / "work"
         assert (faust / "offline").is_dir() == bool(offline_cache)
 
@@ -61,7 +82,7 @@ def test(offline_cache=None):
         check(*npm)
         check("node", "build.mjs", "--check")
         check("node", "tools/render_check.mjs", "--all")
-        for name in ("../outside", "con", "Glitch_Crush", "two words"):
+        for name in ("../outside", "con", "Glitch_Crush", "Tidefold", "tidefold", "TIDE_TEETH", "two words"):
             call("new", name, False)
         first = Path(call("new", "test_drive")["source"])
         assert first == work / "test_drive.dsp"

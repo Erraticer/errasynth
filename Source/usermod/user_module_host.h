@@ -124,7 +124,8 @@ class UserModuleHost {
   bool loadFromBytes(const uint8_t* wasm, size_t size, const std::string& json_meta);
   bool loadFromFile(const std::string& wasm_path, const std::string& json_path);
 
-  // 布局线性内存 + init(sample_rate * oversample) + 预热 + 清状态
+  // sample_rate 为实际处理采样率（已含过采样），oversample 只用于记录倍率。
+  // 布局线性内存 + init(sample_rate) + 预热 + 清状态
   bool prepare(double sample_rate, int max_block_size, int channels, int oversample = 1);
   void unprepare();
 
@@ -234,13 +235,13 @@ class UserModuleHost {
 
   // ======================= 输入快照（给 UI 做显示，不参与处理）=========
 
-  // ★ 为什么在宿主侧做，而不是让 .dsp 出 bargraph：
-  //   一次 attach() 支路就是 65 条额外的滤波器/写入，实测值 1.2 pp；而"进来的是
-  //   什么"这件事宿主本来就有 —— in[0] 就在手上，拷一份 4 KB 的代价是 0。
-  //   而且这条通路对**所有**用户模块通用，不需要每个 .dsp 作者自己搭可视化。
-  // ★ 环形缓冲、无锁：音频线程只写、UI 线程只读，写指针用 release/acquire 发布。
-  //   读写并发时 UI 可能读到半新半旧的一段 —— 频谱上表现为一帧的折线跳变，
-  //   对"看个大概"完全够用，不值得为它上一套双缓冲。
+  // Keep the legacy mono view independent of the on-demand stereo history.
+  // UI callers must hold a live rack host for the duration of this call.
+  // Planes are input L/R then output L/R, oldest sample first. A new cursor
+  // identifies a fresh window. Zero samples means no new coherent data.
+  int readModuleAudio(float* const planes[4], int capacity,
+                      uint64_t& cursor, double& rate) const;
+
   static constexpr int kScopeSize = 1024;
 
   // UI 线程：把最近 max_samples 个单声道输入样本拷进 dest，返回实际拷贝数。
@@ -371,8 +372,10 @@ class UserModuleHost {
   std::vector<const float*>             wet_ptrs_;        // 宿主通道 → 湿信号缓冲
 
   // ---- 输入快照（音频写 / GUI 读）----
-  // 见 kScopeSize 的说明。prepare 时分配，unprepare 时释放。
-  std::vector<float>    scope_ring_;                 // kScopeSize 个样本
+  struct ScopeState;
+  std::unique_ptr<ScopeState> scope_;
+  std::atomic<uint64_t> reserved_{0}, published_{0};
+  void clearHistory(double rate);
   std::atomic<uint32_t> scope_write_{0};             // 写指针（release 发布）
   std::atomic<uint32_t> scope_gen_{0};               // 已写入的块数
 

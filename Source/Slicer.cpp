@@ -383,6 +383,18 @@ std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sam
     const int hop = hopFor (sampleRate);
 
     const std::vector<float> mono = mixToMono (audio, length);
+    std::vector<float> side, sideBins;
+    if (audio.getNumChannels() == 2)
+    {
+        const auto* left = audio.getReadPointer (0);
+        const auto* right = audio.getReadPointer (1);
+        if (! std::equal (left, left + length, right))
+        {
+            side.resize ((size_t) length);
+            for (int i = 0; i < length; ++i)
+                side[(size_t) i] = 0.5f * (left[i] - right[i]);
+        }
+    }
 
     //  fillWindowingTables, not multiplyWithWindowingTable: a std::vector<float>
     //  of a size is value-initialised, so multiplying a table into it multiplies
@@ -398,7 +410,8 @@ std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sam
 
     juce::dsp::FFT fft (kFftOrder);
 
-    const int frames = (length - kFftSize) / hop + 1;
+    // Include a silent predecessor and centre the first real frame on sample zero.
+    const int frames = (length - 1) / hop + 3;
     if (out != nullptr)
         out->frames = frames;
 
@@ -410,7 +423,19 @@ std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sam
 
     for (int f = 0; f < frames; ++f)
     {
-        frameMagnitudes (fft, mono, f * hop, length, window, current);
+        const int at = (f - 1) * hop - kFftSize / 2;
+        if (f == 0)
+            current.assign (kNumBins, 0.0f);
+        else
+        {
+            frameMagnitudes (fft, mono, at, length, window, current);
+            if (! side.empty())
+            {
+                frameMagnitudes (fft, side, at, length, window, sideBins);
+                for (size_t b = 0; b < current.size(); ++b)
+                    current[b] = juce::jmax (current[b], sideBins[b]);
+            }
+        }
 
         if (f > 0)
         {
@@ -477,7 +502,7 @@ std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sam
         if (out != nullptr)
             ++out->localMaxima;
 
-        onsets.push_back (juce::jlimit (0, length - 1, f * hop + kFftSize / 2));
+        onsets.push_back (juce::jlimit (0, length - 1, (f - 1) * hop));
     }
 
     //  Two hits closer than minGap are one hit. Keeping the stronger of the two
@@ -490,8 +515,8 @@ std::vector<int> detectOnsets (const juce::AudioBuffer<float>& audio, double sam
     {
         if (! merged.empty() && onset - merged.back() < minGap)
         {
-            const int frame = juce::jlimit (0, frames - 1, onset / hop);
-            const int keptFrame = juce::jlimit (0, frames - 1, merged.back() / hop);
+            const int frame = juce::jlimit (0, frames - 1, 1 + onset / hop);
+            const int keptFrame = juce::jlimit (0, frames - 1, 1 + merged.back() / hop);
 
             if (flux[(size_t) frame] > flux[(size_t) keptFrame])
                 merged.back() = onset;
@@ -549,33 +574,9 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
         result.forced = options.force;
     }
 
-    //  No key shorter than minKeyMs, while every key is a hit.
-    //
-    //  A hit closer than that to the piece it would start does not start one: it
-    //  stays inside the piece before it, and that piece ends up holding two hits.
-    //  This is the difference between a fragment and a sound, and without it the
-    //  shortest keys on real material were 41-75 ms.
-    //
-    //  When the pieces are grouped by sound this fold happens later and more
-    //  carefully - a short piece only joins its neighbour if that neighbour is
-    //  the same instrument (see the grouping block). Folding on length alone
-    //  here would swallow every hi-hat on a drum loop, which is a missing sound
-    //  rather than a short key.
+    // minKey is a preference for a representative, never a reason to swallow a beat.
     const int minKey = juce::jmax (1, (int) std::lround (options.minKeyMs * sampleRate / 1000.0));
-
-    std::vector<int> spaced;
-    spaced.reserve (cutAt.size());
-
-    for (int onset : cutAt)
-    {
-        if (! options.onePerSound && ! spaced.empty() && onset - spaced.back() < minKey)
-        {
-            ++result.hitsFolded;
-            continue;
-        }
-
-        spaced.push_back (onset);
-    }
+    const auto& spaced = cutAt;
 
     //  The cut sits one hop *before* the detected frame centre. The detector
     //  fires on the frame that first contains the attack, so cutting at the
@@ -635,10 +636,10 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
         if (! kept.empty() && piece.end - piece.start < minPiece)
         {
             kept.back().end = piece.end;
-            kept.back().peak = juce::jmax (kept.back().peak, piece.peak);
             if (piece.peak > kept.back().peak)
                 kept.back().peakIndex = piece.start - kept.back().start + piece.peakIndex;
 
+            kept.back().peak = juce::jmax (kept.back().peak, piece.peak);
             ++result.droppedShort;
             continue;
         }
@@ -670,7 +671,18 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
     //  about a kit that heard a third of the material.
     if (options.onePerSound && audible.size() > 1)
     {
-        const std::vector<float> mono = mixToMono (audio, length);
+        auto mono = mixToMono (audio, length);
+        // Analyse the channel carrying the strongest peak of each piece.
+        for (const auto& piece : audible)
+            for (int c = 0; c < audio.getNumChannels(); ++c)
+            {
+                const auto* src = audio.getReadPointer (c);
+                if (std::abs (src[piece.start + piece.peakIndex]) >= piece.peak)
+                {
+                    std::copy (src + piece.start, src + piece.end, mono.begin() + piece.start);
+                    break;
+                }
+            }
 
         std::vector<float> window ((size_t) kFftSize, 0.0f);
         juce::dsp::WindowingFunction<float> hann ((size_t) kFftSize,
@@ -716,86 +728,16 @@ Result slice (const juce::AudioBuffer<float>& audio, double sampleRate, const Op
             const int at = juce::jlimit (piece.start, juce::jmax (piece.start, piece.end - kFftSize),
                                          piece.start + (int) std::lround (sampleRate * 0.04));
 
-            bandShapeOf (fft, mono, length, window, sampleRate, at, shapes[p]);
+            bandShapeOf (fft, mono, piece.end, window, sampleRate, at, shapes[p]);
             tailDb[p] = tailOf (piece);
         }
 
-        //  Too short to be played, and the same sound as the piece before it: the
-        //  two become one piece, which is then long enough.
-        //
-        //  "The same sound" is the whole condition. Folding on length alone is
-        //  what the first version did, and on an 8 s drum loop it swallowed every
-        //  hi-hat - they arrive every 110-186 ms - so the kit came out with kick,
-        //  kick-ish and snare, and no hats. A short key is a worse key; a missing
-        //  sound is a broken kit. Repeated hits of one instrument are exactly the
-        //  case where merging costs nothing: the key plays that instrument twice
-        //  instead of once, and the user gets a piece they can hold.
-        std::vector<Piece> folded;
-        std::vector<std::array<float, kNumBands>> foldedShapes;
-        std::vector<float> foldedTail;
-
-        folded.reserve (audible.size());
-        foldedShapes.reserve (audible.size());
-        foldedTail.reserve (audible.size());
-
-        for (size_t p = 0; p < audible.size(); ++p)
-        {
-            const Piece& piece = audible[p];
-
-            if (! folded.empty()
-                && piece.end - piece.start < minKey
-                && voiceDistance (shapes[p], foldedShapes.back()) <= options.soundMergeDb)
-            {
-                folded.back().end = piece.end;
-                folded.back().peak = juce::jmax (folded.back().peak, piece.peak);
-                ++result.hitsFolded;
-                continue;
-            }
-
-            folded.push_back (piece);
-            foldedShapes.push_back (shapes[p]);
-            foldedTail.push_back (tailDb[p]);
-        }
-
-        //  The pieces that grew have a new cut point, so their tail is measured
-        //  again. Their shape is not: it belongs to the attack, which has not
-        //  moved.
-        for (size_t p = 0; p < folded.size(); ++p)
-            foldedTail[p] = tailOf (folded[p]);
-
+        // Keep one complete take without extending it across another attack.
         int groups = 0;
-        std::vector<Piece> grouped = keepOnePerSound (folded, foldedShapes, foldedTail,
-                                                     options.soundMergeDb, minKey, &groups);
-
-        //  The length guarantee, and it has to come last.
-        //
-        //  A family whose every instance is short keeps a short representative -
-        //  on a piano, four of nineteen sounds came out at 41-99 ms - and a key
-        //  you cannot press is not a key. Folding cannot fix this from the family
-        //  side: the instances are short because another hit arrives inside them,
-        //  not because the sound is wrong. So the kept piece is allowed to ring
-        //  into whatever comes next, which is the same trade as the folding
-        //  above - one key holds the following hit - and is what "a whole stretch
-        //  can be a key, as long as it is long enough" means when it has to be
-        //  decided frame by frame.
-        for (auto& piece : grouped)
-        {
-            if (piece.start >= length || piece.end - piece.start >= minKey)
-                continue;
-
-            const int wantEnd = juce::jmin (length, piece.start + minKey);
-
-            //  Counted the same way as the folds: the hits that now live inside
-            //  a key instead of getting one of their own.
-            for (const auto& other : folded)
-                if (other.start > piece.end && other.start < wantEnd)
-                    ++result.hitsFolded;
-
-            piece.end = wantEnd;
-        }
-
+        auto grouped = keepOnePerSound (audible, shapes, tailDb,
+                                        options.soundMergeDb, minKey, &groups);
         result.soundsFound = groups;
-        result.soundsDropped = (int) folded.size() - (int) grouped.size();
+        result.soundsDropped = (int) audible.size() - (int) grouped.size();
         audible = std::move (grouped);
     }
 

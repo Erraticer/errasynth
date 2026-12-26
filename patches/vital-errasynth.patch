@@ -3312,7 +3312,24 @@
  
 --- a/src/synthesis/effects/delay.h
 +++ b/src/synthesis/effects/delay.h
-@@ -95,6 +95,7 @@
+@@ -81,2 +81,16 @@
+       void hardReset() override;
++      // Bypass only, after the last sounding voice. Advance the mirrored
++      // ring with zero input and no feedback, never a whole-buffer clear.
++      bool discardTail(int elapsed, int count) {
++        if (elapsed >= memory_->getSize()) return false;
++        if (elapsed == 0) {
++          low_pass_.reset(poly_mask(-1));
++          high_pass_.reset(poly_mask(-1));
++          damping_pass_.reset(poly_mask(-1));
++        }
++        for (int i = 0; i < count; ++i)
++          memory_->push(0.0f);
++        return elapsed + count < memory_->getSize();
++      }
++
+       void setMaxSamples(int max_samples);
+@@ -95,6 +109,7 @@
        void process(const poly_float* audio_in, int num_samples,
                     poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
                     poly_float current_low_coefficient, poly_float current_high_coefficient,
@@ -3320,7 +3337,7 @@
                     poly_float current_wet, poly_float current_dry);
  
        void processDamped(const poly_float* audio_in, int num_samples,
-@@ -105,11 +106,13 @@
+@@ -105,11 +120,13 @@
        void processPingPong(const poly_float* audio_in, int num_samples,
                             poly_float current_period, poly_float current_feedback, poly_float current_filter_gain,
                             poly_float current_low_coefficient, poly_float current_high_coefficient,
@@ -3334,7 +3351,7 @@
                                 poly_float current_wet, poly_float current_dry);
  
        poly_float tickCleanUnfiltered(poly_float audio_in, poly_float period, poly_float feedback,
-@@ -120,6 +123,7 @@
+@@ -120,6 +137,7 @@
  
        poly_float tick(poly_float audio_in, poly_float period, poly_float feedback,
                        poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
@@ -3342,7 +3359,7 @@
                        poly_float wet, poly_float dry);
  
        poly_float tickDamped(poly_float audio_in, poly_float period,
-@@ -128,10 +132,12 @@
+@@ -128,10 +146,12 @@
  
        poly_float tickPingPong(poly_float audio_in, poly_float period, poly_float feedback,
                                poly_float filter_gain, poly_float low_coefficient, poly_float high_coefficient,
@@ -3355,7 +3372,7 @@
                                    poly_float wet, poly_float dry);
  
      protected:
-@@ -147,10 +153,17 @@
+@@ -147,10 +167,17 @@
        poly_float low_coefficient_;
        poly_float high_coefficient_;
        poly_float filter_gain_;
@@ -3952,7 +3969,41 @@
  
        static constexpr int kBaseSampleRate = 44100;
        static constexpr int kDefaultSampleRate = 88200;
-@@ -133,6 +136,10 @@
+@@ -80,3 +83,32 @@
+       void hardReset() override;
+-
++
++      // Include the final stereo delay as well as the feedback network.
++      // Its history is separate from the buffers handled by hardReset().
++      bool discardTail(int elapsed, int count) {
++        const int span = std::max(max_feedback_size_, memory_->getSize());
++        if (elapsed >= span) return false;
++        if (elapsed == 0) {
++          low_pre_filter_.reset(poly_mask(-1));
++          high_pre_filter_.reset(poly_mask(-1));
++          for (int j = 0; j < kNetworkContainers; ++j) {
++            low_shelf_filters_[j].reset(poly_mask(-1));
++            high_shelf_filters_[j].reset(poly_mask(-1));
++          }
++        }
++        if (elapsed < memory_->getSize())
++          for (int i = 0; i < count; ++i)
++            memory_->push(0.0f);
++        if (elapsed < max_feedback_size_) {
++          for (int i = 0; i < count; ++i) {
++            for (int j = 0; j < kNetworkContainers; ++j)
++              allpass_lookups_[j][write_index_ & poly_allpass_mask_] = 0.0f;
++            for (int j = 0; j < kNetworkSize; ++j)
++              feedback_lookups_[j][write_index_] = 0.0f;
++            write_index_ = (write_index_ + 1) & feedback_mask_;
++          }
++          // processWithInput refreshes interpolation guards before reading.
++        }
++        return elapsed + count < span;
++      }
++
+       force_inline poly_float readFeedback(const mono_float* const* lookups, poly_float offset) {
+@@ -133,6 +165,10 @@
        poly_float sample_delay_increment_;
        poly_float dry_;
        poly_float wet_;
@@ -4292,10 +4343,14 @@
      setOversamplingAmount(kDefaultOversamplingAmount, kDefaultSampleRate);
    }
  
-@@ -256,8 +315,12 @@
+@@ -256,8 +315,16 @@
      modulation_handler_->allNotesOff(sample);
    }
  
++  void SoundEngine::beginOfflineKill() {
++    modulation_handler_->beginOfflineKill();
++  }
++
 +  // OpenSynth fork patch: same upstream defect as the synth_engine twin - only
 +  // the channel was forwarded, which binds to VoiceHandler::allNotesOff(int
 +  // sample) and kills every voice. Forward the sample so the channel-filtered
@@ -4306,7 +4361,7 @@
    }
  
    void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
-@@ -288,6 +351,16 @@
+@@ -288,6 +355,16 @@
      modulation_handler_->setZonedPitchWheel(value, from_channel, to_channel);
    }
  
@@ -4333,7 +4388,7 @@
    class Value;
    class ValueSwitch;
    class Wavetable;
-@@ -68,12 +69,26 @@
+@@ -68,12 +69,27 @@
        void setModWheelAllChannels(mono_float value);
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
@@ -4343,6 +4398,7 @@
 +      //  declare the same surface or midi_manager.cpp stops compiling.
 +      void setMpeBendRange(mono_float semitones);
 +      void resetPitchWheelState();
++      void beginOfflineKill();
        void disableUnnecessaryModSources();
        void enableModSource(const std::string& source);
        void disableModSource(const std::string& source);
@@ -4360,7 +4416,7 @@
        void setBpm(mono_float bpm);
        void setAftertouch(mono_float note, mono_float value, int sample, int channel);
        void setChannelAftertouch(int channel, mono_float value, int sample);
-@@ -109,6 +124,12 @@
+@@ -109,6 +125,12 @@
        Value* legato_;
        PeakMeter* peak_meter_;
  
@@ -4432,7 +4488,19 @@
        local_pitch_bend_.trigger_value = utils::maskLoad(local_pitch_bend_.trigger_value, local_pitch_bend, mask);
      }
    }
-@@ -456,6 +457,22 @@
+@@ -235,2 +236,6 @@
+   void VoiceHandler::accumulateOutputs(int num_samples) {
++    // All Sound Off retires a voice before its kill envelope runs.
++    // Processing its SIMD sibling later must not mix the retired lane.
++    // Released voices remain active until their normal tail has ended.
++    const poly_mask live = poly_float::notEqual(active_mask_.trigger_value, 0.0f);
+     for (auto& output : accumulated_outputs_) {
+@@ -241,3 +246,3 @@
+       for (int i = 0; i < buffer_size; ++i)
+-        dest[i] += source[i];
++        dest[i] += source[i] & live;
+     }
+@@ -456,6 +461,22 @@
      }
    }
  
@@ -4455,7 +4523,7 @@
    void VoiceHandler::allSoundsOff() {
      pressed_notes_.clear();
  
-@@ -478,8 +495,3 @@
+@@ -478,8 +499,3 @@
    void VoiceHandler::allNotesOff(int sample, int channel) {
 -    pressed_notes_.clear();
 -
@@ -4465,7 +4533,7 @@
 -    }
 +    allNotesOffRange(sample, channel, channel);
    }
-@@ -487,4 +499,13 @@
+@@ -487,4 +503,13 @@
    void VoiceHandler::allNotesOffRange(int sample, int from_channel, int to_channel) {
 -    pressed_notes_.clear();
 -
@@ -4481,7 +4549,7 @@
 +      pressed_notes_.pop_back();
 +
      for (Voice* voice : active_voices_) {
-@@ -683,2 +704,6 @@
+@@ -683,2 +708,6 @@
        if (voice->state().midi_note == note && voice->state().channel == channel) {
 +        // A late Note Off after CC123 can still find the release tail.
 +        // It must not steal a voice or consume another channel's held key.
@@ -4490,10 +4558,16 @@
          if (sustain_[channel]) {
 --- a/src/synthesis/framework/voice_handler.h
 +++ b/src/synthesis/framework/voice_handler.h
-@@ -246,6 +246,11 @@
+@@ -246,6 +246,17 @@
  
    class VoiceHandler : public SynthModule, public NoteHandler {
      public:
++      // Offline renders only: keep groups scheduled through the kill ramp.
++      void beginOfflineKill() {
++        pressed_notes_.clear();
++        for (Voice* voice : active_voices_) voice->kill(0);
++      }
++
 +      //  OpenSynth fork patch: MPE's member-channel bend range used to be this
 +      //  constant and nothing else. 48 is what the MPE spec prescribes for
 +      //  members, so it stays the default - but it is now a value the owner can
@@ -4502,7 +4576,7 @@
        static constexpr mono_float kLocalPitchBendRange = 48.0f;
  
        enum {
-@@ -328,8 +333,14 @@
+@@ -328,8 +339,14 @@
        force_inline void setPitchWheel(mono_float value, int channel = 0) {
          VITAL_ASSERT(channel < kNumMidiChannels && channel >= 0);
          pitch_wheel_values_[channel] = value;
@@ -4518,7 +4592,7 @@
              voice->setLocalPitchBend(value);
          }
        }
-@@ -342,6 +353,25 @@
+@@ -342,6 +359,25 @@
            zoned_pitch_wheel_values_[i] = value;
        }
  
@@ -4544,7 +4618,7 @@
        force_inline Output* voice_event() { return &voice_event_; }
        force_inline Output* retrigger() { return &retrigger_; }
        force_inline Output* reset() { return &reset_; }
-@@ -466,6 +496,8 @@
+@@ -466,6 +502,8 @@
        mono_float mod_wheel_values_[kNumMidiChannels];
        mono_float pitch_wheel_values_[kNumMidiChannels];
        mono_float zoned_pitch_wheel_values_[kNumMidiChannels];
@@ -4630,6 +4704,12 @@
  
      SynthModule::init();
    }
+--- a/src/synthesis/modules/delay_module.h
++++ b/src/synthesis/modules/delay_module.h
+@@ -33,2 +33,3 @@
+       virtual void init() override;
++      bool discardTail(int elapsed, int count) { return delay_->discardTail(elapsed, count); }
+       virtual void hardReset() override { delay_->hardReset(); }
 --- a/src/synthesis/modules/envelope_module.h
 +++ b/src/synthesis/modules/envelope_module.h
 @@ -17,6 +17,7 @@
@@ -5358,6 +5438,18 @@
      reverb_->plug(reverb_wet, Reverb::kWet);
  
      SynthModule::init();
+--- a/src/synthesis/modules/reverb_module.h
++++ b/src/synthesis/modules/reverb_module.h
+@@ -20,3 +20,4 @@
+ #include "synth_module.h"
++#include "reverb.h"
+-
++
+ namespace vital {
+@@ -31,2 +32,3 @@
+       void init() override;
++      bool discardTail(int elapsed, int count) { return reverb_->discardTail(elapsed, count); }
+       void hardReset() override;
 --- a/src/synthesis/modules/sample_module.cpp
 +++ b/src/synthesis/modules/sample_module.cpp
 @@ -40,6 +40,9 @@
@@ -6179,7 +6271,7 @@
        }
 -
 +
-@@ -261,95 +262,793 @@
+@@ -261,95 +262,822 @@
          current_size = next_size;
        }
      }
@@ -6373,12 +6465,14 @@
 +      node["high_key"] = zone.high_key;
 +      node["root"] = zone.root;
 +      node["gain"] = zone.gain;
++      if (zone.fine_tune_cents != 0.0f) node["fine_tune_cents"] = zone.fine_tune_cents;
++      if (zone.pan_offset != 0.0f) node["pan_offset"] = zone.pan_offset;
 +      writePcm(pcm, node);
 +      if (! zone.edit.isDefault())
 +        node["edit"] = editToJson(zone.edit);
 +    }
 +
-+    // The same six fields back, clamped the way the setters clamp them. Absent
++    // The same fields back, clamped the way the setters clamp them. Absent
 +    // means the default, which is what a preset written before these fields
 +    // existed has to mean - and that is not a corner case: until M3 the
 +    // single-sample form did not write them at all.
@@ -6392,6 +6486,14 @@
 +        zone.root = std::max(0, std::min((int) node["root"], kMidiSize - 1));
 +      if (node.count("gain"))
 +        zone.gain = std::max(0.0f, (float) node["gain"]);
++      auto offset = [&node](const char* key, float limit) {
++        auto it = node.find(key);
++        if (it == node.end() || !it->is_number()) return 0.0f;
++        float value = it->get<float>();
++        return std::isfinite(value) ? std::clamp(value, -limit, limit) : 0.0f;
++      };
++      zone.fine_tune_cents = offset("fine_tune_cents", 100.0f);
++      zone.pan_offset = offset("pan_offset", 1.0f);
 +      if (node.count("edit"))
 +        zone.edit = parseEdit(node["edit"]);
 +      return zone;
@@ -6681,6 +6783,20 @@
 +    publishBank(std::move(next), selected_zone_, false);
 +  }
 +
++  bool Sample::setZoneOffsets(int index, float cents, float pan) {
++    if (index < 0 || index >= zoneCount() || !std::isfinite(cents) || !std::isfinite(pan))
++      return false;
++    cents = std::clamp(cents, -100.0f, 100.0f);
++    pan = std::clamp(pan, -1.0f, 1.0f);
++    if (zone(index).fine_tune_cents == cents && zone(index).pan_offset == pan)
++      return false;
++    auto next = cloneBank();
++    next->zones[index].fine_tune_cents = cents;
++    next->zones[index].pan_offset = pan;
++    publishBank(std::move(next), selected_zone_, false);
++    return true;
++  }
++
 +  void Sample::setZoneName(int index, const std::string& name) {
 +    if (index < 0 || index >= zoneCount())
 +      return;
@@ -6720,6 +6836,10 @@
 +      zone.high_key = std::max(0, std::min(spec.high_key, kMidiSize - 1));
 +      zone.root = std::max(0, std::min(spec.root, kMidiSize - 1));
 +      zone.gain = std::max(0.0f, spec.gain);
++      if (std::isfinite(spec.fine_tune_cents))
++        zone.fine_tune_cents = std::clamp(spec.fine_tune_cents, -100.0f, 100.0f);
++      if (std::isfinite(spec.pan_offset))
++        zone.pan_offset = std::clamp(spec.pan_offset, -1.0f, 1.0f);
 +      zone.edit = spec.edit;
 +      next->zones.push_back(zone);
 +
@@ -7023,6 +7143,7 @@
 +    setZoneRange(0, geometry.low_key, geometry.high_key);
 +    setZoneRoot(0, geometry.root);
 +    setZoneGain(0, geometry.gain);
++    setZoneOffsets(0, geometry.fine_tune_cents, geometry.pan_offset);
 +    setEdit(geometry.edit);
 +
 +    if (pcm.right != nullptr)
@@ -7033,7 +7154,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +1057,122 @@
+@@ -358,42 +1086,127 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -7050,8 +7171,10 @@
 +    const Sample::BankRead bank(*sample_);
  
      poly_float current_pan_amplitude = pan_amplitude_;
-     poly_float input_pan = utils::clamp(input(kPan)->at(0), -1.0f, 1.0f);
-     pan_amplitude_ = futils::panAmplitude(input_pan);
+-    poly_float input_pan = utils::clamp(input(kPan)->at(0), -1.0f, 1.0f);
+-    pan_amplitude_ = futils::panAmplitude(input_pan);
++    poly_float zone_pan = 0.0f;
++    poly_float zone_cents = 0.0f;
  
 +    // ---- OpenSynth fork patch: which zone each voice lane is playing ----
 +    //
@@ -7106,6 +7229,8 @@
 +        window_start.set(i, (mono_float)(zone.play_start * (1 << Sample::kUpsampleTimes)));
 +        window_end.set(i, (mono_float)(zone.play_end * (1 << Sample::kUpsampleTimes)));
 +        play_gain.set(i, zone.play_gain);
++        zone_pan.set(i, zone.pan_offset);
++        zone_cents.set(i, zone.fine_tune_cents);
 +        zone_trimmed.set(i, zone.play_trimmed ? 1.0f : 0.0f);
 +      }
 +      else {
@@ -7116,6 +7241,8 @@
 +    }
 +
 +    poly_mask trimmed_mask = poly_float::greaterThan(zone_trimmed, 0.0f);
++    // Add offsets before saturation. The existing per-lane ramps smooth edits.
++    pan_amplitude_ = futils::panAmplitude(utils::clamp(input(kPan)->at(0) + zone_pan, -1.0f, 1.0f));
 +
      poly_float input_midi = 0.0f;
      if (input(kKeytrack)->at(0)[0])
@@ -7124,7 +7251,9 @@
  
      int transpose_quantize = static_cast<int>(input(kTransposeQuantize)->at(0)[0]);
      poly_float transpose = snapTranspose(input_midi, input(kTranspose)->at(0), transpose_quantize);
-     transpose = utils::clamp(transpose + input(kTune)->at(0), kMinTranspose, kMaxTranspose);
+-    transpose = utils::clamp(transpose + input(kTune)->at(0), kMinTranspose, kMaxTranspose);
++    transpose = utils::clamp(transpose + input(kTune)->at(0) + zone_cents * 0.01f,
++                             kMinTranspose, kMaxTranspose);
  
 -    mono_float sample_rate_ratio = (1.0f * sample_->activeSampleRate()) / getSampleRate();
 +    // Per lane: two zones can hold audio recorded at two different rates, and
@@ -7163,7 +7292,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1191,26 @@
+@@ -412,23 +1225,26 @@
      else
        bounce_mask_ = 0;
  
@@ -7204,7 +7333,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1220,19 @@
+@@ -438,14 +1254,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -7227,7 +7356,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1242,13 @@
+@@ -455,8 +1276,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -7242,7 +7371,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1256,38 @@
+@@ -464,19 +1290,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -7284,7 +7413,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,16 +1301,23 @@
+@@ -490,16 +1335,23 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);
@@ -7395,7 +7524,7 @@
        struct SampleData {
          SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }
          
-@@ -44,71 +110,350 @@
+@@ -44,71 +110,357 @@
  
          JUCE_LEAK_DETECTOR(SampleData)
        };
@@ -7432,6 +7561,8 @@
 +        // silent, because a trimmed one-shot holding its last value is a
 +        // sustained DC offset rather than a note (docs/SAMPLER_ZONE_PLAN.md 3.13).
 +        bool play_trimmed = false;
++        float fine_tune_cents = 0.0f;
++        float pan_offset = 0.0f;
 +      };
 +
 +      // OpenSynth fork patch. The zone table, the PCM it points at, and the key
@@ -7558,6 +7689,9 @@
 +      void setZoneRange(int index, int low_key, int high_key);
 +      void setZoneRoot(int index, int root);
 +      void setZoneGain(int index, float gain);
++      // Message thread. Both offsets are additive and published together.
++      // Returns false for invalid input or no change. Pan uses -1..1.
++      bool setZoneOffsets(int index, float cents, float pan);
 +      void setZoneName(int index, const std::string& name);
 +      void setZoneSample(int index, const mono_float* buffer, int size, int sample_rate);
 +      void setZoneSample(int index, const mono_float* left_buffer, const mono_float* right_buffer,
@@ -7595,6 +7729,8 @@
 +        const mono_float* right = nullptr;     // nullptr: mono
 +        int length = 0;
 +        int sample_rate = kDefaultSampleRate;
++        float fine_tune_cents = 0.0f;
++        float pan_offset = 0.0f;
 +      };
 +      int replaceZones(const std::vector<ZoneSpec>& specs);
 +
@@ -7785,7 +7921,7 @@
  
        JUCE_LEAK_DETECTOR(Sample)
    };
-@@ -122,6 +467,14 @@
+@@ -122,6 +474,14 @@
        static constexpr int kNumDownsampleTaps = 55;
        static constexpr int kNumUpsampleTaps = 52;
  
@@ -7800,7 +7936,7 @@
        enum {
          kReset,
          kMidi,
-@@ -135,6 +488,13 @@
+@@ -135,6 +495,13 @@
          kBounce,
          kPan,
          kNoteCount,
@@ -7814,7 +7950,7 @@
          kNumInputs
        };
  
-@@ -161,6 +521,14 @@
+@@ -161,6 +528,14 @@
        poly_float sample_fraction_;
        poly_float phase_inc_;
        poly_mask bounce_mask_;
@@ -7829,7 +7965,7 @@
        std::shared_ptr<cr::Output> phase_output_;
        utils::RandomGenerator random_generator_;
  
-@@ -169,4 +537,3 @@
+@@ -169,4 +544,3 @@
        JUCE_LEAK_DETECTOR(SampleSource)
    };
  } // namespace vital
@@ -8060,7 +8196,7 @@
  
 --- a/src/synthesis/synth_engine/sound_engine.cpp
 +++ b/src/synthesis/synth_engine/sound_engine.cpp
-@@ -16,6 +16,9 @@
+@@ -16,8 +16,13 @@
  
  #include "sound_engine.h"
  
@@ -8069,8 +8205,12 @@
 +// OpenSynth fork patch: unity-build-hidden includes
  #include "compressor_module.h"
  #include "flanger_module.h"
++#include "delay_module.h"
++#include "reverb_module.h"
  #include "phaser_module.h"
-@@ -27,11 +30,14 @@
+ #include "decimator.h"
+ #include "modulation_connection_processor.h"
+@@ -27,11 +32,14 @@
  #include "operators.h"
  #include "reorderable_effect_chain.h"
  #include "value_switch.h"
@@ -8086,7 +8226,7 @@
                                 oversampling_(nullptr), legato_(nullptr), decimator_(nullptr), peak_meter_(nullptr) {
      SoundEngine::init();
      bps_ = data_->controls["beats_per_minute"];
-@@ -39,12 +45,22 @@
+@@ -39,12 +47,22 @@
    }
  
    SoundEngine::~SoundEngine() {
@@ -8109,7 +8249,7 @@
      createBaseControl("view_spectrogram");
      oversampling_ = createBaseControl("oversampling");
      legato_ = createBaseControl("legato");
-@@ -102,8 +118,34 @@
+@@ -102,8 +120,34 @@
      output_total_->plug(voice_handler_->getDirectOutput(), 1);
      addProcessor(output_total_);
  
@@ -8145,7 +8285,7 @@
      addProcessor(decimator_);
  
      StereoEncoder* decoder = new StereoEncoder(true);
-@@ -235,6 +277,13 @@
+@@ -235,6 +279,13 @@
      voice_handler_->setOversampleAmount(oversample);
      effect_chain_->setOversampleAmount(oversample);
      output_total_->setOversampleAmount(oversample);
@@ -8159,10 +8299,43 @@
      last_oversampling_amount_ = oversampling_amount;
      last_sample_rate_ = sample_rate;
    }
-@@ -273,8 +322,15 @@
+@@ -264,3 +315,27 @@
+   }
+-
++
++  // Audio thread, instrument only. Respect short mutes, then retire wet
++  // memory at its own clock. No heap work, parameter edits or long memset.
++  bool SoundEngine::advanceBypassTails(int elapsed, int frames) {
++    auto* delay = static_cast<DelayModule*>(effect_chain_->getEffect(constants::kDelay));
++    auto* reverb = static_cast<ReverbModule*>(effect_chain_->getEffect(constants::kReverb));
++    if (!delay->enabled() && !reverb->enabled()) return false;
++
++    const int grace = getSampleRate() / 8;
++    if (elapsed < grace) {
++      const int drain = std::min(frames, grace - elapsed);
++      process(drain);
++      elapsed += drain;
++      frames -= drain;
++      if (frames == 0) return true;
++    }
++    const int factor = effect_chain_->getOversampleAmount();
++    const int done = (elapsed - grace) * factor;
++    const int count = frames * factor;
++    if (!done) decimator_->hardReset();
++    bool a = delay->enabled() && delay->discardTail(done, count);
++    bool b = reverb->enabled() && reverb->discardTail(done, count);
++    return a || b;
++  }
++
+   void SoundEngine::allSoundsOff() {
+@@ -273,8 +348,19 @@
      voice_handler_->allNotesOff(sample);
    }
  
++  void SoundEngine::beginOfflineKill() {
++    voice_handler_->beginOfflineKill();
++  }
++
 +  // OpenSynth fork patch: upstream passed only the channel here, which lands on
 +  // VoiceHandler::allNotesOff(int sample) -- the overload that takes a *sample
 +  // position* and deactivates every voice. A host's CC123 (or any per-channel
@@ -8176,7 +8349,7 @@
    }
  
    void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
-@@ -305,6 +361,17 @@
+@@ -305,6 +391,17 @@
      voice_handler_->setZonedPitchWheel(value, from_channel, to_channel);
    }
  
@@ -8194,7 +8367,7 @@
    void SoundEngine::disableUnnecessaryModSources() {
      voice_handler_->disableUnnecessaryModSources();
    }
-@@ -325,6 +392,23 @@
+@@ -325,6 +422,23 @@
      return effect_chain_->getEqualizerMemory();
    }
  
@@ -8228,7 +8401,13 @@
    class Value;
    class ValueSwitch;
    class WaveFrame;
-@@ -68,11 +69,17 @@
+@@ -58,3 +59,4 @@
+       void setTuning(const Tuning* tuning);
+-
++
++      bool advanceBypassTails(int elapsed, int frames);
+       void allSoundsOff() override;
+@@ -68,11 +70,18 @@
        void setModWheelAllChannels(mono_float value);
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
@@ -8236,6 +8415,7 @@
 +      //  reset that goes with it. See VoiceHandler.
 +      void setMpeBendRange(mono_float semitones);
 +      void resetPitchWheelState();
++      void beginOfflineKill();
        void disableUnnecessaryModSources();
        void enableModSource(const std::string& source);
        void disableModSource(const std::string& source);
@@ -8246,7 +8426,7 @@
  
        void setBpm(mono_float bpm);
        void setAftertouch(mono_float note, mono_float value, int sample, int channel);
-@@ -97,6 +104,31 @@
+@@ -97,6 +106,31 @@
  
        void checkOversampling();
  

@@ -1,8 +1,49 @@
 diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-index c095690..3a8b9a7 100644
+index c095690..f4bab2d 100644
 --- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 +++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-@@ -1271,8 +1271,21 @@ public:
+@@ -102,6 +102,14 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
+  #endif
+ #endif
+ 
++#ifndef JUCE_VST3_APPEND_CC120
++ #define JUCE_VST3_APPEND_CC120 0
++#endif
++
++#if JUCE_VST3_APPEND_CC120 && (! JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS || ! defined (JUCE_VST3_EMULATE_MIDI_CC_WHITELIST))
++ #error "Append CC120 only with the existing VST3 MIDI whitelist"
++#endif
++
+ #if JUCE_LINUX || JUCE_BSD
+  #include <juce_events/native/juce_EventLoopInternal_linux.h>
+  #include <unordered_map>
+@@ -860,6 +868,12 @@ private:
+ 
+ class JuceVST3Component;
+ 
++#if JUCE_VST3_APPEND_CC120
++ // A host may replay every default on recall. This exact float falls between
++ // MIDI values 0 and 1. Zero itself is a real All Sound Off event, every time.
++ constexpr Vst::ParamValue allSoundsOffIdle = 1.0 / 256.0;
++#endif
++
+ static thread_local bool inParameterChangedCallback = false;
+ 
+ static void setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
+@@ -1230,6 +1244,12 @@ public:
+ 
+                 setParamNormalized (vstParamId, paramValue);
+             }
++
++           #if JUCE_VST3_APPEND_CC120
++            // Do not carry a transient command into a fresh component state.
++            for (const auto& channel : midiControllerToParameter)
++                setParamNormalized (channel[Vst::kCtrlAllSoundsOff], allSoundsOffIdle);
++           #endif
+         }
+ 
+         audioProcessor->updateParameterMapping();
+@@ -1271,8 +1291,21 @@ public:
                                                      [[maybe_unused]] Vst::ParamID& resultID) override
      {
         #if JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS
@@ -26,7 +67,7 @@ index c095690..3a8b9a7 100644
         #else
          return kResultFalse;
         #endif
-@@ -1769,21 +1782,86 @@ private:
+@@ -1769,21 +1802,105 @@ private:
          }
      }
  
@@ -100,15 +141,34 @@ index c095690..3a8b9a7 100644
 +        // is why the whitelist version looked perfect in a JUCE host (which
 +        // keeps asking) and dead in Live.
 +        //
-+        // So the 121 controllers we do not care about all resolve to one shared
-+        // sink parameter. Its index lands outside the mapping table, so
-+        // getMidiControllerForParameter() rejects it and nothing is ever turned
-+        // into a MIDI message: the host is told "yes, I take CC3", and the value
-+        // stops there.
++        // Unused controllers share a sink. Its reverse entry stays {-1, -1},
++        // so replaying a saved sink value can never generate a MIDI message.
 +        const auto sink = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
 +
 +        parameters.addParameter (new Vst::Parameter (toString (String ("MIDI CC (unused)")),
 +                                                     sink, nullptr, 0, 0, 0, Vst::kRootUnitId));
++
++       #if JUCE_VST3_APPEND_CC120
++        // Preserve every channel stride and the sink ID used by older projects.
++        static_assert ([] {
++            constexpr int legacy[] = { JUCE_VST3_EMULATE_MIDI_CC_WHITELIST };
++            for (auto cc : legacy)
++                if (cc == Vst::kCtrlAllSoundsOff)
++                    return false;
++
++            return std::size (legacy) + 1 < Vst::kCountCtrlNumber;
++        }(), "CC120 needs its own row after the sink");
++
++        ++p; // skip the sink in both directions
++        for (int c = 0; c < numMIDIChannels; ++c, ++p)
++        {
++            const auto id = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
++            midiControllerToParameter[c][Vst::kCtrlAllSoundsOff] = id;
++            parameterToMidiController[p] = { c, Vst::kCtrlAllSoundsOff };
++            parameters.addParameter (new Vst::Parameter (toString ("MIDI CC " + String (c) + "|120"),
++                                                         id, nullptr, allSoundsOffIdle, 0, 0, Vst::kRootUnitId));
++        }
++       #endif
 +
 +        for (auto& perChannel : midiControllerToParameter)
 +            for (auto& paramID : perChannel)
@@ -118,6 +178,18 @@ index c095690..3a8b9a7 100644
      }
  
      void sendIntMessage (const char* idTag, const Steinberg::int64 value)
+@@ -3668,6 +3785,11 @@ public:
+ 
+         if (juceVST3EditController->getMidiControllerForParameter (id, channel, ctrlNumber))
+         {
++           #if JUCE_VST3_APPEND_CC120
++            if (ctrlNumber == Vst::kCtrlAllSoundsOff && exactlyEqual (value, allSoundsOffIdle))
++                return;
++           #endif
++
+             if (ctrlNumber == Vst::kAfterTouch)
+                 midiBuffer.addEvent (MidiMessage::channelPressureChange (channel,
+                                                                          jlimit (0, 127, (int) (value * 128.0))), offsetSamples);
 diff --git a/modules/juce_core/text/juce_String.cpp b/modules/juce_core/text/juce_String.cpp
 index d85cfd3..8df1d35 100644
 --- a/modules/juce_core/text/juce_String.cpp

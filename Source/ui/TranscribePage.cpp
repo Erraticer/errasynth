@@ -1,4 +1,5 @@
 #include "TranscribePage.h"
+#include "Transcribe/TranscribePaths.h"
 
 #include "ModDrag.h"     // ERRA_SYNTH_TRACE_DRAG breadcrumbs: a press that does
                          // nothing has to be distinguishable from a press that
@@ -27,29 +28,18 @@ juce::AudioFormatManager& formats()
     return manager;
 }
 
-//  Header height, in one place: the title and the rule under it. The subtitle
-//  that used to sit under the rule was decoration - the page name is already
-//  the title, and the drop area says what to do with a recording - so its 26 px
-//  now belong to the waveform, which is the only block here that grows.
-constexpr int kHeaderH = 24 + 1;
-
+constexpr int kHeaderH = 36;
 constexpr int kFileRowH   = 24;
-constexpr int kSelRowH    = 20;
+constexpr int kSelRowH    = 30;
 constexpr int kActionRowH = 30;
-constexpr int kStatusRowH = 44;
-
-//  The two exits on the action row. The first is wide because it is the page's
-//  namesake; the second only has to hold four words, and the row still has room
-//  for the sentence beside them at any width the page is ever given.
-constexpr int kTranscribeW = 190;
-constexpr int kCutW        = 118;
+constexpr int kStatusRowH = 52;
 
 //  The scope chips. They only exist when the file is longer than the roll -
 //  a chip that toggles between two names for the same span is a question the
 //  user cannot answer wrong, which is worse than not asking.
 constexpr int kScopeSelW = 78;
 constexpr int kScopeAllW = 84;
-constexpr int kScopeChipH = 22;
+
 
 //  The hand-over, on the result line, and the three "not quite" knobs on the
 //  line under it. Two rows rather than one because they are two different
@@ -61,13 +51,6 @@ constexpr int kFewerHitsW = 94;     //  "fewer sounds"
 constexpr int kBaseKeyW  = 76;
 constexpr int kKitBtnGap = 6;
 constexpr int kKitKnobsW = kMoreHitsW + kKitBtnGap + kFewerHitsW + kKitBtnGap + kBaseKeyW;
-
-//  What one key holds: one hit, or one sound. The pair sits at the right end of
-//  the action row, on the side that had the sentence about both exits replacing
-//  the table - which is the same question ("what is this cut going to make"),
-//  and the row's left half is where the two exits have to stay put.
-constexpr int kPerHitW   = 62;
-constexpr int kPerSoundW = 78;
 
 //  Wide enough for "cut anyway (64)" at 20 px, which is the widest the label
 //  gets: the count is capped by the same maxKeys the cut is, and 64 is the
@@ -179,6 +162,51 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     for (auto* z : { &headerZone_, &fileZone_, &dropZone_, &waveZone_, &selZone_, &statusZone_ })
         addChildComponent (z);
 
+    setWantsKeyboardFocus (true);
+    for (auto* b : { &loop_, &manual_, &undoCut_, &deleteCut_, &tap_ })
+    {
+        dress (*b, false);
+        addChildComponent (b);
+    }
+    loop_.onClick = [this]
+    {
+        if (state_ == State::loaded) manualDraft();
+        if (editable()) toggleLoop();
+    };
+    manual_.onClick = [this] { manualDraft(); };
+    undoCut_.onClick = [this] { undoCut(); };
+    deleteCut_.onClick = [this] { eraseCut(); };
+    tap_.onClick = [this] { tapCut(); };
+    manual_.setTooltip ("Start with one slice. Loop and tap T, or double-click on the waveform.");
+    for (auto* b : { &pauses_, &grid_, &minus_, &plus_, &back_, &next_ })
+    {
+        dress (*b, false);
+        addChildComponent (b);
+    }
+    pauses_.setTooltip ("Split after quiet gaps. Try this on speech, vocals or separate notes.");
+    pauses_.onClick = [this] { splitSelection (Method::pauses, divisions_); };
+    grid_.setTooltip ("Divide the selection evenly. The original pitch and speed stay unchanged.");
+    grid_.onClick = [this] { splitSelection (Method::grid, divisions_); };
+    minus_.setTooltip ("Halve the grid count and split the selection");
+    plus_.setTooltip ("Double the grid count and split the selection");
+    minus_.onClick = [this] { splitSelection (Method::grid, divisions_ / 2); };
+    plus_.onClick = [this] { splitSelection (Method::grid, divisions_ * 2); };
+    back_.setTooltip ("Previous nine slices  [");
+    next_.setTooltip ("Next nine slices  ]");
+    back_.onClick = [this] { changeBank (-1); };
+    next_.onClick = [this] { changeBank (1); };
+    for (int i = 0; i < 9; ++i)
+    {
+        pads_[i].onClick = [this, i]
+        {
+            if (! editable() || moving_ >= 0 || bank_ + i >= kitPieces_) return;
+            focusDraft();
+            auditionSlice (bank_ + i);
+        };
+        addChildComponent (&pads_[i]);
+    }
+    loop_.setTooltip ("Loop the original selection at its recorded speed. Esc stops.");
+    undoCut_.setTooltip ("Undo a marker edit only. Does not restore SAMPLE zones.");
     choose_.setButtonText ("Choose...");
     dress (choose_, false);
     choose_.onClick = [this] { openChooser(); };
@@ -191,19 +219,21 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     clear_.setTooltip ("Unload this file and go back to the drop area");
     addAndMakeVisible (clear_);
 
-    transcribe_.setButtonText ("Transcribe to roll");
+    transcribe_.setButtonText ("Melody to MIDI");
     dress (transcribe_, true);
-    transcribe_.onClick = [this] { beginTranscribe(); };
-    transcribe_.setTooltip ("Replace the piano roll with the notes in the selection");
+    transcribe_.onClick = [this] { if (confirmSwitch ("Melody to MIDI")) beginTranscribe(); };
+    transcribe_.setTooltip ("Analyse the selection without changing PROJECT");
     addAndMakeVisible (transcribe_);
 
-    //  The second exit. Deliberately not a second primary button: two filled
-    //  buttons on one row read as "pick one of these" with no cue about which is
-    //  the page's own job, and the roll is what the page is named after.
-    cut_.setButtonText ("Cut to kit");
+    cut_.setButtonText ("Transients");
     dress (cut_, false);
-    cut_.onClick = [this] { beginCut (false); };
-    cut_.setTooltip ("Cut the selection into a kit on SAMPLE: one key per sound, or per hit");
+    cut_.onClick = [this]
+    {
+        if (! confirmSwitch ("Transients")) return;
+        cutOnePerSound_ = false;
+        beginCut (false);
+    };
+    cut_.setTooltip ("Split on attacks, keeping the original order and timing");
     addAndMakeVisible (cut_);
 
     //  The refusal's way out. It lives here rather than in the constructor's
@@ -232,42 +262,30 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     //  there is no third answer.
     scopeSel_.setButtonText ("Selection");
     dress (scopeSel_, true);
-    scopeSel_.onClick = [this] { cutWholeFile_ = false; resized(); repaint(); };
+    scopeSel_.onClick = [this] { if (cutWholeFile_ && confirmSwitch ("Selection")) { cutWholeFile_ = false; discardDraft(); } };
     scopeSel_.setTooltip ("Cut the highlighted part of the waveform");
     addAndMakeVisible (scopeSel_);
 
     scopeAll_.setButtonText ("Whole file");
     dress (scopeAll_, false);
-    scopeAll_.onClick = [this] { cutWholeFile_ = true; resized(); repaint(); };
+    scopeAll_.onClick = [this] { if (! cutWholeFile_ && confirmSwitch ("Whole file")) { cutWholeFile_ = true; discardDraft(); } };
     scopeAll_.setTooltip ("Cut the whole file - the roll can only hold "
                           + juce::String (barsSeconds(), 0) + " s, but a kit can be longer");
     addAndMakeVisible (scopeAll_);
 
-    //  What one key holds. Same shape as the scope chips - one filled, one
-    //  outline - because they are the same kind of question, and they answer it
-    //  about the next cut either way.
-    //
-    //  "Per sound" is the default and is not merely one of two: one hit per key
-    //  is a description of a loop (every 110 ms fragment of the same hat on its
-    //  own key), and what a player wants from a kit is the sounds. The other chip
-    //  is there because re-sequencing a loop is a real job and that mode does it
-    //  exactly.
-    perHit_.setButtonText ("Per hit");
-    dress (perHit_, false);
-    perHit_.onClick = [this] { setSoundMode (false); };
-    perHit_.setTooltip ("One key per hit: the loop taken apart, in time order. "
-                        "For re-sequencing the groove, not for playing it");
-    addAndMakeVisible (perHit_);
-
-    perSound_.setButtonText ("Per sound");
-    dress (perSound_, true);
-    perSound_.onClick = [this] { setSoundMode (true); };
-    perSound_.setTooltip ("One key per distinct sound, each the fullest take of it in the "
-                          "selection. Fewer keys, inside one octave, and every one playable");
+    perSound_.setButtonText ("Group sounds");
+    dress (perSound_, false);
+    perSound_.onClick = [this]
+    {
+        if (! confirmSwitch ("Group sounds")) return;
+        cutOnePerSound_ = true;
+        beginCut (false);
+    };
+    perSound_.setTooltip ("Detect attacks and keep a representative of each similar sound. No timing sequence.");
     addAndMakeVisible (perSound_);
 
     //  The three knobs the result row offers after a cut. They are phrased by
-    //  what the user gets ("more hits"), not by what the detector calls the
+    //  what the user gets ("More cuts"), not by what the detector calls the
     //  number it changes, because the detector's word for it - margin - appears
     //  nowhere else on this page or any other.
     //
@@ -275,14 +293,14 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     //  (see resized): how far apart two hits may be and still be one instrument.
     //  Same two buttons, because it is the same question - "give me more keys" -
     //  and the mechanism behind it is the only thing that changed.
-    moreHits_.setButtonText ("more hits");
+    moreHits_.setButtonText ("More cuts");
     dress (moreHits_, false);
     moreHits_.onClick = [this] { nudge (true); };
     moreHits_.setTooltip ("Lower the detector's threshold and cut again: quieter "
                           "transients start counting as hits");
     addAndMakeVisible (moreHits_);
 
-    fewerHits_.setButtonText ("fewer hits");
+    fewerHits_.setButtonText ("Fewer cuts");
     dress (fewerHits_, false);
     fewerHits_.onClick = [this] { nudge (false); };
     fewerHits_.setTooltip ("Raise the detector's threshold and cut again: the "
@@ -291,8 +309,18 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
 
     baseKey_.setButtonText ("start at C2");
     dress (baseKey_, false);
-    baseKey_.onClick = [this] { recut (cutFirstKey_ == 36 ? 12 : -12, 0.0f); };
-    baseKey_.setTooltip ("Move where the kit starts on the keyboard and cut again");
+    baseKey_.onClick = [this]
+    {
+        if (! editable()) { recut (cutFirstKey_ == 36 ? 12 : -12, 0.0f); return; }
+        kit_.firstKey = cutFirstKey_ = cutFirstKey_ == 36 ? 48 : 36;
+        kitFirstKey_ = cutFirstKey_;
+        kitLastKey_ = kitFirstKey_ + kitPieces_ - 1;
+        refreshSequence();
+        resized();
+        repaint();
+        focusDraft();
+    };
+    baseKey_.setTooltip ("Change the first MIDI key");
     addAndMakeVisible (baseKey_);
 
     //  The hand-over. Not a jump on success: the row it sits in is where the
@@ -300,8 +328,25 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     //  away from the user at the moment they are most likely to want them.
     openKit_.setButtonText ("Open in SAMPLE");
     dress (openKit_, true);
+    send_.setButtonText ("MIDI...");
+    dress (send_, false);
+    send_.onClick = [this] { sendMidi(); };
+    addChildComponent (send_);
     openKit_.onClick = [this]
     {
+        if (! applied_)
+        {
+            stopAudition();
+            if (! proc_.kitTargetEmpty()) { resized(); return; }
+            applied_ = proc_.publishKit (kit_);
+            if (! applied_)
+            {
+                hint_ = "Cannot apply. Shorten long slices.";
+            }
+            resized();
+            repaint();
+            return;
+        }
         if (onKitReady != nullptr)
             onKitReady();
     };
@@ -336,12 +381,19 @@ void TranscribePage::timerCallback()
     if (state_ == State::running)
         repaint (statusRow());
 
+    if (looping_)
+    {
+        if (! proc_.ownsWavePreview (clipPreview_) || proc_.samplePreviewPhase() < 0.0f)
+            stopAudition();
+        repaint (waveArea());
+        return;
+    }
     if (auditioning_)
     {
         //  The player reports -1 once the segment has run out, which is the only
         //  end-of-audition signal there is. Until then the playhead moves, and
         //  that movement is the feedback that says the press was heard.
-        if (proc_.samplePreviewPhase() < 0.0f)
+        if (! proc_.ownsWavePreview (clipPreview_) || proc_.samplePreviewPhase() < 0.0f)
         {
             auditioning_ = false;
 
@@ -371,7 +423,7 @@ juce::Rectangle<int> TranscribePage::content() const
 
 juce::Rectangle<int> TranscribePage::headerRow() const
 {
-    return content().removeFromTop (24);
+    return content().removeFromTop (kHeaderH - 4);
 }
 
 juce::Rectangle<int> TranscribePage::dropArea() const
@@ -498,11 +550,13 @@ void TranscribePage::resized()
 
     placeZones();
 
+    choose_.setEnabled (! running);
+    transcribe_.setEnabled (! running);
     choose_.setVisible (haveFile);
     clear_.setVisible (haveFile && ! running);
     transcribe_.setVisible (haveFile);
 
-    //  A cut publishes the zone table, so it cannot be started while a
+    //  A cut shares the status row, so it cannot be started while a
     //  transcription is in flight - that one reports back into this page's
     //  status row, and two jobs writing one sentence is how the first result
     //  gets read as the second. Disabled rather than hidden: a button that
@@ -527,19 +581,15 @@ void TranscribePage::resized()
         dress (scopeAll_,   cutWholeFile_);
     }
 
-    //  One key per sound or per hit, always available while there is a file: it
-    //  is not a fallback for long material the way the scope chips are, it is the
-    //  question the whole row is asking.
-    perHit_.setVisible (haveFile);
-    perSound_.setVisible (haveFile);
-    perHit_.setEnabled (! running);
-    perSound_.setEnabled (! running);
-
-    if (haveFile)
+    for (auto* b : { &perSound_, &manual_, &pauses_, &grid_, &minus_, &plus_ })
     {
-        dress (perHit_,   ! cutOnePerSound_);
-        dress (perSound_, cutOnePerSound_);
+        b->setVisible (haveFile);
+        b->setEnabled (! running);
     }
+    minus_.setEnabled (! running && divisions_ > 2);
+    plus_.setEnabled (! running && divisions_ < 64);
+    grid_.setButtonText ("Grid " + juce::String (divisions_));
+    layoutPads();
 
     //  The result row's buttons live and die with the kit they describe. No
     //  "disabled while empty" state: before the first cut there is no result to
@@ -550,6 +600,38 @@ void TranscribePage::resized()
     fewerHits_.setVisible (kitVisible);
     baseKey_.setVisible (kitVisible);
     openKit_.setVisible (kitVisible);
+    const bool empty = kitVisible && proc_.kitTargetEmpty();
+    openKit_.setEnabled (empty || applied_);
+    openKit_.setButtonText (applied_ ? "Open in SAMPLE" : empty ? "Fill empty slot" : "SAMPLE protected");
+    openKit_.setTooltip ("Apply only to a single empty slot. Existing samples and zones are protected.");
+    const bool edit = editable();
+    if (kitVisible && midi_.count > 0) send_.setButtonText ("Export...");
+    const bool handEdited = edit && (! undo_.empty() || method_ != Method::attacks);
+    dress (perSound_, kitVisible && cutOnePerSound_);
+    dress (cut_, edit && method_ == Method::attacks);
+    dress (grid_, edit && method_ == Method::grid);
+    dress (pauses_, edit && method_ == Method::pauses);
+    dress (manual_, edit && method_ == Method::manual);
+    auto row = selectionRow();
+    for (auto* b : { &undoCut_, &deleteCut_, &tap_, &loop_ })
+    {
+        b->setVisible (edit);
+        b->setBounds (row.removeFromRight (86).reduced (2, 1));
+    }
+    if (state_ == State::loaded)
+    {
+        loop_.setVisible (true);
+        loop_.setBounds (selectionRow().removeFromRight (150).reduced (2, 1));
+    }
+    loop_.setButtonText (looping_ ? "Stop" : edit ? "Loop" : "Loop selection");
+    dress (loop_, looping_);
+    tap_.setEnabled (looping_);
+    deleteCut_.setEnabled (selected_ > 0);
+    undoCut_.setEnabled (! undo_.empty());
+    send_.setVisible (state_ == State::done && midi_.count > 0);
+    auto buttons = statusRow().removeFromTop (22);
+    if (kitVisible) buttons.removeFromRight (kOpenKitW + 6);
+    send_.setBounds (buttons.removeFromRight (102));
 
     //  The refusal's offer obeys the same rule from the other side: it exists
     //  only while the sentence it answers to is on screen, and only when the
@@ -577,34 +659,30 @@ void TranscribePage::resized()
     fr.removeFromRight (osui::metrics::kGap);
     choose_.setBounds (fr.removeFromRight (86).withSizeKeepingCentre (86, 22));
 
-    //  One cursor across the whole action row. The exits used to be placed from
-    //  two separate copies of actionRow(), which stayed correct only because
-    //  nothing was ever added between them.
-    auto ar = actionRow();
-
-    transcribe_.setBounds (ar.removeFromLeft (kTranscribeW)
-                             .withSizeKeepingCentre (kTranscribeW, 28));
-    ar.removeFromLeft (osui::metrics::kGap);
-    cut_.setBounds (ar.removeFromLeft (kCutW).withSizeKeepingCentre (kCutW, 28));
-
+    auto modes = headerRow();
+    const bool narrow = modes.getWidth() < 830;
+    modes.removeFromLeft (narrow ? 80 : 116);
+    transcribe_.setBounds (modes.removeFromRight (narrow ? 116 : 146).reduced (0, 1));
+    modes.removeFromRight (6);
+    const float scale = juce::jmin (1.0f, modes.getWidth() / 548.0f);
+    const auto place = [&] (juce::TextButton& button, int width)
+    {
+        button.setBounds (modes.removeFromLeft (int (width * scale)).reduced (2, 1));
+    };
+    place (cut_, 104);
+    place (pauses_, 86);
+    place (minus_, 36);
+    place (grid_, 84);
+    place (plus_, 36);
+    place (manual_, 82);
+    place (perSound_, 120);
     if (scopeVisible)
     {
-        ar.removeFromLeft (osui::metrics::kGapSection);
-        scopeSel_.setBounds (ar.removeFromLeft (kScopeSelW)
-                               .withSizeKeepingCentre (kScopeSelW, kScopeChipH));
-        ar.removeFromLeft (kKitBtnGap);
-        scopeAll_.setBounds (ar.removeFromLeft (kScopeAllW)
-                               .withSizeKeepingCentre (kScopeAllW, kScopeChipH));
+        fr.removeFromRight (8);
+        scopeAll_.setBounds (fr.removeFromRight (kScopeAllW).reduced (0, 1));
+        fr.removeFromRight (4);
+        scopeSel_.setBounds (fr.removeFromRight (kScopeSelW).reduced (0, 1));
     }
-
-    //  From the right, so the two exits keep the positions they have always had:
-    //  a setting that appears next to an action must not move the action.
-    perSound_.setBounds (ar.removeFromRight (kPerSoundW)
-                           .withSizeKeepingCentre (kPerSoundW, kScopeChipH));
-    ar.removeFromRight (kKitBtnGap);
-    perHit_.setBounds (ar.removeFromRight (kPerHitW)
-                         .withSizeKeepingCentre (kPerHitW, kScopeChipH));
-
     if (kitVisible)
     {
         auto top = statusRow().removeFromTop (20);
@@ -632,6 +710,11 @@ void TranscribePage::resized()
         //  Which number these two move depends on what one key holds, so the
         //  label says it. Fixed widths (see kMoreHitsW) are sized for the longer
         //  of the two labels, so the pair does not jump when the mode changes.
+        if (handEdited)
+        {
+            moreHits_.setVisible (false);
+            fewerHits_.setVisible (false);
+        }
         if (cutOnePerSound_)
         {
             moreHits_.setButtonText ("more sounds");
@@ -643,8 +726,8 @@ void TranscribePage::resized()
         }
         else
         {
-            moreHits_.setButtonText ("more hits");
-            fewerHits_.setButtonText ("fewer hits");
+            moreHits_.setButtonText ("More cuts");
+            fewerHits_.setButtonText ("Fewer cuts");
             moreHits_.setTooltip ("Lower the detector's threshold and cut again: quieter "
                                   "transients start counting as hits");
             fewerHits_.setTooltip ("Raise the detector's threshold and cut again: the quiet "
@@ -674,7 +757,7 @@ double TranscribePage::currentBpm() const
 
 double TranscribePage::barsSeconds() const
 {
-    //  kMaxTicks over 96 ticks to the quarter: 1920/bpm seconds, 16.0 at 120.
+    //  64 bars of 4/4 at the current tempo.
     //  Follows the constant rather than hard-coding, so the roll growing from
     //  two bars to eight widened the default selection with it (4.0 -> 16.0 s).
     //  Anything past this would be transcribed and then refused by the roll.
@@ -759,7 +842,7 @@ void TranscribePage::resetSelection()
 void TranscribePage::openChooser()
 {
     chooser_ = std::make_unique<juce::FileChooser> (
-        "Choose audio to transcribe",
+        "Choose audio to slice or transcribe",
         juce::File::getSpecialLocation (juce::File::userMusicDirectory),
         kChooserPattern);
 
@@ -780,6 +863,7 @@ void TranscribePage::openChooser()
 
 bool TranscribePage::loadFile (const juce::File& f)
 {
+    if (state_ == State::running) return false;
     stopAudition();
     clearFile();
 
@@ -799,16 +883,17 @@ bool TranscribePage::loadFile (const juce::File& f)
     const double sr = reader->sampleRate > 0.0 ? reader->sampleRate : 44100.0;
     const juce::int64 total = reader->lengthInSamples;
 
-    if (total <= 1)
+    if (total <= 1 || total > 0x7fffffff)
     {
         state_ = State::empty;
-        message_ = "This file has no audio in it.";
+        message_ = "Empty or oversized file. Choose a shorter audio clip.";
         resized();
         repaint();
         return false;
     }
 
     const int channels = juce::jmax (1, (int) reader->numChannels);
+    double midEnergy = 0, leftEnergy = 0;
 
     //  Read in blocks and mix down as we go, rather than allocating the whole
     //  file as float and then a second copy for the mono sum. A three-minute
@@ -818,6 +903,8 @@ bool TranscribePage::loadFile (const juce::File& f)
     juce::AudioBuffer<float> block (channels, kBlock);
 
     pcm_.assign ((size_t) total, 0.0f);
+    peaksLo_.assign (kPeaks, 0.0f);
+    peaksHi_.assign (kPeaks, 0.0f);
 
     juce::int64 pos = 0;
     bool readOk = true;
@@ -841,6 +928,29 @@ bool TranscribePage::loadFile (const juce::File& f)
                 dst[i] += src[i];
         }
 
+        // Accumulate the display envelope before the model's mono mix.
+        // A polarity change in a single word must not hide it on the waveform.
+        for (int i = 0; i < n;)
+        {
+            const auto bucket = (size_t) ((pos + i) * kPeaks / total);
+            const auto limit = (juce::int64) (((bucket + 1) * total + kPeaks - 1) / kPeaks);
+            const int next = (int) juce::jmin ((juce::int64) n, limit - pos);
+            for (int ch = 0; ch < juce::jmin (2, channels); ++ch)
+            {
+                const auto range = block.findMinMax (ch, i, next - i);
+                peaksLo_[bucket] = juce::jmin (peaksLo_[bucket], range.getStart());
+                peaksHi_[bucket] = juce::jmax (peaksHi_[bucket], range.getEnd());
+            }
+            i = next;
+        }
+        if (channels == 2)
+            for (int i = 0; i < n; ++i)
+            {
+                const double mid = pcm_[(size_t) pos + (size_t) i] * 0.5;
+                const double left = block.getSample (0, i);
+                midEnergy += mid * mid;
+                leftEnergy += left * left;
+            }
         pos += n;
     }
 
@@ -862,11 +972,26 @@ bool TranscribePage::loadFile (const juce::File& f)
             v *= gain;
     }
 
+    // Avoid an empty waveform and silent source audition on inverted stereo.
+    if (channels == 2 && midEnergy < 0.01 * leftEnergy)
+    {
+        for (juce::int64 start = 0; start < total; start += kBlock)
+        {
+            const int n = (int) juce::jmin ((juce::int64) kBlock, total - start);
+            if (! reader->read (&block, 0, n, start, true, true))
+            {
+                clearFile();
+                message_ = "Could not read " + f.getFileName();
+                return false;
+            }
+            std::copy_n (block.getReadPointer (0), n, pcm_.data() + start);
+        }
+    }
     file_    = f;
     rate_    = sr;
     seconds_ = (double) total / sr;
 
-    buildPeaks();
+    finishPeaks();
     resetSelection();
 
     state_ = State::loaded;
@@ -885,9 +1010,7 @@ bool TranscribePage::loadFile (const juce::File& f)
     //  Another file, another answer: the scope and the two knobs describe the
     //  material they were chosen for. Kept across a re-cut, reset here.
     //
-    //  The mode is the exception: "one key per sound" is a way of working rather
-    //  than a setting arrived at for one take, so switching to it once should not
-    //  have to be repeated for every file.
+    cutOnePerSound_ = false;
     cutWholeFile_   = false;
     cutFirstKey_    = 36;
     cutSensitivity_ = 0.4f;
@@ -902,6 +1025,7 @@ void TranscribePage::clearFile()
 {
     stopAudition();
 
+    discardDraft();
     file_ = juce::File();
     pcm_.clear();
     std::vector<float>().swap (pcm_);
@@ -927,33 +1051,15 @@ void TranscribePage::clearFile()
     repaint();
 }
 
-void TranscribePage::buildPeaks()
+void TranscribePage::finishPeaks()
 {
-    peaksLo_.assign (kPeaks, 0.0f);
-    peaksHi_.assign (kPeaks, 0.0f);
-
-    const int n = (int) pcm_.size();
-
-    if (n < 2)
-        return;
-
-    for (int b = 0; b < kPeaks; ++b)
+    const auto peak = juce::jmax (*std::max_element (peaksHi_.begin(), peaksHi_.end()),
+                                 -*std::min_element (peaksLo_.begin(), peaksLo_.end()));
+    const float scale = 1.0f / juce::jmax (0.125f, peak);
+    for (int i = 0; i < kPeaks; ++i)
     {
-        const int from = (int) ((juce::int64) b * n / kPeaks);
-        const int to   = (int) ((juce::int64) (b + 1) * n / kPeaks);
-        const int last = juce::jmin (n, juce::jmax (from + 1, to));
-
-        float lo = 0.0f;
-        float hi = 0.0f;
-
-        for (int i = from; i < last; ++i)
-        {
-            lo = juce::jmin (lo, pcm_[(size_t) i]);
-            hi = juce::jmax (hi, pcm_[(size_t) i]);
-        }
-
-        peaksLo_[(size_t) b] = lo;
-        peaksHi_[(size_t) b] = hi;
+        peaksLo_[(size_t) i] *= scale;
+        peaksHi_[(size_t) i] *= scale;
     }
 }
 
@@ -970,7 +1076,10 @@ void TranscribePage::startAudition()
     if (to - from < 2)
         return;
 
-    proc_.previewTranscribeSegment (pcm_.data() + from, to - from, rate_);
+    float* mono = pcm_.data() + from;
+    juce::AudioBuffer<float> segment (&mono, 1, to - from);
+    clipPreview_ = proc_.startWavePreview (segment, juce::roundToInt (rate_));
+    if (! clipPreview_) return;
     auditioning_ = true;
 
     osui::moddrag::trace ("transcribe audition " + juce::String (from) + ".." + juce::String (to)
@@ -988,12 +1097,21 @@ void TranscribePage::startAudition()
 
 void TranscribePage::stopAudition()
 {
+    if (proc_.ownsWavePreview (clipPreview_)) proc_.stopSamplePreview();
+    if (looping_)
+    {
+        looping_ = false;
+        stopTimer();
+        resized();
+        repaint();
+    }
+    clipPreview_ = 0;
     if (! auditioning_)
         return;
 
     osui::moddrag::trace ("transcribe audition stop");
 
-    proc_.stopTranscribeSegmentPreview();
+
     auditioning_ = false;
 
     if (state_ != State::running)
@@ -1003,6 +1121,583 @@ void TranscribePage::stopAudition()
 }
 
 // ---- transcription ---------------------------------------------------------
+
+// Marker history belongs to this selection, never to the sample bank.
+bool TranscribePage::editable() const
+{
+    return state_ == State::done && kind_ == Kind::kit && ! cutOnePerSound_
+        && ! applied_ && kit_.rate > 0 && kit_.sourceAudio.getNumSamples() > 1
+        && ! kit_.starts.empty();
+}
+
+void TranscribePage::focusDraft()
+{
+    if (isShowing() && getPeer() != nullptr) grabKeyboardFocus();
+}
+
+void TranscribePage::Pad::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto r = getLocalBounds().reduced (2, 0).toFloat();
+    const auto accent = juce::Colour (kAccentFilter.base);
+    const auto ink = juce::Colour (kHeadingText);
+    const bool available = isEnabled();
+    const bool lit = active;
+    g.setColour (lit ? accent.withAlpha (down ? 0.33f : 0.22f) : ink.withAlpha (over && available ? 0.15f : available ? 0.075f : 0.025f));
+    g.fillRoundedRectangle (r, 5);
+    if (lit)
+    {
+        g.setColour (accent);
+        g.drawRoundedRectangle (r.reduced (0.8f), 4.5f, 1.5f);
+    }
+    g.setColour (ink.withAlpha (available ? 1.0f : 0.30f));
+    g.setFont (osui::labelFont (16.0f));
+    auto row = r.toNearestInt().reduced (5, 0);
+    g.drawText (juce::String ("ASDFGHJKL").substring (index % 9, index % 9 + 1),
+                row.removeFromLeft (row.getWidth() / 2), juce::Justification::centred);
+    if (available)
+    {
+        g.setFont (osui::labelFont (14.0f));
+        g.drawText (juce::String (index + 1), row, juce::Justification::centred);
+    }
+}
+
+void TranscribePage::layoutPads()
+{
+    auto row = actionRow();
+    const bool show = editable();
+    back_.setVisible (show && kitPieces_ > 9);
+    next_.setVisible (show && kitPieces_ > 9);
+    back_.setEnabled (bank_ > 0);
+    next_.setEnabled (bank_ + 9 < kitPieces_);
+    if (kitPieces_ > 9)
+    {
+        back_.setBounds (row.removeFromLeft (38).reduced (2, 0));
+        next_.setBounds (row.removeFromRight (38).reduced (2, 0));
+    }
+    for (int i = 0; i < 9; ++i)
+    {
+        auto& key = pads_[i];
+        key.setVisible (show);
+        if (! show) continue;
+        key.index = bank_ + i;
+        key.active = key.index == selected_;
+        key.setBounds (row.removeFromLeft (row.getWidth() / (9 - i)));
+        key.setEnabled (key.index < kitPieces_);
+        key.setName ("Slice " + juce::String (key.index + 1));
+        key.setTooltip (key.isEnabled() ? "Play slice " + juce::String (key.index + 1) + "   "
+                        + keyName (kitFirstKey_ + key.index) : juce::String());
+        key.repaint();
+    }
+}
+
+void TranscribePage::changeBank (int direction)
+{
+    if (! editable() || moving_ >= 0) return;
+    bank_ = juce::jlimit (0, 9 * ((kitPieces_ - 1) / 9), bank_ + 9 * direction);
+    layoutPads();
+    focusDraft();
+    repaint();
+}
+
+bool TranscribePage::confirmSwitch (const juce::String& target)
+{
+    if (! editable() || (undo_.empty() && method_ == Method::attacks)) return true;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (pending_ == target && now <= confirmUntil_ && hint_.startsWith ("Click again"))
+    {
+        pending_.clear();
+        return true;
+    }
+    pending_ = target;
+    confirmUntil_ = now + 4000.0;
+    hint_ = "Click again to replace cuts with " + target;
+    repaint();
+    return false;
+}
+
+// A phrase is a stretch of sound separated by quiet. Use channel energy
+// before downmix so a wide or polarity-inverted take does not look silent.
+std::vector<int> TranscribePage::phraseCuts (const juce::AudioBuffer<float>& source, int rate)
+{
+    std::vector<int> points { 0 };
+    const int n = source.getNumSamples(), step = juce::jmax (1, juce::roundToInt (0.005 * rate));
+    std::vector<float> levels;
+    levels.reserve ((size_t) (n / step + 1));
+    for (int a = 0; a < n; a += step)
+    {
+        float level = 0.0f;
+        for (int ch = 0; ch < source.getNumChannels(); ++ch)
+            level = juce::jmax (level, source.getRMSLevel (ch, a, juce::jmin (n - a, step)));
+        levels.push_back (level);
+    }
+    if (levels.size() < 24) return points;
+    auto sorted = levels;
+    const auto p = sorted.begin() + (std::ptrdiff_t) (sorted.size() * 95 / 100);
+    std::nth_element (sorted.begin(), p, sorted.end());
+    const float ref = juce::jmax (*p, *std::max_element (sorted.begin(), sorted.end()) * 0.08f);
+    if (ref < 1.0e-6f) return points;
+    const float quiet = ref * 0.032f, open = ref * 0.065f;
+    int gap = 0;
+    bool heard = false;
+    for (int i = 0; i + 3 < (int) levels.size(); ++i)
+    {
+        if (levels[(size_t) i] < quiet) { ++gap; continue; }
+        if (levels[(size_t) i] < open) continue;
+        // Require at least 3 of 4 active frames to ignore an isolated click.
+        int active = 0;
+        for (int j = 0; j < 4; ++j) active += levels[(size_t) (i + j)] >= open;
+        if (active < 3) continue;
+        // Backtrack to the quiet edge of a soft consonant. Stop at a true
+        // quiet frame, with a 60 ms bound on the extra lead-in.
+        int first = i;
+        while (first > 0 && i - first < 12 && levels[(size_t) (first - 1)] >= ref * 0.008f) --first;
+        const int at = (first - 3) * step;
+        if (heard && gap >= 20 && at - points.back() >= rate / 8 && n - at >= rate / 25)
+        {
+            points.push_back (at);
+            if (points.size() > 64) break;
+        }
+        heard = true;
+        gap = 0;
+    }
+    return points;
+}
+
+
+void TranscribePage::manualDraft()
+{
+    splitSelection (Method::manual, divisions_);
+}
+
+void TranscribePage::splitSelection (Method kind, int count)
+{
+    if (state_ == State::running || ! file_.existsAsFile() || moving_ >= 0 || count < 2 || count > 64) return;
+    const bool whole = cutWholeFile_ && scopeWholeAvailable();
+    const double start = whole ? 0 : selStart_;
+    const double span = whole ? seconds_ : selEnd_ - start;
+    if (span > 120.0 || span < 0.008)
+    {
+        hint_ = "Select 8 ms to 120 seconds";
+        repaint();
+        return;
+    }
+    const auto from = (juce::int64) std::llround (start * rate_);
+    const int n = (int) (std::llround ((start + span) * rate_) - from);
+    const int rate = juce::roundToInt (rate_);
+    if (n < 8 || (kind == Method::grid && n / count < juce::jmax (8, juce::roundToInt (rate * 0.008))))
+    {
+        hint_ = "Try fewer slices. Minimum length is 8 ms.";
+        repaint();
+        return;
+    }
+    const bool reuse = editable() && kit_.rate == rate && kit_.sourceAudio.getNumSamples() == n
+                       && std::abs (kitStart_ - start) * rate < 0.5;
+    juce::AudioBuffer<float> source;
+    if (! reuse)
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader (formats().createReaderFor (file_));
+        if (! reader || reader->sampleRate != rate_ || reader->lengthInSamples != (juce::int64) pcm_.size()
+            || reader->numChannels == 0 || reader->numChannels > 2)
+        {
+            hint_ = "Reload a mono or stereo clip";
+            repaint();
+            return;
+        }
+        source.setSize ((int) reader->numChannels, n);
+        if (! reader->read (&source, 0, n, from, true, true))
+        {
+            hint_ = "Read failed. Draft kept";
+            repaint();
+            return;
+        }
+    }
+    std::vector<int> points { 0 };
+    if (kind == Method::grid)
+        for (int i = 1; i < count; ++i)
+            points.push_back ((int) (((juce::int64) i * n + count / 2) / count));
+    if (kind == Method::pauses)
+    {
+        points = phraseCuts (reuse ? kit_.sourceAudio : source, rate);
+        if (points.size() < 2 || points.size() > 64)
+        {
+            hint_ = points.size() < 2 ? "No clear gaps. Try Grid or Manual." : "Over 64 phrases. Select a shorter part.";
+            repaint();
+            return;
+        }
+    }
+    if (reuse)
+    {
+        stopAudition();
+        if (method_ != kind || points != kit_.starts || sourceEnd_ != n)
+        {
+            remember();
+            method_ = kind;
+            divisions_ = count;
+            sourceEnd_ = n;
+            selected_ = 0;
+            kit_.starts = std::move (points);
+            rebuildDraft (undo_.back().points);
+        }
+        hint_.clear();
+        pending_.clear();
+        focusDraft();
+        repaint();
+        return;
+    }
+    if (editable() && ! confirmSwitch ("New selection")) return;
+    stopAudition();
+    discardDraft();
+    kind_ = Kind::kit;
+    state_ = State::done;
+    cutOnePerSound_ = false;
+    kitStart_ = start;
+    kit_.rate = juce::roundToInt (rate_);
+    kit_.firstKey = cutFirstKey_;
+    kit_.label = file_.getFileNameWithoutExtension();
+    kit_.source = file_;
+    kit_.sourceAudio = std::move (source);
+    kit_.starts = std::move (points);
+    divisions_ = count;
+    method_ = kind;
+    kitForced_ = false;
+    kitMs_ = 0;
+    kitDropped_ = kitOnsets_ = kitSounds_ = kitFolded_ = 0;
+    midiBpm_ = currentBpm();
+    rebuildDraft();
+    focusDraft();
+}
+
+int TranscribePage::endOf (int i) const
+{
+    return i + 1 < (int) kit_.starts.size() ? kit_.starts[(size_t) i + 1] : sourceEnd_;
+}
+
+void TranscribePage::refreshSequence()
+{
+    ++draftVersion_;
+    midi_.reset();
+    if (cutOnePerSound_ || kit_.rate <= 0) return;
+    const double ticks = midiBpm_ * errasynth::NotePattern::kPpq / 60.0 / kit_.rate;
+    midi_.length = 1;
+    for (size_t i = 0; i < kit_.clips.size(); ++i)
+    {
+        errasynth::Note note;
+        note.pitch = kit_.firstKey + (int) i;
+        note.velocity = 1.0f;
+        note.start = juce::roundToInt (kit_.starts[i] * ticks);
+        const int end = juce::roundToInt ((kit_.starts[i] + kit_.clips[i].getNumSamples()) * ticks);
+        if (end > errasynth::NotePattern::kMaxTicks || end <= note.start)
+        {
+            midi_.reset();
+            return;
+        }
+        note.length = end - note.start;
+        midi_.place (note);
+        midi_.length = juce::jmax (midi_.length, end);
+    }
+}
+
+void TranscribePage::rebuildDraft (const std::vector<int>& previous)
+{
+    if (sourceEnd_ == 0) sourceEnd_ = kit_.sourceAudio.getNumSamples();
+    kitPieces_ = (int) kit_.starts.size();
+    kitFirstKey_ = kit_.firstKey;
+    kitLastKey_ = kitFirstKey_ + kitPieces_ - 1;
+    selected_ = juce::jlimit (0, kitPieces_ - 1, selected_);
+    bank_ = (selected_ / 9) * 9;
+    const auto& source = kit_.sourceAudio;
+    // Reuse unchanged slices. A shrinking tail must not retain the allocation
+    // for the full selection at each successive tap.
+    auto old = std::move (kit_.clips);
+    kit_.clips.resize (kit_.starts.size());
+    for (int i = 0; i < kitPieces_; ++i)
+    {
+        const int a = kit_.starts[(size_t) i], n = endOf (i) - a;
+        auto& clip = kit_.clips[(size_t) i];
+        const auto match = std::lower_bound (previous.begin(), previous.end(), a);
+        if (match != previous.end() && *match == a)
+        {
+            const auto index = (size_t) (match - previous.begin());
+            if (index < old.size() && old[index].getNumSamples() == n)
+            {
+                clip = std::move (old[index]);
+                continue;
+            }
+        }
+        clip.setSize (juce::jmin (2, source.getNumChannels()), n);
+        for (int ch = 0; ch < clip.getNumChannels(); ++ch)
+            clip.copyFrom (ch, 0, source, ch, a, n);
+        const int in = juce::jmin (n / 4, juce::roundToInt (kit_.rate * 0.001));
+        const int out = juce::jmin (n / 4, juce::roundToInt (kit_.rate * 0.006));
+        if (in > 0) clip.applyGainRamp (0, in, 0.0f, 1.0f);
+        if (out > 0) clip.applyGainRamp (n - out, out, 1.0f, 0.0f);
+    }
+    refreshSequence();
+    resized();
+    repaint();
+}
+
+void TranscribePage::remember()
+{
+    if (undo_.size() >= 64) undo_.erase (undo_.begin());
+    undo_.push_back ({ kit_.starts, selected_, sourceEnd_, divisions_, method_ });
+    pending_.clear();
+    method_ = Method::manual;
+    hint_.clear();
+}
+
+void TranscribePage::undoCut()
+{
+    if (! editable() || undo_.empty() || moving_ >= 0) return;
+    stopAudition();
+    const auto previous = std::move (kit_.starts);
+    kit_.starts = std::move (undo_.back().points);
+    selected_ = undo_.back().selection;
+    method_ = undo_.back().method;
+    divisions_ = undo_.back().divisions;
+    sourceEnd_ = undo_.back().end;
+    pending_.clear();
+    undo_.pop_back();
+    hint_ = "Cut undone";
+    rebuildDraft (previous);
+    focusDraft();
+}
+
+void TranscribePage::eraseCut()
+{
+    if (! editable() || selected_ <= 0 || moving_ >= 0) return;
+    stopAudition();
+    remember();
+    kit_.starts.erase (kit_.starts.begin() + selected_);
+    --selected_;
+    rebuildDraft (undo_.back().points);
+    focusDraft();
+}
+
+int TranscribePage::minSpan() const
+{
+    return juce::jmax (8, juce::roundToInt (kit_.rate * 0.008));
+}
+
+void TranscribePage::addCut (int at)
+{
+    if (! editable() || moving_ >= 0) return;
+    const auto it = std::lower_bound (kit_.starts.begin(), kit_.starts.end(), at);
+    const int index = (int) (it - kit_.starts.begin());
+    if (kit_.starts.size() >= 64 || kitLastKey_ >= 127)
+        hint_ = "Key limit reached";
+    else if (! index || at - kit_.starts[(size_t) index - 1] < minSpan()
+             || endOf (index - 1) - at < minSpan())
+        hint_ = "Leave at least 8 ms";
+    else
+    {
+        remember();
+        kit_.starts.insert (it, at);
+        selected_ = index;
+        rebuildDraft (undo_.back().points);
+        if (! looping_) auditionSlice (index);
+    }
+    repaint();
+}
+
+void TranscribePage::auditionSlice (int index)
+{
+    if (index < 0 || index >= (int) kit_.clips.size()) return;
+    stopAudition();
+    selected_ = index;
+    bank_ = (index / 9) * 9;
+    pending_.clear();
+    hint_.clear();
+    clipPreview_ = proc_.startWavePreview (kit_.clips[(size_t) index], kit_.rate);
+    if (clipPreview_ == 0) hint_ = "Audio unavailable";
+    resized();
+    repaint();
+}
+
+void TranscribePage::toggleLoop()
+{
+    if (! editable() || moving_ >= 0) return;
+    const bool stop = looping_;
+    stopAudition();
+    if (! stop)
+    {
+        // Play on the source clock, not the GUI timer or the host grid.
+        auto& audio = kit_.sourceAudio;
+        juce::AudioBuffer<float> span (audio.getArrayOfWritePointers(),
+            juce::jmin (2, audio.getNumChannels()), sourceEnd_);
+        clipPreview_ = proc_.startSlicePreview (span, kit_.rate, true);
+        looping_ = clipPreview_ != 0;
+        if (looping_) startTimerHz (30);
+        else hint_ = "Audio unavailable";
+    }
+    resized();
+    focusDraft();
+    repaint();
+}
+
+void TranscribePage::tapCut()
+{
+    if (! looping_ || ! proc_.ownsWavePreview (clipPreview_)) return;
+    const auto phase = proc_.samplePreviewPhase();
+    if (phase >= 0) addCut (juce::roundToInt (phase * sourceEnd_));
+    focusDraft();
+}
+
+bool TranscribePage::keyPressed (const juce::KeyPress& key)
+{
+    if (! editable() || moving_ >= 0) return false;
+    const auto mods = key.getModifiers();
+    const int code = key.getKeyCode();
+    if (mods.isCommandDown() && ! mods.isShiftDown() && ! mods.isAltDown() && code == 'Z')
+    {
+        undoCut(); // never pass a draft undo through to the project's undo stack
+        return true;
+    }
+    if (mods.isAnyModifierKeyDown()) return false;
+    if (code == '[' || code == ']') { changeBank (code == '[' ? -1 : 1); return true; }
+    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) eraseCut();
+    else if (code == juce::KeyPress::escapeKey) stopAudition();
+    else if (code == 'T' && looping_) tapCut();
+    else if (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey)
+    {
+        if (selected_ > 0)
+        {
+            const int step = juce::jmax (1, juce::roundToInt (kit_.rate * 0.001));
+            const int at = kit_.starts[(size_t) selected_] + (code == juce::KeyPress::leftKey ? -step : step);
+            if (at >= kit_.starts[(size_t) selected_ - 1] + minSpan() && at <= endOf (selected_) - minSpan())
+            {
+                remember();
+                kit_.starts[(size_t) selected_] = at;
+                rebuildDraft (undo_.back().points);
+                auditionSlice (selected_);
+            }
+        }
+    }
+    else
+    {
+        const int index = juce::String ("ASDFGHJKL").indexOfChar ((juce::juce_wchar) code);
+        if (index < 0 || bank_ + index >= kitPieces_) return false;
+        auditionSlice (bank_ + index);
+    }
+    return true;
+}
+
+void TranscribePage::visibilityChanged()
+{
+    if (! isShowing())
+    {
+        stopAudition();
+        moving_ = -1;
+        grab_ = Grab::none;
+    }
+}
+
+
+
+void TranscribePage::discardDraft()
+{
+    stopAudition();
+    ++draftVersion_;
+    undo_.clear();
+    sourceEnd_ = selected_ = bank_ = 0;
+    method_ = Method::attacks;
+    pending_.clear();
+    moving_ = -1;
+    hint_.clear();
+    kit_ = {};
+    send_.setButtonText ("MIDI...");
+    midi_.reset();
+    applied_ = false;
+    if (state_ == State::done || state_ == State::failed) state_ = State::loaded;
+    resized();
+    repaint();
+}
+
+// Export the exact faded clips and matching key numbers without touching SAMPLE.
+// Build beside the target and rename only after the complete archive is flushed.
+bool TranscribePage::saveBundle (const juce::File& target) const
+{
+    if (! target.hasFileExtension ("zip") || kind_ != Kind::kit || midi_.count <= 0
+        || midi_.count != (int) kit_.clips.size() || kit_.rate <= 0)
+        return false;
+    juce::TemporaryFile archive (target);
+    juce::TemporaryFile notes (target.getSiblingFile ("groove.mid"));
+    juce::String reason;
+    if (! errasynth::writePatternMidi (midi_, notes.getFile(), reason)) return false;
+    std::vector<std::unique_ptr<juce::TemporaryFile>> waves;
+    juce::ZipFile::Builder builder;
+    builder.addFile (notes.getFile(), 0, "Groove.mid");
+    juce::WavAudioFormat format;
+    for (size_t i = 0; i < kit_.clips.size(); ++i)
+    {
+        const auto& clip = kit_.clips[i];
+        const auto name = "Key-" + juce::String (kit_.firstKey + (int) i) + ".wav";
+        auto temp = std::make_unique<juce::TemporaryFile> (target.getSiblingFile (name));
+        auto stream = temp->getFile().createOutputStream();
+        if (! stream || ! stream->openedOk()) return false;
+        {
+            std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
+                stream.get(), kit_.rate, (unsigned) clip.getNumChannels(), 24, {}, 0));
+            if (! writer) return false;
+            stream.release();
+            if (! writer->writeFromAudioSampleBuffer (clip, 0, clip.getNumSamples())
+                || ! writer->flush()) return false;
+        }
+        builder.addFile (temp->getFile(), 0, name);
+        waves.push_back (std::move (temp));
+    }
+    auto output = archive.getFile().createOutputStream();
+    if (! output || ! output->openedOk() || ! builder.writeToStream (*output, nullptr)) return false;
+    output->flush();
+    if (output->getStatus().failed()) return false;
+    output.reset();
+    return archive.overwriteTargetFileWithTemporary();
+}
+
+void TranscribePage::sendMidi()
+{
+    if (midi_.count == 0 || state_ != State::done) return;
+    auto copy = std::make_shared<errasynth::NotePattern> (midi_);
+    const auto bpm = midiBpm_;
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Draft at " + juce::String (bpm, 2) + " BPM");
+    menu.addItem (1, "Send to empty ROLL / PROJECT",
+                  proc_.notePattern().count == 0 && std::abs (currentBpm() - bpm) < 0.01);
+    menu.addItem (2, "Save MIDI...");
+    const auto version = draftVersion_;
+    if (kind_ == Kind::kit) menu.addItem (3, "Save slices + MIDI (.zip)...");
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&send_),
+        [safe = juce::Component::SafePointer<TranscribePage> (this), copy, bpm, version] (int id)
+        {
+            if (! safe || ! id || version != safe->draftVersion_ || safe->state_ != State::done || ! (safe->midi_ == *copy)) return;
+            if (id == 1)
+            {
+                auto& pat = safe->proc_.notePattern();
+                if (pat.count || std::abs (safe->currentBpm() - bpm) >= 0.01) return;
+                pat = *copy;
+                safe->proc_.notePatternChanged();
+                safe->send_.setButtonText ("Sent / MIDI");
+                return;
+            }
+            const bool pack = id == 3;
+            const auto target = errasynth::patternMidiFile (ErraSynthAudioProcessor::generatedMidiDir());
+            safe->chooser_ = std::make_unique<juce::FileChooser> (pack ? "Save kit" : "Save MIDI",
+                pack ? target.withFileExtension ("zip") : target, pack ? "*.zip" : "*.mid");
+            safe->chooser_->launchAsync (juce::FileBrowserComponent::saveMode
+                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+                [safe, copy, pack, version] (const juce::FileChooser& fc)
+                {
+                    const auto file = fc.getResult();
+                    if (! safe || file == juce::File()) return;
+                    if (version != safe->draftVersion_) return;
+                    juce::String reason;
+                    const bool ok = pack ? safe->saveBundle (file)
+                                         : file.hasFileExtension ("mid;midi") && errasynth::writePatternMidi (*copy, file, reason);
+                    safe->hint_ = ok ? "Saved " + file.getFileName() : "Save failed. Check file extension and permissions.";
+                    safe->repaint();
+                });
+        });
+}
 
 void TranscribePage::beginTranscribe()
 {
@@ -1015,8 +1710,19 @@ void TranscribePage::beginTranscribe()
 
     stopAudition();
 
+    discardDraft();
+    kind_ = Kind::roll;
+    if (ostr::modelFile (ostr::kBasicPitchModel).empty())
+    {
+        state_ = State::failed;
+        message_ = "Missing models/basic_pitch.onnx. Audio slicing still works.";
+        resized();
+        repaint();
+        return;
+    }
+    midiBpm_ = currentBpm();
     ostr::EngineParams params;
-    params.bpm              = currentBpm();
+    params.bpm              = midiBpm_;
     params.startSeconds     = selStart_;
     params.maxSourceSeconds = juce::jmax (kMinSelection, selEnd_ - selStart_);
     params.mergeHarmonics   = true;
@@ -1082,13 +1788,10 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
         return;
     }
 
-    //  The roll is replaced, not appended: the selection is the whole answer the
-    //  user asked for, and mixing it into a pattern that was already there
-    //  produces a chord of two unrelated phrases.
-    auto& pattern = proc_.notePattern();
-    proc_.noteSequencer().requestAllNotesOff();
-    pattern.clear();
-
+    // Keep the result local until an explicit send.
+    auto& pattern = midi_;
+    pattern.reset();
+    pattern.length = 1;
     int droppedFull = 0;
     int lo = 127;
     int hi = 0;
@@ -1108,10 +1811,10 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
     //  normalise() on the next save-and-reopen; see NotePattern::growToFitNotes.
     pattern.growToFitNotes();
 
-    proc_.notePatternChanged();
+
 
     notesPlaced_  = (int) notes.size() - droppedFull;
-    notesDropped_ = result.droppedOver + droppedFull;
+    notesDropped_ = result.droppedOver + result.droppedFull + droppedFull;
     rangeText_    = noteName (lo) + "-" + noteName (hi);
 
     state_ = State::done;
@@ -1151,6 +1854,7 @@ void TranscribePage::beginCut (bool force)
     //  a piece of the old selection.
     stopAudition();
 
+    discardDraft();
     kind_ = Kind::kit;
 
     //  Running first, then the work one turn later. The row has to say
@@ -1181,8 +1885,16 @@ void TranscribePage::runCut (bool force)
     //  A page that was cleared, reloaded or torn down between the press and
     //  this call has nothing to cut: the file it was going to read is gone and
     //  the row it would write to belongs to another result.
-    if (state_ != State::running || ! file_.existsAsFile())
+    if (state_ != State::running) return;
+    if (! file_.existsAsFile())
+    {
+        stopTimer();
+        state_ = State::failed;
+        message_ = "Source file unavailable. Choose audio again.";
+        resized();
+        repaint();
         return;
+    }
 
     const bool   whole = cutWholeFile_ && scopeWholeAvailable();
     const double start = whole ? 0.0 : selStart_;
@@ -1196,10 +1908,11 @@ void TranscribePage::runCut (bool force)
     //  so a kit never needs a key the same performance could not play. The
     //  control port's defaults are the same numbers, so the two doors to this
     //  cut produce the same table.
+    kitStart_ = start;
     const auto report = proc_.sliceFileSpanToKit (file_, start, span,
                                                   file_.getFileNameWithoutExtension(),
                                                   cutFirstKey_, 64, cutSensitivity_, force,
-                                                  cutOnePerSound_, cutMergeDb_);
+                                                  cutOnePerSound_, cutMergeDb_, &kit_);
 
     finishCut (report);
 }
@@ -1221,28 +1934,6 @@ void TranscribePage::nudge (bool more)
     recut (0, more ? 0.15f : -0.15f);
 }
 
-void TranscribePage::setSoundMode (bool onePerSound)
-{
-    if (cutOnePerSound_ == onePerSound)
-        return;
-
-    cutOnePerSound_ = onePerSound;
-
-    //  A kit on screen was made under the old answer, so the chips would be
-    //  describing a keyboard that is not there. Cut again with everything else
-    //  held - the same way the three knobs under the result behave, and cheap:
-    //  the whole-file case is the slowest thing here and it is under half a
-    //  second.
-    if (state_ == State::done && kind_ == Kind::kit && file_.existsAsFile())
-    {
-        recut (0, 0.0f);
-        return;
-    }
-
-    resized();
-    repaint();
-}
-
 void TranscribePage::recut (int firstKeyShift, float sensitivityShift)
 {
     cutFirstKey_    = juce::jlimit (12, 96, cutFirstKey_ + firstKeyShift);
@@ -1250,7 +1941,7 @@ void TranscribePage::recut (int firstKeyShift, float sensitivityShift)
 
     //  A re-cut keeps the decision the last one was made under: these three
     //  buttons tune a result, they do not re-open the question of whether the
-    //  material was a kit. Without this, "fewer hits" on a forced kit would
+    //  material was a kit. Without this, "Fewer cuts" on a forced kit would
     //  refuse - the density barely moves - and the user would have to press
     //  "cut anyway" again for every nudge. If the new sensitivity does bring the
     //  material under the guard, the flag is simply never consulted.
@@ -1315,6 +2006,7 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
         return;
     }
 
+    midiBpm_ = currentBpm();
     kitPieces_   = report.pieces;
     kitFirstKey_ = report.firstKey;
     kitLastKey_  = report.lastKey;
@@ -1328,6 +2020,15 @@ void TranscribePage::finishCut (const ErraSynthAudioProcessor::SliceKitReport& r
 
     state_ = State::done;
     message_ = report.message;
+    if (editable())
+    {
+        // Keep the exact selected downbeat and any leading rest. Do not
+        // extend the last key across discarded hits beyond the 64-key limit.
+        sourceEnd_ = kit_.starts.back() + kit_.clips.back().getNumSamples();
+        kit_.starts.front() = 0;
+        rebuildDraft();
+        focusDraft();
+    }
 
     resized();
     repaint();
@@ -1343,6 +2044,17 @@ void TranscribePage::mouseDown (const juce::MouseEvent& e)
                           + "  wave " + waveArea().toString()
                           + "  sel " + juce::String (selStart_, 2) + "-" + juce::String (selEnd_, 2));
 
+    if (state_ == State::loaded)
+    {
+        const auto band = actionRow().withBottom (statusRow().getBottom() - 6);
+        if (band.contains (e.getPosition()))
+        {
+            const int i = juce::jlimit (0, 3, (e.getPosition().x - band.getX()) * 4 / band.getWidth());
+            juce::TextButton* actions[] = { &cut_, &pauses_, &grid_, &manual_ };
+            if (actions[i]->isEnabled()) actions[i]->onClick();
+            return;
+        }
+    }
     if (state_ == State::empty)
     {
         if (dropArea().toFloat().contains (e.position))
@@ -1351,6 +2063,42 @@ void TranscribePage::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    if (state_ == State::done && kind_ == Kind::kit && overWave (e.position) && ! e.mods.isShiftDown())
+    {
+        focusDraft();
+        const int at = juce::roundToInt ((xToSeconds (e.position.x) - kitStart_) * kit_.rate);
+        if (editable() && (at < 0 || at >= sourceEnd_)) return;
+        stopAudition();
+        if (editable() && e.getNumberOfClicks() == 2)
+        {
+            addCut (at);
+            return;
+        }
+        if (editable())
+        {
+            float best = 7.0f;
+            for (int i = 1; i < kitPieces_; ++i)
+            {
+                const float distance = std::abs (e.position.x - secondsToX (
+                    kitStart_ + (double) kit_.starts[(size_t) i] / kit_.rate));
+                if (distance < best) { best = distance; moving_ = i; }
+            }
+            if (moving_ >= 0)
+            {
+                dragAt_ = kit_.starts[(size_t) moving_];
+                lastScrub_ = 0;
+                auditionSlice (moving_);
+                return;
+            }
+        }
+        for (size_t i = 0; i < kit_.clips.size(); ++i)
+            if (at >= kit_.starts[i] && at < kit_.starts[i] + kit_.clips[i].getNumSamples())
+            {
+                auditionSlice ((int) i);
+                break;
+            }
+        return;
+    }
     if (state_ == State::running || ! overWave (e.position))
         return;
 
@@ -1382,6 +2130,7 @@ void TranscribePage::mouseDown (const juce::MouseEvent& e)
     }
     else
     {
+        discardDraft();
         grab_ = Grab::create;
         selStart_ = selEnd_ = dragAnchor_;
         clampSelection();
@@ -1391,11 +2140,31 @@ void TranscribePage::mouseDown (const juce::MouseEvent& e)
 
 void TranscribePage::mouseDrag (const juce::MouseEvent& e)
 {
+    if (moving_ > 0 && editable())
+    {
+        const int low = kit_.starts[(size_t) moving_ - 1] + minSpan();
+        const int high = endOf (moving_) - minSpan();
+        if (low > high) return;
+        dragAt_ = juce::jlimit (low, high, juce::roundToInt ((xToSeconds (e.position.x) - kitStart_) * kit_.rate));
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (now - lastScrub_ >= 65)
+        {
+            lastScrub_ = now;
+            auto& raw = kit_.sourceAudio;
+            juce::AudioBuffer<float> head (raw.getArrayOfWritePointers(), juce::jmin (2, raw.getNumChannels()),
+                dragAt_, juce::jmin (kit_.rate / 5, endOf (moving_) - dragAt_));
+            clipPreview_ = proc_.startWavePreview (head, kit_.rate);
+        }
+        repaint();
+        return;
+    }
     if (grab_ == Grab::none)
         return;
 
     if (! dragMoved_ && std::abs (e.position.x - dragAnchorX_) > kMoveSlop)
     {
+        cutWholeFile_ = false;
+        discardDraft();
         dragMoved_ = true;
 
         osui::moddrag::trace ("transcribe drag   at " + juce::String (e.position.x, 1)
@@ -1415,6 +2184,7 @@ void TranscribePage::mouseDrag (const juce::MouseEvent& e)
         && seconds_ - (dragSelEnd_ - dragSelStart_) <= 1.0e-9)
     {
         stopAudition();
+        discardDraft();
         grab_ = Grab::create;
         selStart_ = selEnd_ = dragAnchor_;
     }
@@ -1456,6 +2226,19 @@ void TranscribePage::mouseDrag (const juce::MouseEvent& e)
 
 void TranscribePage::mouseUp (const juce::MouseEvent&)
 {
+    if (moving_ > 0 && editable())
+    {
+        const int index = moving_;
+        moving_ = -1;
+        if (dragAt_ != kit_.starts[(size_t) index])
+        {
+            remember();
+            kit_.starts[(size_t) index] = dragAt_;
+            rebuildDraft (undo_.back().points);
+            auditionSlice (index);
+            return;
+        }
+    }
     stopAudition();
     grab_ = Grab::none;
     dragMoved_ = false;
@@ -1473,6 +2256,25 @@ void TranscribePage::mouseMove (const juce::MouseEvent& e)
         repaint();
     }
 
+    if (! over && state_ == State::loaded
+        && actionRow().withBottom (statusRow().getBottom() - 6).contains (e.getPosition()))
+    {
+        hoverZone_ = 0;
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        return;
+    }
+    if (over && editable() && ! e.mods.isShiftDown())
+    {
+        hoverZone_ = 0;
+        for (int i = 1; i < kitPieces_; ++i)
+            if (std::abs (e.position.x - secondsToX (kitStart_ + (double) kit_.starts[(size_t) i] / kit_.rate)) < 7.0f)
+            {
+                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                return;
+            }
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        return;
+    }
     if (state_ == State::empty || ! over)
     {
         if (hoverZone_ != 0)
@@ -1577,6 +2379,7 @@ void TranscribePage::dress (juce::TextButton& b, bool on)
 
 void TranscribePage::paint (juce::Graphics& g)
 {
+    g.fillAll (kBackground);
     paintHeader (g);
 
     if (state_ == State::empty)
@@ -1604,14 +2407,44 @@ void TranscribePage::paint (juce::Graphics& g)
 
 void TranscribePage::paintHeader (juce::Graphics& g)
 {
-    auto r = content();
-
+    auto r = headerRow();
     g.setColour (kHeadingText);
-    g.setFont (osui::labelFont (16.0f));
-    g.drawText ("TRANSCRIBE", r.removeFromTop (24), juce::Justification::centredLeft);
-
-    g.setColour (kBorder.withAlpha (0.35f));
-    g.fillRect (r.removeFromTop (1));
+    g.setFont (osui::labelFont (r.getWidth() < 830 ? 15.0f : 18.0f));
+    g.drawText (state_ == State::empty ? "Audio to slices or MIDI" : "Slice audio",
+                r, juce::Justification::centredLeft);
+    if (state_ == State::empty) return;
+    if (editable())
+    {
+        const auto* chosen = method_ == Method::manual ? &manual_ : method_ == Method::grid ? &grid_
+                           : method_ == Method::pauses ? &pauses_ : &cut_;
+        g.setColour (kAccentFilter.base);
+        g.fillRoundedRectangle (chosen->getBounds().withY (r.getBottom()).withHeight (3).reduced (7, 0).toFloat(), 1.5f);
+    }
+    else if (state_ == State::loaded)
+    {
+        const char* titles[] = { "Transients", "Phrases", "Grid", "Manual" };
+        const char* tips[] = { "Rhythms and plucks", "Voices with pauses", "Pads and loops", "Tap T while looping" };
+        auto band = actionRow().withBottom (statusRow().getBottom() - 6);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto item = band.removeFromLeft (band.getWidth() / (4 - i)).reduced (3, 2);
+            g.setColour (kHeadingText.withAlpha (0.05f));
+            g.fillRoundedRectangle (item.toFloat(), 6);
+            g.setColour (kHeadingText);
+            g.setFont (osui::labelFont (16.0f));
+            g.drawText (titles[i], item.removeFromTop (item.getHeight() / 2), juce::Justification::centred);
+            g.setFont (osui::labelFont (14.0f));
+            g.setColour (kBodyText);
+            g.drawText (tips[i], item, juce::Justification::centred);
+        }
+    }
+    else if (state_ == State::failed)
+    {
+        g.setColour (kBodyText);
+        g.setFont (osui::labelFont (14.0f));
+        g.drawFittedText ("Transients for attacks      Phrases for pauses      Grid for equal slices      Manual to tap along",
+                          actionRow(), juce::Justification::centred, 1);
+    }
 }
 
 void TranscribePage::paintDropArea (juce::Graphics& g)
@@ -1637,16 +2470,15 @@ void TranscribePage::paintDropArea (juce::Graphics& g)
     const float midY = r.getCentreY();
 
     g.setColour (kBodyText);
-    g.setFont (osui::labelFont (14.0f));
-    g.drawText ("Drop audio or click to browse",
+    g.setFont (osui::labelFont (19.0f));
+    g.drawText (message_.isEmpty() ? juce::String ("Drop audio or click to browse") : message_,
                 r.withY (midY - 20.0f).withHeight (20.0f),
                 juce::Justification::centred);
 
     g.setColour (kOffText);
     g.setFont (osui::labelFont (11.0f));
-    g.drawText ("Roll length  " + juce::String (barsSeconds(), 1) + " s at "
-                    + juce::String (currentBpm(), 0) + " BPM",
-                r.withY (midY + 2.0f).withHeight (16.0f),
+    g.setFont (osui::labelFont (14.0f));
+    g.drawText ("Vocals, instruments, loops or field recordings", r.withY (midY + 6.0f).withHeight (20.0f),
                 juce::Justification::centred);
 }
 
@@ -1656,7 +2488,8 @@ void TranscribePage::paintFileRow (juce::Graphics& g)
 
     g.setColour (kHeadingText);
     g.setFont (osui::labelFont (13.0f));
-    g.drawText (file_.getFileName(), r.withTrimmedRight (160),
+    r.removeFromRight (scopeWholeAvailable() ? 335 : 160);
+    g.drawText (file_.getFileName(), r.withTrimmedRight (145),
                 juce::Justification::centredLeft, true);
 
     //  Rate and length. "0:09" used to lead this line and was the same duration
@@ -1667,7 +2500,7 @@ void TranscribePage::paintFileRow (juce::Graphics& g)
 
     g.setColour (kOffText);
     g.setFont (osui::labelFont (11.0f));
-    g.drawText (info, r.withTrimmedRight (160), juce::Justification::centredRight);
+    g.drawText (info, r, juce::Justification::centredRight);
 }
 
 void TranscribePage::paintWave (juce::Graphics& g)
@@ -1682,8 +2515,9 @@ void TranscribePage::paintWave (juce::Graphics& g)
 
     const float mid = r.getCentreY();
 
-    const float x0 = secondsToX (selStart_);
-    const float x1 = secondsToX (selEnd_);
+    const bool all = cutWholeFile_ && scopeWholeAvailable();
+    const float x0 = secondsToX (all ? 0.0 : selStart_);
+    const float x1 = secondsToX (all ? seconds_ : selEnd_);
 
     auto sel = juce::Rectangle<float>::leftTopRightBottom (x0, r.getY(),
                                                            juce::jmax (x0 + 1.0f, x1), r.getBottom())
@@ -1700,15 +2534,16 @@ void TranscribePage::paintWave (juce::Graphics& g)
     if (w > 0 && ! peaksLo_.empty())
     {
         const int buckets = (int) peaksLo_.size();
-        const float half = r.getHeight() * 0.46f;
+        const float half = juce::jmax (12.0f, r.getHeight() * 0.5f - 23.0f);
 
-        g.setColour (kBodyText.withAlpha (0.55f));
+        g.setColour (kBodyText.withAlpha (0.78f));
 
         for (int x = 0; x < w; ++x)
         {
-            const int b = juce::jlimit (0, buckets - 1, (int) ((juce::int64) x * buckets / w));
-            const float top = mid - peaksHi_[(size_t) b] * half;
-            const float bot = mid - peaksLo_[(size_t) b] * half;
+            const auto first = (int) ((juce::int64) x * buckets / w);
+            const auto last = juce::jmax (first + 1, (int) ((juce::int64) (x + 1) * buckets / w));
+            const float top = mid - *std::max_element (peaksHi_.begin() + first, peaksHi_.begin() + last) * half;
+            const float bot = mid - *std::min_element (peaksLo_.begin() + first, peaksLo_.begin() + last) * half;
 
             g.drawVerticalLine ((int) (r.getX() + (float) x),
                                 juce::jmin (top, bot),
@@ -1743,6 +2578,65 @@ void TranscribePage::paintWave (juce::Graphics& g)
         g.fillRect (juce::Rectangle<float> (sel.getRight() - gripW + 1.0f, mid - gripH * 0.5f, gripW, gripH));
     }
 
+    if (state_ == State::done && kind_ == Kind::kit && kit_.rate > 0)
+    {
+        const auto pos = [this] (int i)
+        {
+            const int at = i == moving_ ? dragAt_ : kit_.starts[(size_t) i];
+            return juce::roundToInt (secondsToX (kitStart_ + (double) at / kit_.rate));
+        };
+        for (int i = 0; i < (int) kit_.starts.size(); ++i)
+        {
+            const int x = pos (i);
+            const int right = i + 1 < kitPieces_ && ! cutOnePerSound_ ? pos (i + 1)
+                : juce::roundToInt (secondsToX (kitStart_ + (double) (kit_.starts[(size_t) i]
+                                        + kit_.clips[(size_t) i].getNumSamples()) / kit_.rate));
+            const bool chosen = i == selected_;
+            const auto ink = chosen ? juce::Colour (kAccentFilter.base) : juce::Colour (kHeadingText);
+            if (chosen)
+            {
+                g.setColour (ink.withAlpha (0.16f));
+                g.fillRect (x, (int) r.getY(), right - x, (int) r.getHeight());
+            }
+            g.setColour (ink);
+            g.fillRect (x, (int) r.getY(), chosen ? 3 : 1, (int) r.getHeight() - (r.getHeight() > 100 ? 20 : 0));
+            if (right - x > 16)
+            {
+                g.setFont (osui::labelFont (14.0f));
+                const auto name = i >= bank_ && i < bank_ + 9 && editable() ? juce::String ("ASDFGHJKL").substring (i - bank_, i - bank_ + 1)
+                                                      : juce::String (i + 1);
+                g.setColour (kHeadingText);
+                g.drawText (name, x + 5, (int) r.getY() + 3, right - x - 6, 20, juce::Justification::centredLeft);
+            }
+        }
+        if (looping_ && proc_.ownsWavePreview (clipPreview_))
+        {
+            const auto phase = proc_.samplePreviewPhase();
+            if (phase >= 0)
+            {
+                g.setColour (kHeadingText);
+                g.fillRect (juce::Rectangle<float> (secondsToX (kitStart_ + phase * sourceEnd_ / kit_.rate),
+                                                    r.getY(), 2, r.getHeight()));
+            }
+        }
+    }
+    if (r.getHeight() > 100 && seconds_ > 0)
+    {
+        const double rough = seconds_ * 84 / r.getWidth();
+        const double unit = std::pow (10.0, std::floor (std::log10 (rough)));
+        const double step = unit * (rough <= unit ? 1 : rough <= 2 * unit ? 2 : rough <= 5 * unit ? 5 : 10);
+        g.setFont (osui::labelFont (12.5f));
+        for (int i = 0; i * step < seconds_; ++i)
+        {
+            const auto x = secondsToX (i * step);
+            if (x + 52 >= r.getRight()) break;
+            g.setColour (kBodyText.withAlpha (0.65f));
+            g.fillRect (juce::Rectangle<float> (x, r.getBottom() - 9, 1, 9));
+            g.setColour (kBodyText);
+            g.drawText (juce::String (i * step, step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0) + " s",
+                        (int) x + 5, (int) r.getBottom() - 20, 60, 18, juce::Justification::centredLeft);
+        }
+    }
     //  Where the audition has got to. Without it a held press and a dead page
     //  look identical: the sound may or may not be reaching the output, and
     //  nothing on screen moves. Only drawn while auditioning, because a playhead
@@ -1770,13 +2664,24 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
     auto r = selectionRow();
 
     g.setColour (kBodyText);
-    g.setFont (osui::labelFont (12.0f));
+    g.setFont (osui::labelFont (14.0f));
 
-    const juce::String text = "Selection  " + juce::String (selStart_, 2)
+    const juce::String text = cutWholeFile_ && scopeWholeAvailable() ? "Whole file" : "Selection  " + juce::String (selStart_, 2)
                             + " - " + juce::String (selEnd_, 2) + " s   ("
                             + juce::String (selEnd_ - selStart_, 2) + " s)";
 
-    g.drawText (text, r, juce::Justification::centredLeft);
+    if (editable())
+    {
+        const int at = moving_ > 0 ? dragAt_ : kit_.starts[(size_t) selected_];
+        g.setFont (osui::labelFont (14.0f));
+        g.drawFittedText (hint_.isNotEmpty() ? hint_ :
+            "Slice " + juce::String (selected_ + 1) + "    Start +" + juce::String (1000.0 * at / kit_.rate, 1)
+              + " ms    Length " + juce::String (1000.0 * (endOf (selected_) - at) / kit_.rate, 1)
+              + " ms     " + juce::String (midiBpm_, 1) + " BPM",
+            r.withTrimmedRight (348), juce::Justification::centredLeft, 1);
+        return;
+    }
+    g.drawText (hint_.isNotEmpty() ? hint_ : text, state_ == State::loaded ? r.withTrimmedRight (158) : r, juce::Justification::centredLeft);
 
     //  No "hold the selection to hear it": pressing a waveform to audition it is
     //  a gesture people bring with them, and on this page it was the third line
@@ -1786,7 +2691,7 @@ void TranscribePage::paintSelectionRow (juce::Graphics& g)
     {
         g.setColour (kOffText.withAlpha (0.85f));
         g.setFont (osui::labelFont (11.0f));
-        g.drawText ("playing the selection", r, juce::Justification::centredRight);
+        g.drawText ("playing the selection", r.withTrimmedRight (160), juce::Justification::centredRight);
     }
 }
 
@@ -1844,13 +2749,13 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  "Sounds" when the grouping ran, "hits" when every key is a hit:
             //  the number is the keyboard either way, and the noun is what makes
             //  it readable without counting keys.
-            const juce::String noun = kitSounds_ > 0 ? "sound" : "hit";
+            const juce::String noun = kitSounds_ > 0 ? "sound" : "slice";
 
-            g.drawText (juce::String (kitPieces_) + " " + noun + (kitPieces_ == 1 ? "" : "s") + "   "
+            g.drawFittedText (juce::String (kitPieces_) + " " + noun + (kitPieces_ == 1 ? "" : "s") + "   "
                             + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
-                            + "   " + juce::String (juce::roundToInt (kitMs_)) + " ms",
-                        r.removeFromTop (20).withTrimmedRight (kOpenKitW + 10),
-                        juce::Justification::centredLeft);
+                            + (editable() ? "     " + juce::String (sourceEnd_ / (double) kit_.rate, 2) + " s" : ""),
+                        r.removeFromTop (20).withTrimmedRight (kOpenKitW + 118),
+                        juce::Justification::centredLeft, 1);
 
             //  The second line is only for what the first one does not already
             //  say. "Replaced 23 zones on SAMPLE" used to open it on every
@@ -1862,14 +2767,15 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  reads exactly like a normal one (these are 64 windows of a
             //  continuous sound, not 64 of its 280 hits), and hits that fell
             //  past the last key, which are silently missing from the kit.
-            juce::String dim;
+            juce::String dim = applied_ ? "Applied" : "Draft    Double-click to split    Drag a cut to listen    Shift-drag to reselect";
+            dim << "   ";
 
             //  Where the keys came from, when that is not the same number as the
             //  keys themselves: "9 sounds" over "12 hits" is the grouping doing
             //  its job, and "24 hits" over "35 hits" is eleven hits that arrived
             //  too soon to be keys of their own. Said once, in the order it
             //  happened.
-            if (kitOnsets_ > 0 && (kitSounds_ > 0 || kitFolded_ > 0))
+            if (method_ == Method::attacks && kitOnsets_ > 0 && (kitSounds_ > 0 || kitFolded_ > 0))
             {
                 dim << "from " << juce::String (kitOnsets_)
                     << (kitOnsets_ == 1 ? " hit" : " hits");
@@ -1878,7 +2784,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                     dim << ", " << juce::String (kitFolded_) << " too close to split";
             }
 
-            if (kitForced_ && kitOnsets_ > 0)
+            if (method_ == Method::attacks && kitForced_ && kitOnsets_ > 0)
             {
                 if (dim.isNotEmpty())
                     dim << "   -   ";
@@ -1887,7 +2793,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                     << " of " << juce::String (kitOnsets_) << " cuts";
             }
 
-            if (kitDropped_ > 0)
+            if (kitDropped_ > 0 && (cutOnePerSound_ || sourceEnd_ < kit_.sourceAudio.getNumSamples()))
             {
                 if (dim.isNotEmpty())
                     dim << "   -   ";
@@ -1900,11 +2806,15 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  cut again, and stopping short of them. The zone table already
             //  carries the file's name, so repeating it here would be the third
             //  place the same eight characters appear.
+            if (! cutOnePerSound_ && midi_.count == 0)
+                dim = "Outside ROLL timing limits. Adjust the selection.";
+            if (kitDropped_ > 0 && (cutOnePerSound_ || sourceEnd_ < kit_.sourceAudio.getNumSamples()))
+                dim = "Key limit: " + juce::String (kitDropped_) + " hits omitted. Shorten selection.";
             if (dim.isNotEmpty())
             {
                 g.setColour (kOffText.withAlpha (0.85f));
-                g.setFont (osui::labelFont (11.0f));
-                g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight (kKitKnobsW + 10),
+                g.setFont (osui::labelFont (13.0f));
+                g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight ((moreHits_.isVisible() ? kKitKnobsW : kBaseKeyW) + 10),
                                   juce::Justification::centredLeft, 1);
             }
 
@@ -1961,7 +2871,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
 
         g.setColour (kOffText.withAlpha (0.8f));
         g.setFont (osui::labelFont (11.0f));
-        g.drawText ("Added to ROLL",
+        g.drawText ("Draft ready. MIDI... to save or send to empty PROJECT",
                     r.removeFromTop (16), juce::Justification::centredLeft);
 
         return;

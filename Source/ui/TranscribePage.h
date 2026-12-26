@@ -43,38 +43,10 @@
 //  file rather than their instrument. That is the only way to answer "is this
 //  the part I want" before spending a transcription on it.
 //
-//  Two exits, one selection
-//  ------------------------
-//  The same framed span answers two different questions, and the second one is
-//  why this page and not SAMPLE owns the decision: "which notes are in here"
-//  becomes a roll, and "where do the hits land" becomes a kit. The comparison is
-//  the selection - the waveform, the drag, the audition - and SAMPLE has no room
-//  for a waveform, so the moment the user has decided *what* the material is,
-//  cutting it has to be reachable from that moment. It is the second button on
-//  the action row.
-//
-//  The kit is handed over, not shown here, because a kit is played on SAMPLE -
-//  but the hand-over is a button ("Open in SAMPLE ->"), not a jump. A cut lands
-//  with three knobs the user may still want to turn, and they are only reachable
-//  from this row: how many hits the detector found, and which key the kit starts
-//  on. Jumping on success would put those two inches away from a page the user
-//  was just sent off, so the row stays and the trip is theirs to make.
-//
-//  What this does not claim: a kit is one hit per key, and sustained or
-//  polyphonic material has no hits to find. The detector refuses it and says
-//  why instead of inventing a table. See _notes/docs/SLICE_TO_KIT.md.
-//
-//  Three deliberate omissions
-//  --------------------------
-//    * no .mid export — the roll is the product; an exported file would lose
-//      the pattern edits the user is about to make to it
-//    * no tempo matching — the selection lands at its own speed, and notes
-//      that run past the roll are counted and reported rather than
-//      stretched to fit. A one-bar phrase stretched over four is a wrong
-//      answer that looks like a right one
-//    * no transcription on the message thread — the ONNX call runs on a worker
-//      and only the finished notes cross back, so the roll is written once,
-//      atomically, and the UI is never blocked behind an inference
+//  Melody analysis and audio slicing create separate drafts. Transients,
+//  quiet gaps, equal divisions and hand placement preserve timeline order.
+//  Group sounds collects representatives and has no trigger sequence.
+//  Only an explicitly chosen empty destination accepts a draft.
 //
 //  Acceptance criteria and the numbers behind them: _notes/docs/HANDOFF_TRANSCRIBE.md.
 // ============================================================================
@@ -111,6 +83,8 @@ public:
         object that knows what a page change is. */
     std::function<void()> onKitReady;
 
+    bool keyPressed (const juce::KeyPress&) override;
+    void visibilityChanged() override;
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -155,7 +129,7 @@ private:
     // ---- file ---------------------------------------------------------------
     void openChooser();
     void clearFile();
-    void buildPeaks();
+    void finishPeaks();
     void resetSelection();
 
     // ---- audition -----------------------------------------------------------
@@ -194,11 +168,6 @@ private:
         what one key holds: sensitivity while every key is a hit, the merge
         distance while every key is a sound. */
     void nudge (bool more);
-
-    /** One key per sound or one per hit. A setting, not an action - but when a
-        kit is already on screen the new answer is cut straight away, because the
-        question the chips answer is "what should the keyboard hold". */
-    void setSoundMode (bool onePerSound);
 
     /** Which span the current scope chip selects. */
     bool   scopeWholeAvailable() const;
@@ -270,6 +239,63 @@ private:
 
     std::unique_ptr<juce::FileChooser> chooser_;
     std::unique_ptr<Job> job_;
+    ErraSynthAudioProcessor::KitDraft kit_;
+    errasynth::NotePattern midi_;
+    double kitStart_ = 0, midiBpm_ = 0;
+    bool applied_ = false;
+    juce::TextButton send_;
+    void sendMidi();
+    bool saveBundle (const juce::File&) const;
+    std::uint64_t draftVersion_ = 0;
+    std::uint64_t clipPreview_ = 0;
+    void discardDraft();
+    enum class Method { attacks, pauses, grid, manual };
+    Method method_ = Method::attacks;
+    int divisions_ = 8, bank_ = 0;
+    struct CutEdit
+    {
+        std::vector<int> points;
+        int selection, end, divisions;
+        Method method;
+    };
+    struct Pad : juce::Button
+    {
+        Pad() : Button ("Slice") { setTriggeredOnMouseDown (true); setWantsKeyboardFocus (false); }
+        int index = -1;
+        bool active = false;
+        void paintButton (juce::Graphics&, bool, bool) override;
+    };
+    Pad pads_[9];
+    juce::TextButton pauses_ { "Phrases" }, grid_ { "Grid 8" }, minus_ { "-" }, plus_ { "+" },
+                     back_ { "<" }, next_ { ">" };
+    void layoutPads();
+    void changeBank (int);
+    bool confirmSwitch (const juce::String&);
+    juce::String pending_;
+    double confirmUntil_ = 0;
+    void splitSelection (Method, int);
+    static std::vector<int> phraseCuts (const juce::AudioBuffer<float>&, int);
+    std::vector<CutEdit> undo_;
+    int sourceEnd_ = 0, selected_ = 0, moving_ = -1, dragAt_ = 0;
+    double lastScrub_ = 0;
+    bool looping_ = false;
+    juce::String hint_;
+    juce::TextButton loop_ { "Loop" }, manual_ { "Manual" }, undoCut_ { "Undo cut" },
+                     deleteCut_ { "Delete" }, tap_ { "Tap  T" };
+    bool editable() const;
+    int endOf (int) const;
+    int minSpan() const;
+    void focusDraft();
+    void manualDraft();
+    void refreshSequence();
+    void rebuildDraft (const std::vector<int>& previous = {});
+    void remember();
+    void undoCut();
+    void eraseCut();
+    void addCut (int);
+    void auditionSlice (int);
+    void toggleLoop();
+    void tapCut();
 
     juce::TextButton choose_, clear_, transcribe_, cut_;
 
@@ -278,7 +304,7 @@ private:
     //  only on material longer than the roll can hold, the three knobs only
     //  after a cut has landed, the hand-over only when there is a kit to open.
     juce::TextButton scopeSel_, scopeAll_, moreHits_, fewerHits_, baseKey_, openKit_;
-    juce::TextButton perHit_, perSound_;
+    juce::TextButton perSound_;
 
     //  And the one button that appears on a refusal instead of on a result:
     //  "cut anyway (64)", offered only when the refusal was the density guard -
@@ -363,7 +389,7 @@ private:
     //  may be and still count as the same instrument. The mode survives a file
     //  change (it is a way of working); the merge distance does not (it is a
     //  setting arrived at for one take, like sensitivity).
-    bool   cutOnePerSound_ = true;
+    bool   cutOnePerSound_ = false;
     float  cutMergeDb_     = 4.5f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TranscribePage)

@@ -78,7 +78,8 @@ namespace osui
         // Return whether the request was accepted. A trial becomes the
         // selection only when its entire bank has reached the engine.
         bool load (ErraSynthAudioProcessor& proc, const juce::File& file,
-                   ErraSynthAudioProcessor::ImportCallback done = {})
+                   ErraSynthAudioProcessor::ImportCallback done = {},
+                   ErraSynthAudioProcessor::BankApproval approved = {})
         {
             if (proc.canQueueSerum2 (file))
             {
@@ -89,9 +90,10 @@ namespace osui
                         if (ok) self->remember (proc, file);
                         if (done) done (ok, cancelled);
                     }
-                });
+                }, {}, {}, std::move (approved));
                 return true;
             }
+            if (approved) return false;
             const bool ok = proc.importPreset (file);
             if (ok) remember (proc, file);
             if (done) done (ok, false);
@@ -416,7 +418,8 @@ namespace osui
         void updateEmptyState();
         void toggleRailMode();
         void finishRow (const juce::File&, bool loaded);
-        void loadRow (int row);        // the only caller of importPreset here
+        void loadRow (int row, bool reviewBank = false);
+        void loadFile (const juce::File&, ErraSynthAudioProcessor::BankApproval = {});
         void keepLoadedRowVisible();
         void sizeResults();
 
@@ -582,7 +585,8 @@ namespace osui
             for (const auto& term : terms)
                 if (! e.name.containsIgnoreCase (term) && ! e.author.containsIgnoreCase (term)
                     && ! e.style.containsIgnoreCase (term) && ! e.description.containsIgnoreCase (term)
-                    && ! e.relPath.containsIgnoreCase (term) && ! e.tags.contains (term, true))
+                    && ! e.relPath.containsIgnoreCase (term) && ! e.tags.contains (term, true)
+                    && ! e.nativeTagContains (term.unquoted()))
                     return false;
             return true;
         }
@@ -750,7 +754,7 @@ namespace osui
        #else
         const auto findKey = "Ctrl+F";
        #endif
-        search_.setTooltip (juce::String (findKey) + " to search by name, folder, style, author or description. Enter loads the first result. Esc clears search.");
+        search_.setTooltip (juce::String (findKey) + " to search by name, folder, tag, style, author or description. Enter loads the first result. Esc clears search.");
         search_.onEscapeKey = [this] { search_.clear(); };
         search_.onReturnKey = [this] {
             if (shown_.empty()) return;
@@ -1026,7 +1030,7 @@ namespace osui
 
     inline void PresetBrowserPage::refilter (bool checkFolder)
     {
-        const auto terms = juce::StringArray::fromTokens (query_, true);
+        const auto terms = Entry::searchTerms (query_, false);
         if (list_) list_->clearHover();
         hoverDetail_.clear();
         error_.clear();
@@ -1218,6 +1222,8 @@ namespace osui
         menu.addItem (1, "Hide duplicates", true, hideDups_);
         menu.addItem (2, "Show Serum 2 presets", true, showSerum2_);
         menu.addItem (4, "Partial support. Some sounds may differ.", false);
+        if (showsSerum2())
+            menu.addItem (5, "Shift-click a Serum 2 row to check larger samples", false);
         menu.addSeparator();
         menu.addItem (3, "Refresh library");
         osui::menu::show (menu, options_, [safe = juce::Component::SafePointer<PresetBrowserPage> (this)] (int id) {
@@ -1522,7 +1528,7 @@ namespace osui
         return loadedIndex_ >= 0 ? &all_[(size_t) loadedIndex_] : nullptr;
     }
 
-    inline void PresetBrowserPage::loadRow (int row)
+    inline void PresetBrowserPage::loadRow (int row, bool reviewBank)
     {
         // A row index from the previous root must never select a different file.
         if (editingPaths_ || scannedPaths_ != libraryPaths())
@@ -1547,12 +1553,51 @@ namespace osui
         //  the library. REFRESH is still how a new file is picked up on demand.
         const int index = shown_[(size_t) row];
         const auto file = all_[(size_t) index].file;
+        if (reviewBank && all_[(size_t) index].library == kSerum2Library)
+        {
+            if (! proc_.canQueueSerum2 (file)) return;
+            auto safe = juce::Component::SafePointer<PresetBrowserPage> (this);
+            proc_.requestSerum2 (file, {}, {}, [safe, file] (ErraSynthAudioProcessor::BankApproval offer)
+            {
+                if (! safe || safe->editingPaths_ || safe->scannedPaths_ != safe->libraryPaths()) return;
+                const auto title = file.getFileNameWithoutExtension();
+                if (! offer)
+                {
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, title,
+                        "No larger sample bank available. Click the row for the standard import.", "OK", safe.getComponent());
+                    return;
+                }
+                auto mib = [] (uint64_t n) { return juce::String ((double) n / 1048576.0, 1) + " MiB"; };
+                juce::String text;
+                text << "Use " << offer->zones << " one-shot zones for oscillator " << offer->oscillator
+                     << " instead of its wavetable approximation?\n\n"
+                     << "Playback buffers up to " << mib (offer->playback)
+                     << "\nEmbedded sample data about " << mib (offer->encoded)
+                     << " before host compression\n\n"
+                     << (offer->replacesNoise ? "Replaces the noise layer in this preset."
+                                              : "No noise layer will be replaced.")
+                     << "\nApplies to this import only.";
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon,
+                    title, text, "Import larger bank", "Cancel", safe.getComponent(),
+                    juce::ModalCallbackFunction::create ([safe, offer] (int answer)
+                    {
+                        if (answer == 1 && safe && ! safe->editingPaths_ && safe->scannedPaths_ == safe->libraryPaths())
+                            safe->loadFile (offer->file, offer);
+                    }));
+            });
+            return;
+        }
+        loadFile (file);
+    }
+
+    inline void PresetBrowserPage::loadFile (const juce::File& file, ErraSynthAudioProcessor::BankApproval approved)
+    {
         stopAudition();
         selection_->load (proc_, file, [safe = juce::Component::SafePointer<PresetBrowserPage> (this), file]
                           (bool loaded, bool cancelled)
         {
             if (safe && ! cancelled) safe->finishRow (file, loaded);
-        });
+        }, std::move (approved));
     }
 
     inline void PresetBrowserPage::finishRow (const juce::File& file, bool loaded)
@@ -2035,7 +2080,7 @@ namespace osui
             else { owner_.error_.clear(); owner_.detail_->repaint(); repaint(); }
             return;
         }
-        owner_.loadRow (row);
+        owner_.loadRow (row, e.mods.isShiftDown());
     }
 
     inline void PresetBrowserPage::List::mouseMove (const juce::MouseEvent& e)
@@ -2049,7 +2094,9 @@ namespace osui
 
         setTooltip (hover_ < 0 ? juce::String() : e.x < 30 ? juce::String ("Toggle favorite without loading")
             : owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].name
-                + "\nClick to load. Use Up and Down to step through results.");
+                + (owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].library == kSerum2Library
+                    ? "\nClick to load. Shift-click to check larger sample banks."
+                    : "\nClick to load. Use Up and Down to step through results."));
         setMouseCursor (hover_ >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         //  What is under the pointer, in full, on the foot line. The row cannot
         //  show it: the folder column is 466px against a 122 character worst case

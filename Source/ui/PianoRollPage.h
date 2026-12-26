@@ -10,6 +10,7 @@
 // processor's definition and not whichever view below happened to pull it in.
 #include "../PluginProcessor.h"
 #include "../NotePattern.h"
+#include "PresetDemoRoll.h"
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail the REC page also writes
 #include "NeuStyle.h"               // neu::inset - the toolbar channel
@@ -78,6 +79,15 @@ namespace osui
         // (the port, a project load, or another page wrote it) and advances the
         // playhead while the transport rolls.
         void syncFromEngine();
+        void visibilityChanged() override
+        {
+            if (! isVisible() && demo_.isVisible() && proc_.demoPreviewActive())
+                proc_.stopDemoPreview();
+        }
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            return demo_.isVisible() && demo_.keyPressed (key);
+        }
 
         // Open or close the settings sheet - the toolbar's SET button opens it,
         // the dismiss layer and any row that closes it take it away again.
@@ -1094,6 +1104,11 @@ namespace osui
         void setSwing (float amount);
         void clearPattern();
         void updateButtons();
+        juce::String projectSource() const
+        {
+            if (proc_.legacyPatternMix()) return "LEGACY MIX";
+            return proc_.hostClockAvailable() ? "HOST ONLY" : "";
+        }
         void updateReadout();
         void dragReadout (const errasynth::Note* n);  // live info while a note is held
         void edgeScrollIfNear (juce::Point<int> p);   // pointer at the rim: page the view
@@ -1199,6 +1214,10 @@ namespace osui
         static juce::String chordShort (int v);
 
         ErraSynthAudioProcessor& proc_;
+
+        PresetDemoRoll demo_ { proc_ };
+        juce::TextButton demoTab_ { "DEMO" }, projectTab_ { "PROJECT" };
+        void displayDemo (bool show);
 
         // The grid scrolls inside a Viewport; the ruler above it has to follow
         // horizontally or the bar numbers slide out from under the notes. One
@@ -1421,6 +1440,19 @@ namespace osui
         hint_.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (hint_);
 
+        addChildComponent (demo_);
+        addChildComponent (demoTab_);
+        addChildComponent (projectTab_);
+        demoTab_.setComponentID ("rollDemoTab");
+        projectTab_.setComponentID ("rollProjectTab");
+        demoTab_.setTooltip ("View the preset's MIDI example. It does not replace project notes.");
+        projectTab_.setTooltip ("Edit your project notes. The preset example stays separate.");
+        demoTab_.onClick = [this] { displayDemo (true); };
+        projectTab_.onClick = [this]
+        {
+            if (demo_.isVisible() && proc_.demoPreviewActive()) proc_.stopDemoPreview();
+            displayDemo (false);
+        };
         refreshSkinColours();
         lastRev_ = proc_.notePatternRevision();
         undoStack_.push_back (proc_.notePattern());   // the bottom of the undo trail
@@ -1432,6 +1464,35 @@ namespace osui
         // MIDI note 127 would look empty and be right - the notes would be below
         // the fold, which reads as "nothing happened".
         viewport_.setViewPosition (0, (kHighestPitch - 79) * kRowH);
+        if (demo_.refresh()) displayDemo (true);
+    }
+
+    inline void PianoRollPage::displayDemo (bool show)
+    {
+        show = show && demo_.available();
+        if (show)
+        {
+            closeDropMenu();
+            showSettings (false);
+            closeInspector();
+        }
+        // Remove the editable viewport from hit testing and keyboard focus.
+        // Its selection, scroll position and undo stacks remain intact.
+        juce::Component* project[] = { &viewport_, &ruler_, &rowBar_, &topBar_, &cornerGrip_,
+            &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_, &chip_, &readout_, &hint_ };
+        for (auto* item : project) item->setVisible (! show);
+        demo_.setVisible (show);
+        demoTab_.setVisible (demo_.available());
+        projectTab_.setVisible (demo_.available());
+        dress (demoTab_, show);
+        dress (projectTab_, ! show);
+        if (show)
+        {
+            demo_.poll();
+            if (isShowing() && hasKeyboardFocus (true)) demo_.grabKeyboardFocus();
+        }
+        resized();
+        repaint();
     }
 
     inline void PianoRollPage::refreshSkinColours()
@@ -1441,6 +1502,9 @@ namespace osui
         for (auto* b : { &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_ })
             dress (*b, false);
         updateButtons();
+        dress (demoTab_, demo_.isVisible());
+        dress (projectTab_, ! demo_.isVisible());
+        demo_.repaint();
         sheet_.repaint();          // the sheet is drawn from the same skin colours
         ruler_.repaint();
         inspector_.repaint();
@@ -1491,6 +1555,14 @@ namespace osui
         topBar_.refresh();
 
         auto b = bar.reduced (6, 6);
+        demo_.setBounds (getLocalBounds().reduced (osui::metrics::kPageEdgeX, osui::metrics::kPageEdgeY));
+        if (demo_.available())
+        {
+            demoTab_.setBounds (b.removeFromLeft (72));
+            b.removeFromLeft (3);
+            projectTab_.setBounds (b.removeFromLeft (84));
+            b.removeFromLeft (12);
+        }
 
         // Six controls, left to right: the four setting menus, the sheet, and
         // the overflow. The transport button is not among them - in a host it
@@ -1911,8 +1983,8 @@ namespace osui
         // The label itself stays: this is where "nothing to undo", the file an
         // export wrote, and the key a detect guessed come back. What is gone is
         // the permanent sentence underneath them.
-        baseReadout_ = {};
-        readout_.setText ({}, juce::dontSendNotification);
+        baseReadout_ = projectSource();
+        readout_.setText (baseReadout_, juce::dontSendNotification);
         hint_.setText ({}, juce::dontSendNotification);
     }
 
@@ -1931,14 +2003,12 @@ namespace osui
         const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
         const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
         juce::String extra;
-        if (baseReadout_.isNotEmpty())
-            extra << "  |  ";                     // only a separator if it follows something
         extra << noteName (n->pitch)
               << "  " << bar << '.' << beat
               << "  len " << juce::String ((double) n->length
                             / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"
               << "  vel " << juce::String (juce::roundToInt (n->velocity * 127.0f));
-        readout_.setText (baseReadout_ + extra, juce::dontSendNotification);
+        readout_.setText (extra, juce::dontSendNotification);
     }
 
     // The pointer has reached the rim of the view during a drag: page the view
@@ -1968,6 +2038,20 @@ namespace osui
 
     inline void PianoRollPage::syncFromEngine()
     {
+        // Let an in-flight project edit deliver mouseUp before changing views.
+        if (! isMouseButtonDown (true) && demo_.refresh())
+            displayDemo (demo_.available());
+        if (demo_.isVisible())
+        {
+            demo_.poll();
+            return;
+        }
+        if (! isMouseButtonDown (true) && baseReadout_ != projectSource())
+        {
+            baseReadout_ = projectSource();
+            grid_->repaint();
+            readout_.setText (baseReadout_, juce::dontSendNotification);
+        }
         const auto rev = proc_.notePatternRevision();
         if (rev != lastRev_)
         {
@@ -1979,6 +2063,8 @@ namespace osui
             syncInspector();       // the note it is on may have moved or gone
         }
 
+        // Only show a moving head and sounding notes when the project plays.
+        if (proc_.hostClockAvailable() && ! proc_.legacyPatternMix()) return;
         if (proc_.transportPlaying())
         {
             const int x = grid_->playheadX();
@@ -2512,7 +2598,7 @@ namespace osui
             const bool rolling = proc_.transportPlaying();
             const bool ourOwnClock = ! proc_.hostClockAvailable();
 
-            if (rolling || ourOwnClock)
+            if (ourOwnClock || (rolling && proc_.legacyPatternMix()))
             {
                 g.setColour (kDanger.withAlpha (rolling ? 0.85f : 0.35f));
                 g.fillRect (playheadX(), 0, rolling ? 2 : 1, getHeight());
@@ -2722,7 +2808,8 @@ namespace osui
 
         // Which note the playhead is inside, while the transport rolls: the same
         // test the ear makes, and one outline is the whole of the feedback.
-        const int ph = proc_.transportPlaying() ? playheadX() : -1;
+        const bool performs = ! proc_.hostClockAvailable() || proc_.legacyPatternMix();
+        const int ph = performs && proc_.transportPlaying() ? playheadX() : -1;
 
         for (int i = 0; i < pat.count; ++i)
         {
@@ -3261,6 +3348,7 @@ namespace osui
     // plugin's window is the one under the pointer.
     bool PianoRollPage::Grid::keyPressed (const juce::KeyPress& k)
     {
+        if (owner_.demo_.isVisible()) return true;
         const auto mods = k.getModifiers();
         const bool cmd  = mods.isCommandDown();   // Ctrl here, Cmd where it is Cmd
 

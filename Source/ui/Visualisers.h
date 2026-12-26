@@ -1297,7 +1297,7 @@ namespace osui
             // page has to reach are "which clip" and "which zone of that clip",
             // which one pill cannot be at the same time.
             auto* slotBtn = new Zone (*this, juce::String(), true);
-            slotBtn->setTooltip ("Zone");
+            slotBtn->setTooltip ("Choose the zone to edit and preview. Played notes follow the key map.");
             slotBtn->onClick = [this] { if (onZoneSlot) onZoneSlot(); };
             zoneSlot_ = slotBtn;
             zones_.add (slotBtn);
@@ -7404,6 +7404,7 @@ namespace osui
         void setZonesDotVisible (bool shouldShow)
         {
             bar_.setZonesVisible (shouldShow);
+            if (shouldShow) setTooltip (tooltipFor (Grip::none));
         }
 
         //  Whether the name strip carries the editor's own two controls - the
@@ -7463,6 +7464,8 @@ namespace osui
         }
 
         bool zoneViewOn() const { return zoneViewOn_; }
+        const juce::String& zoneScope() const { return zoneScope_; }
+        static constexpr int middleC = 3; // also used by the map keyboard
 
         //  Not merely a repaint. The waveform's own bar and grips have to stop
         //  being drawn *and* stop answering, and the size gate in resized() is
@@ -7990,6 +7993,18 @@ namespace osui
                         zones_ = zonesFromEngine (sample);
                         zonesBankVersion_ = bankVersion;
                         zonesSelected_ = selected;
+                        zoneScope_.clear();
+                        if (zones_.count() > 1 && selected >= 0 && selected < zones_.count())
+                        {
+                            const auto& zone = zones_.row (selected);
+                            const auto note = [] (int key) {
+                                return juce::MidiMessage::getMidiNoteName (key, true, true, middleC);
+                            };
+                            zoneScope_ << "ZONE " << selected + 1 << "    " << note (zone.lowKey)
+                                       << " - " << note (zone.highKey);
+                            if (zone.name.isNotEmpty() && ! zone.name.equalsIgnoreCase ("Zone " + juce::String (selected + 1)))
+                                zoneScope_ << "    " << zone.name;
+                        }
                         repaint();
                         refreshBarName();   // the strip counts the zones it is one of
                     }
@@ -9032,6 +9047,22 @@ namespace osui
 
         juce::String tooltipFor (Grip g) const
         {
+            if (! takeMode_)
+            {
+                switch (g)
+                {
+                    case Grip::none:
+                        return "Hold to preview the trimmed source. Clip level, zone gain, sampler controls, fades and FX "
+                               "are bypassed. Play a key to hear the instrument. Right-click to save or drop audio to load.";
+                    case Grip::level:
+                        return "Clip level for played notes and WAV export. Drag vertically or double-click for 0 dB.";
+                    case Grip::fadeIn: case Grip::fadeOut:
+                        return "WAV export only. Drag to set fade length or right-click for the curve.";
+                    case Grip::curveIn: case Grip::curveOut:
+                        return "WAV export only. Drag vertically to shape the fade.";
+                    default: break;
+                }
+            }
             switch (g)
             {
                 case Grip::trimIn:     return "Trim in - drag, hold Alt for a free edge";
@@ -9414,6 +9445,7 @@ namespace osui
         void showCurveMenu (bool isIn)
         {
             juce::PopupMenu menu;
+            if (! takeMode_) menu.addSectionHeader ("WAV export only");
             const float current = isIn ? edit_.curveIn : edit_.curveOut;
 
             auto isAt = [current] (float k) { return std::abs (current - k) < 0.02f; };
@@ -9659,40 +9691,49 @@ namespace osui
             {
                 case Grip::trimIn: info = "IN  " + ms (edit_.in); break;
                 case Grip::trimOut: info = "OUT  " + ms (edit_.out); break;
-                case Grip::fadeIn: info = "FADE IN  " + ms (edit_.fadeIn); break;
-                case Grip::fadeOut: info = "FADE OUT  " + ms (edit_.fadeOut); break;
-                case Grip::curveIn: info = "IN CURVE  " + sampleedit::curveName (edit_.curveIn); break;
-                case Grip::curveOut: info = "OUT CURVE  " + sampleedit::curveName (edit_.curveOut); break;
-                case Grip::level: info = "LEVEL  " + juce::String (edit_.levelDb, 1) + " dB"; break;
+                case Grip::fadeIn: info = "EXPORT  FADE IN  " + ms (edit_.fadeIn); break;
+                case Grip::fadeOut: info = "EXPORT  FADE OUT  " + ms (edit_.fadeOut); break;
+                case Grip::curveIn: info = "EXPORT  IN CURVE  " + sampleedit::curveName (edit_.curveIn); break;
+                case Grip::curveOut: info = "EXPORT  OUT CURVE  " + sampleedit::curveName (edit_.curveOut); break;
+                case Grip::level:
+                    info = (zones_.count() > 1 ? "ZONE LEVEL  " : "CLIP LEVEL  ")
+                         + juce::String (edit_.levelDb, 1) + " dB";
+                    break;
                 default:
-                    if (wasPlaying_) info = (previewing_ ? "PREVIEW  " : "PLAY  ") + ms (phase_);
-                    else if (zones_.count() > 1 && zonesSelected_ >= 0 && zonesSelected_ < zones_.count())
-                        info = "ZONE " + juce::String (zonesSelected_ + 1) + "   " + zones_.row (zonesSelected_).name;
+                    if (previewing_) info = "RAW PREVIEW  " + ms (phase_);
+                    else if (wasPlaying_) info = "KEYBOARD  " + ms (phase_);
+                    else if (interactive_ && shownLength_ > 0)
+                    {
+                        if (edit_.fadeIn > 0 || edit_.fadeOut > 0)
+                            info = "FADES: WAV EXPORT ONLY";
+                        else if (zones_.count() > 1 || isMouseOver())
+                            info = "HOLD FOR RAW PREVIEW";
+                    }
                     else if (! interactive_) info = "SAMPLE";
             }
             g.setFont (labelFont (11.0f));
             g.setColour (kBodyText);
-            if (shownLength_ > 0)
+            if (shownLength_ > 0 && row.getWidth() >= 285)
             {
-                juce::String duration = (edit_.isDefault() ? "LENGTH  " : "KEPT  ") + ms (edit_.kept());
-                if (row.getWidth() > 460)
+                juce::String duration = (edit_.in <= 0 && edit_.out >= 1 ? "LENGTH  " : "KEPT  ") + ms (edit_.kept());
+                if (row.getWidth() > 500)
                     duration << "     " << juce::String (shownRate_ / 1000.0, 1) << " kHz";
-                g.drawText (duration, row.removeFromRight (row.getWidth() > 460 ? 190 : 118),
+                g.drawText (duration, row.removeFromRight (row.getWidth() > 500 ? 190 : 118),
                             juce::Justification::centredRight);
             }
-            if (row.getWidth() > 270 && shownLength_ > 0 && ! previewing_)
+            if (row.getWidth() > 325 && shownLength_ > 0 && ! previewing_)
             {
                 const char* modes[] = { "ONE SHOT", "LOOP", "BOUNCE", "LOOP + BOUNCE" };
                 g.drawText (modes[playbackMode_], row.removeFromRight (118), juce::Justification::centred);
             }
-            if (active == Grip::none && ! wasPlaying_ && ! edit_.isDefault() && row.getWidth() > 215)
+            if (active == Grip::none && ! wasPlaying_ && ! previewing_ && ! edit_.isDefault() && row.getWidth() > 215)
             {
                 if (std::abs (edit_.levelDb) > 0.05f)
                     info << "   " << juce::String (edit_.levelDb, 1) << " dB";
                 if (std::abs (edit_.curveIn) > 0.02f) info << "   FI " << sampleedit::curveName (edit_.curveIn);
                 if (std::abs (edit_.curveOut) > 0.02f) info << "   FO " << sampleedit::curveName (edit_.curveOut);
             }
-            if (active != Grip::none || wasPlaying_) g.setColour (kHeadingText);
+            if (active != Grip::none || wasPlaying_ || previewing_) g.setColour (kHeadingText);
             g.drawText (info, row, juce::Justification::centredLeft);
         }
 
@@ -9851,6 +9892,11 @@ namespace osui
         }
 
         // ---- gestures --------------------------------------------------------
+        void mouseEnter (const juce::MouseEvent&) override
+        {
+            if (interactive_ && ! takeMode_) repaint();
+        }
+
         void mouseMove (const juce::MouseEvent& e) override
         {
             if (! interactive_)
@@ -9868,7 +9914,10 @@ namespace osui
         void mouseExit (const juce::MouseEvent&) override
         {
             if (hover_ == Grip::none)
+            {
+                if (interactive_ && ! takeMode_) repaint();
                 return;
+            }
             hover_ = Grip::none;
             setTooltip (tooltipFor (Grip::none));
             repaint();
@@ -10254,6 +10303,7 @@ namespace osui
         // integers, which is the point: the rebuild is a handful of strings and
         // would be wasted on the many ticks where nothing about the table moved.
         sampleedit::ZoneTable zones_;
+        juce::String zoneScope_;
         int zonesBankVersion_ = -1;
         int zonesSelected_ = -1;
         // The sample's own load counter at the last sync: a preset load replaces

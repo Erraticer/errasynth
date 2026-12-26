@@ -163,7 +163,58 @@ struct UserModuleHost::Channel {
 
 // ===========================================================================
 
-UserModuleHost::UserModuleHost() = default;
+// A single producer owns the history. UI readers never pin storage, retain
+// host pointers or modify the producer cursor. Storage lives for the entire
+// host lifetime, including re-prepare. No writes to any DSP input or output.
+struct UserModuleHost::ScopeState {
+  static constexpr int size = 16384;
+  static_assert(std::atomic<float>::is_always_lock_free &&
+                std::atomic<uint64_t>::is_always_lock_free &&
+                std::atomic<uint32_t>::is_always_lock_free);
+  std::atomic<float> mono[kScopeSize]{};
+  std::atomic<float> audio[4][size]{};
+  std::atomic<uint64_t> start{0};
+  std::atomic<uint32_t> rate{0}, request{0};
+  int remaining = 0; // producer only
+};
+
+UserModuleHost::UserModuleHost() : scope_(std::make_unique<ScopeState>()) {
+  for (auto& v : scope_->mono) v.store(0.f, std::memory_order_relaxed);
+}
+
+void UserModuleHost::clearHistory(double rate) {
+  // Skip one ring so a concurrent reader of an old rate rejects its copy.
+  const auto next = published_.load(std::memory_order_relaxed) + ScopeState::size;
+  reserved_.store(next, std::memory_order_release);
+  scope_->remaining = 0;
+  scope_->start.store(next, std::memory_order_release);
+  scope_->rate.store(static_cast<uint32_t>(rate + 0.5), std::memory_order_release);
+  published_.store(next, std::memory_order_release);
+}
+
+int UserModuleHost::readModuleAudio(float* const planes[4], int capacity,
+                                    uint64_t& cursor, double& rate) const {
+  auto& s = *scope_;
+  s.request.store(1, std::memory_order_relaxed);
+  const auto end = published_.load(std::memory_order_acquire);
+  const auto start = s.start.load(std::memory_order_acquire);
+  rate = s.rate.load(std::memory_order_acquire);
+  if (end == cursor || end <= start || capacity <= 0 || rate <= 0) return 0;
+  const int n = static_cast<int>(std::min<uint64_t>(end - start,
+                                  std::min(capacity, ScopeState::size / 2)));
+  for (int c = 0; c < 4; ++c)
+    for (int i = 0; i < n; ++i)
+      planes[c][i] = s.audio[c][(end - n + i) & (ScopeState::size - 1)].load(std::memory_order_relaxed);
+
+  // If any load observed a later overwrite, the producer release fence
+  // synchronises with this acquire fence via that atomic sample. Its earlier
+  // reservation is then visible. Drop this UI frame instead of ever waiting.
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (reserved_.load(std::memory_order_acquire) - (end - n) > ScopeState::size) return 0;
+  cursor = end;
+  return n;
+}
+
 UserModuleHost::~UserModuleHost() { unprepare(); }
 
 // ---------------------------------------------------------------------------
@@ -505,14 +556,13 @@ bool UserModuleHost::buildChannels(std::string* error) {
 
     ch->wet.assign(static_cast<size_t>(ch->nOut) * max_block_size_, 0.f);
 
-    // ---- init($dsp, sample_rate * oversample) ----
-    //   ★ B2 位置在 decimator 之前 ⇒ 实际跑在 oversample 倍采样率上，
-    //     这里必须传真实采样率，否则用户写的滤波器截止频率会差 oversample 倍。
+    // prepare() receives the processing rate. The synth rack already folds
+    // oversampling into getSampleRate(). FX and offline renders use their own rate.
     {
       wasmtime_val_t a[2];
       a[0].kind = WASMTIME_I32; a[0].of.i32 = ch->dsp;
       a[1].kind = WASMTIME_I32;
-      a[1].of.i32 = static_cast<int32_t>(std::llround(sample_rate_ * oversample_amount_));
+      a[1].of.i32 = static_cast<int32_t>(std::llround(sample_rate_));
       if (!call(*ch, ch->fInit, a, 2, nullptr, 0)) return false;
     }
 
@@ -569,7 +619,7 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
 
   info_.sample_rate = sample_rate_;
   info_.channels    = num_channels_;
-  info_.oversample  = oversample;
+  info_.oversample  = oversample_amount_;
 
   if (!buildChannels(&error_)) { destroyChannels(); return false; }
   info_.instances = static_cast<int>(channels_.size());
@@ -599,7 +649,7 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
   // ---- 输入快照（给 UI 的频谱显示）----
   // 在 preheat 之前清一遍：preheat 也走 process()，它喂进去的是零块，
   // 正好把 ring 擦干净，不会有一帧是上一个模块留下的声音。
-  scope_ring_.assign(kScopeSize, 0.f);
+  for (auto& v : scope_->mono) v.store(0.f, std::memory_order_relaxed);
   scope_write_.store(0, std::memory_order_relaxed);
   scope_gen_.store(0, std::memory_order_relaxed);
 
@@ -619,7 +669,7 @@ bool UserModuleHost::prepare(double sample_rate, int max_block_size, int channel
 
 void UserModuleHost::unprepare() {
   prepared_ = false;
-  scope_ring_.clear();
+  clearHistory(0);
   scope_write_.store(0, std::memory_order_relaxed);
   destroyChannels();
   if (linker_) { wasmtime_linker_delete(linker_); linker_ = nullptr; }
@@ -754,16 +804,46 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
   // ---- 0) 输入快照 ----
   // 放在静音早退**之前**：卡片上的频谱画的是"进来的是什么"，不是"模块在不在
   // 跑"。旁通、静音、正在拆除的模块，输入照样在流，显示不该跟着黑掉。
-  if (!scope_ring_.empty() && in != nullptr && in[0] != nullptr) {
+  if (in != nullptr && in[0] != nullptr) {
     const int n = std::min(num_samples, kScopeSize);
     const uint32_t w = scope_write_.load(std::memory_order_relaxed);
     for (int i = 0; i < n; ++i)
-      scope_ring_[(w + static_cast<uint32_t>(i)) & (kScopeSize - 1)]
-          = in[0][num_samples - n + i];
+      scope_->mono[(w + static_cast<uint32_t>(i)) & (kScopeSize - 1)]
+          .store(in[0][num_samples - n + i], std::memory_order_relaxed);
     scope_write_.store((w + static_cast<uint32_t>(n)) & (kScopeSize - 1),
                        std::memory_order_release);
     scope_gen_.fetch_add(1, std::memory_order_release);
   }
+
+  // Renew a short sample budget only while a panel polls. Capture before
+  // any in-place writes, then publish the actual post-ramp/bypass samples.
+  auto& tap = *scope_;
+  const auto at = published_.load(std::memory_order_relaxed);
+  if (tap.request.load(std::memory_order_relaxed)) {
+    tap.request.store(0, std::memory_order_relaxed);
+    if (tap.remaining == 0) tap.start.store(at, std::memory_order_release);
+    tap.remaining = static_cast<int>(sample_rate_ * 0.10) + 1;
+  }
+  const bool capture = tap.remaining > 0;
+  auto copyPair = [&](int offset, const float* const* src) {
+    const auto* right = src[num_channels_ > 1 ? 1 : 0];
+    for (int i = 0; i < num_samples; ++i) {
+      const auto index = (at + i) & (ScopeState::size - 1);
+      tap.audio[offset][index].store(src[0][i], std::memory_order_relaxed);
+      tap.audio[offset + 1][index].store(right[i], std::memory_order_relaxed);
+    }
+  };
+  if (capture) {
+    reserved_.store(at + num_samples, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    copyPair(0, in);
+  }
+  auto publish = [&] {
+    if (!capture) return;
+    copyPair(2, out);
+    tap.remaining = std::max(0, tap.remaining - num_samples);
+    published_.store(at + num_samples, std::memory_order_release);
+  };
 
   applyParameterChanges();
 
@@ -781,6 +861,7 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
     }
     for (int c = 0; c < num_channels_; ++c)
       if (out[c] != in[c]) std::memcpy(out[c], in[c], static_cast<size_t>(num_samples) * sizeof(float));
+    publish();
     return;
   }
 
@@ -859,6 +940,7 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
       }
     }
   }
+  publish();
 }
 
 // ---------------------------------------------------------------------------
@@ -867,7 +949,7 @@ void UserModuleHost::process(const float* const* in, float* const* out, int num_
 int UserModuleHost::readScope(float* dest, int max_samples) const {
   static_assert((kScopeSize & (kScopeSize - 1)) == 0, "kScopeSize must be a power of two");
 
-  if (dest == nullptr || max_samples <= 0 || scope_ring_.empty()) return 0;
+  if (dest == nullptr || max_samples <= 0 || scope_->rate.load(std::memory_order_acquire) == 0) return 0;
 
   const int n = std::min(max_samples, kScopeSize);
   const uint32_t mask = static_cast<uint32_t>(kScopeSize - 1);
@@ -876,13 +958,14 @@ int UserModuleHost::readScope(float* dest, int max_samples) const {
   // 从写指针**往回**取 n 个：得到的是最近的一整段，按时间正序排好。
   for (int i = 0; i < n; ++i) {
     const uint32_t back = static_cast<uint32_t>(n - i);
-    dest[i] = scope_ring_[(w - back) & mask];
+    dest[i] = scope_->mono[(w - back) & mask].load(std::memory_order_relaxed);
   }
   return n;
 }
 
 void UserModuleHost::reset() {
   if (!prepared_) return;
+  clearHistory(sample_rate_);
   for (auto& chp : channels_) {
     Channel& c = *chp;
     if (!c.hClear) continue;

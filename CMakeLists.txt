@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.21)
+project(ErraSynth VERSION 0.4.23)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -28,6 +28,10 @@ endif()
 # External Vital trees survive product upgrades. Check both halves of the
 # 0.4.17 sample bank lifetime change before compiling any targets.
 set(ERRA_SAMPLE_HEADER "${VITAL_SRC}/src/synthesis/producers/sample_source.h")
+file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_ZONE_OFFSETS REGEX "bool setZoneOffsets")
+if(NOT ERRA_ZONE_OFFSETS)
+    message(FATAL_ERROR "Zone prototype needs new Sample headers and libraries. Run scripts/setup-vital.sh in a fresh VITAL_DST and configure a clean build with VITAL_SRC.")
+endif()
 set(ERRA_SAMPLE_SOURCE "${VITAL_SRC}/src/synthesis/producers/sample_source.cpp")
 if(EXISTS "${ERRA_SAMPLE_HEADER}" AND EXISTS "${ERRA_SAMPLE_SOURCE}")
     file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_SAMPLE_API REGEX "captureForAnalysis[(]")
@@ -100,6 +104,14 @@ if(NOT ERRA_SCOPED_KEYS)
     message(FATAL_ERROR "Vital fork lacks per-channel held-key cleanup. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match.")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_VOICE_SOURCE}")
+foreach(engine IN ITEMS synth_engine effects_engine)
+    set(kill_source "${VITAL_SRC}/src/synthesis/${engine}/sound_engine.cpp")
+    file(STRINGS "${kill_source}" offline_kill REGEX "SoundEngine::beginOfflineKill")
+    if(NOT offline_kill)
+        message(FATAL_ERROR "Vital fork lacks offline voice cleanup. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match.")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kill_source}")
+endforeach()
 
 # The engine is built outside this repository.
 file(STRINGS "${VITAL_SRC}/src/synthesis/producers/spectral_morph.h"
@@ -147,9 +159,23 @@ endif()
 if(NOT EXISTS "${ERRA_JUCE_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
         "JUCE not found at '${ERRA_JUCE_DIR}'.\n"
-        "Point -DJUCE_PATH=<tree> at a JUCE 7/8 source tree with "
+        "Point -DJUCE_PATH=<tree> at a JUCE 8.0.6 source tree with "
         "patches/juce-errasynth.patch applied, or check one out beside this "
         "repository as ../JUCE.")
+endif()
+
+# An older fork accepts the whitelist flag but silently sends CC120 to the
+# shared sink. Check the actual wrapper and rerun configure if it changes.
+set(ERRA_VST3_WRAPPER "${ERRA_JUCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_VST3_WRAPPER}")
+if(EXISTS "${ERRA_VST3_WRAPPER}")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_WHITELIST REGEX "isEmulatedMidiController [(]i[)]")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120 REGEX "^ *#if JUCE_VST3_APPEND_CC120$")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_REVERSE REGEX "parameterToMidiController.*kCtrlAllSoundsOff")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_IDLE REGEX "exactlyEqual [(]value, allSoundsOffIdle[)]")
+endif()
+if(NOT ERRA_JUCE_WHITELIST OR NOT ERRA_JUCE_CC120 OR NOT ERRA_JUCE_CC120_REVERSE OR NOT ERRA_JUCE_CC120_IDLE)
+    message(FATAL_ERROR "Missing JUCE VST3 MIDI whitelist or appended CC120 support at ${ERRA_JUCE_DIR}. Apply this revision's patches/juce-errasynth.patch to a fresh JUCE 8.0.6 tree and set JUCE_PATH to it.")
 endif()
 
 add_subdirectory("${ERRA_JUCE_DIR}" JUCE)
@@ -1163,8 +1189,8 @@ target_compile_definitions(ErraSynth PUBLIC
     # 16 x 130 = 2080 "MIDI CC ch|cc" parameters nobody can navigate (measured
     # earlier in a host: 2095 parameters, 15 automatable).  So the JUCE fork
     # takes a whitelist (fork patch "VST3 MIDI CC whitelist"): only the
-    # controllers an expressive synth actually needs.  16 x 9 = 144 parameters,
-    # total ~995.
+    # original 16 x 9 = 144 IDs, then the shared sink. Keep this list fixed.
+    # Adding a number here changes old channel strides and breaks old sessions.
     #
     #   129 kPitchBend       per-note / master pitch wheel (MPE member bend)
     #   128 kAfterTouch      channel pressure - MPE per-note pressure
@@ -1179,6 +1205,11 @@ target_compile_definitions(ErraSynth PUBLIC
     # the per-format target (ErraSynth_VST3), which only inherits PUBLIC flags.
     JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=1
     JUCE_VST3_EMULATE_MIDI_CC_WHITELIST=129,128,74,64,65,1,7,11,123)
+
+# Only the instrument VST3 wrapper needs the 16 extra All Sound Off IDs.
+if(TARGET ErraSynth_VST3)
+    target_compile_definitions(ErraSynth_VST3 PRIVATE JUCE_VST3_APPEND_CC120=1)
+endif()
 
 target_link_libraries(ErraSynth
     PRIVATE ErraSynthEngine
@@ -1500,6 +1531,17 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
             "${VITAL_SRC}/src/synthesis/modules/user_module_rack.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/user_module_host.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/usermod/wasm_module_chain.h")
+    # The Windows probe instantiates the same inline preset selection code.
+    set_property(SOURCE tools/agent_probe.cpp Source/ControlServer_Preset.cpp
+        Source/ui/ErraSynthEditor.cpp Source/PluginProcessor.cpp tools/serum2_review_probe.cpp
+        APPEND PROPERTY OBJECT_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/PluginProcessor.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/Serum2BankOffer.h")
+    set_property(SOURCE tools/agent_probe.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/PresetBrowserPage.h")
+    set_property(SOURCE Source/PluginProcessor.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source/Serum2Samples.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source/Serum2Converter.h")
     # A regenerated knowledge table must reach the linked editor on incremental
     # builds too. A target-level dependency alone only orders its generation.
     set_property(SOURCE tools/agent_probe.cpp tools/skin_save_probe.cpp tools/ai_provider_test.cpp
@@ -1525,8 +1567,10 @@ function(erra_processor_probe name source)
 endfunction()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
+erra_processor_probe(ErraBankReviewProbe tools/serum2_review_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
+erra_processor_probe(ErraSamplePreviewProbe tools/sample_preview_probe.cpp)
 # Compile a reference oscillator directly into the comparison probe. The linker
 # then leaves the normal oscillator object in the static producer archive.
 if(WIN32 AND ERRA_HAS_FRAME_REUSE_SOURCE)
@@ -1538,6 +1582,7 @@ elseif(WIN32)
     message(WARNING "Vital source lacks plain-frame reuse. Use scripts/setup-vital.sh with a fresh VITAL_DST to enable it.")
 endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
+erra_processor_probe(ErraZoneOffsetsProbe tools/zone_offsets_probe.cpp)
 if(WIN32)
     erra_processor_probe(ErraDraft tools/draft_worker.cpp)
 endif()

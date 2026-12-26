@@ -68,18 +68,20 @@ out/color_machine/
 `src/foo.dsp` ⇄ `out/foo/foo.wasm` + `out/foo/foo.json`，**三者同名**。模块名会被用作参数地址前缀
 （`/foo/drive`），所以只能含 `[A-Za-z0-9_]`，且不能以数字开头（`build.mjs` 会自动替换）。
 
-四个出厂示例均可在 `src/` 中查看，制作自己的作品时请使用新名字。
+六个出厂示例均可在 `src/` 中查看，制作自己的作品时请使用新名字。
 
 - `glitch_crush.dsp` 演示降采样、折返失真与混合，参数为 crush、drive 和 mix。
 - `color_machine.dsp` 演示频带分析与按音阶重合成。
 - `duck_shape.dsp` 演示双声道处理、速度同步和节奏包络。
 - `lofi_tape.dsp` 演示磁带抖动、音色与噪声。
+- `Tidefold.dsp` 演示三段动态处理与六路增益表。
+- `tide_teeth.dsp` 演示随宿主速度扫动的梳状效果。两款专用面板见 [原生面板示例](README.md#原生面板示例)。
 
 ### 2.2 运行期（模块去哪）
 
 | | 位置 | 谁写 | 说明 |
 |---|---|---|---|
-| **factory** | `<install>/Modules/` | 我们（随安装包） | 装机/打包**整个文件夹 `cp -r`** `faust/out/<name>/`，不列文件类型 ⇒ 新增模块、新增附属文件都自动进包 |
+| **factory** | `<install>/Modules/` | 我们（随安装包） | 运行时复制 `faust/out/<name>/` 整个目录。ModuleKit 开发包按独立清单导出 |
 | **user** | `Documents\ErraSynth\Modules\` | 用户 / 你自己试 | **同名时 user 覆盖 factory**，UI 上标 `user, overrides factory` |
 
 开发期最省事：把整个 `out/x/` 文件夹拷进 `Documents\ErraSynth\Modules\`，
@@ -135,7 +137,7 @@ Documents\ErraSynth\Modules\color_machine\
 ```
 
 > ⚠ 走 **factory** 目录的模块，贴图要放进 `faust/out/<name>/`。放别处的话，
-> 安装到别人机器上就是"没有脸"——不过现在整个文件夹是一起拷的，只要它在文件夹里就不会漏。
+> 安装时会缺图。要随 ModuleKit 分发的图片也需列入 `tools/pack_module_kit.py`。
 
 ### 2.4 卡片背景图（可选）：`<name>.back.png`
 

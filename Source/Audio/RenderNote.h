@@ -12,6 +12,27 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
 {
     out.setSize (numChannels, wanted);
     out.clear();
+    auto* engine = vital->getEngine();
+    constexpr int block = vital::kMaxBufferSize;
+    juce::AudioBuffer<float> quiet (numChannels, block);
+    // A hard stop removes the entire SIMD group before it processes the
+    // kill trigger. Its sibling can then bring the old lane's fade into
+    // another render. Run the existing kill ramp off-tape, with the group
+    // still scheduled. This is bounded independently of patch release.
+    auto stop = [&]
+    {
+        if (engine->getNumActiveVoices() > 0)
+        {
+            engine->beginOfflineKill();
+            const int limit = juce::roundToInt (rate * vital::kVoiceKillTime) + 2 * block;
+            for (int i = 0; i < limit && engine->getNumActiveVoices() > 0; i += block)
+            {
+                quiet.clear();
+                vital->processAudio (&quiet, numChannels, block, 0);
+            }
+        }
+        engine->allSoundsOff();
+    };
 
     // Reach a state the next measurement can be compared against.
     //
@@ -36,10 +57,8 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
     //
     // Nothing here touches a parameter, so the patch after a measurement is
     // the patch before it.
-    vital->getEngine()->allSoundsOff();
+    stop();
     {
-        const int block = juce::jmin (256, (int) vital::kMaxBufferSize);
-        juce::AudioBuffer<float> quiet (numChannels, block);
         const int maxBlocks = (int) ((rate * 3.0) / block);
 
         for (int i = 0; i < maxBlocks; ++i)
@@ -67,7 +86,7 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
     {
         if (renderThread && renderThread->threadShouldExit())
         {
-            vital->getEngine()->allSoundsOff();
+            stop();
             return false;
         }
         const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
@@ -78,9 +97,8 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
         offset += numSamples;
     }
 
-    // The rendered note never got a note-off (it would eat the very tail the
-    // measurement wants), so silence it here or it keeps sounding in the host.
-    vital->getEngine()->allNotesOff (wanted);
+    // The requested span is complete. No future note-off or tail in the host.
+    stop();
     return true;
 }
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "Serum2Importer.h"
 #include "Serum2Ctx.h"
+#include "Serum2BankOffer.h"
 #include "FxpVitalConverter.h"
 #include <filesystem>
 #include <sstream>
@@ -146,6 +147,9 @@ namespace serum2::instrument
         std::function<bool()> cancelled;
         uint64_t bytes = 0;
         bool expand = false;
+        bool inspect = false;
+        BankOffer offer;
+        const BankOffer* approved = nullptr;
     };
 
     inline bool load(const Patch& patch, const juce::File& library, int slot,
@@ -193,6 +197,7 @@ namespace serum2::instrument
         constexpr int budget = 8 * 1024 * 1024; // decoded channel samples, including duplicates
         int remaining = budget;
         uint64_t bytes = 0;
+        uint64_t encoded = 0;
         if (retry && (!trial || !multi)) return false;
         for (const auto& r : rows)
         {
@@ -224,6 +229,11 @@ namespace serum2::instrument
             }
             const int cost = frames * (int)reader->numChannels;
             bytes += playbackBytes(frames, (int)reader->numChannels);
+            // Base64 PCM16 per channel. Multi-zone state also writes the first
+            // zone at top level for older readers.
+            if (retry)
+                encoded += 4ull * ((2ull * frames + 2) / 3) * reader->numChannels
+                         * (inputs.size() == 1 && rows.size() > 1 ? 2 : 1);
             if (retry && bytes > BankTrial::limit)
             {
                 why = "sample bank exceeds 256 MiB playback budget at zone " + std::to_string(inputs.size());
@@ -239,6 +249,20 @@ namespace serum2::instrument
             remaining -= cost;
         }
 
+        if (retry)
+        {
+            auto& offer = trial->offer;
+            offer.playback = bytes;
+            offer.encoded = encoded;
+            offer.zones = (int)rows.size();
+            offer.oscillator = slot + 1;
+            if (trial->inspect) return true; // Header pass only for the large bank.
+            if (trial->approved && !trial->approved->sameCostAndLayer(offer))
+            {
+                why = "sample bank changed since review";
+                return false;
+            }
+        }
         json zones = json::array();
         for (size_t i = 0; i < rows.size(); ++i)
         {

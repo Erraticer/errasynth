@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "value_bridge.h"
 
 #include "UndoHistory.h"
+#include "Serum2BankOffer.h"
 
 #if ERRA_FX_ONLY
 // poly_float is the layout the engine reads its input in; the synth build never
@@ -40,6 +42,8 @@ class ControlServer;
 #include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "InstrumentMidi.h"
+#include "PresetDemo.h"
+namespace errasynth::demo { class Player; }
 #include "NoteSequencer.h"       // errasynth::NoteSequencer — the piano roll's scheduler
 #include "ai/AiSession.h"        // osai::AiSession — the AI page's conversation and undo
 
@@ -65,6 +69,9 @@ public:
         });
     }
     using SynthBase::processKeyboardEvents;
+#if ! ERRA_FX_ONLY
+    void processBypassRelease (const juce::MidiMessageMetadata&, int position);
+#endif
     using SynthBase::processModulationChanges;
     using SynthBase::loadFromJson;
 
@@ -105,11 +112,18 @@ public:
     // half a preset is worse than a refused one.
     bool loadPresetFile (const juce::File&, std::string& error,
                          std::vector<juce::String>* notes = nullptr,
-                         std::vector<juce::String>* dropped = nullptr);
+                         std::vector<juce::String>* dropped = nullptr,
+                         std::shared_ptr<const errasynth::PresetDemo>* demo = nullptr,
+                         std::shared_ptr<const juce::StringArray>* tags = nullptr);
+
+    using Tags = std::shared_ptr<const juce::StringArray>;
+    Tags presetTags() const { return std::atomic_load (&tags_); }
+    void replaceTags (Tags tags) { std::atomic_store (&tags_, std::move (tags)); }
 
 private:
     SynthGuiInterface* getGuiInterface() override;
     ErraSynthAudioProcessor& owner_;
+    Tags tags_; // Immutable native metadata, shared with host state capture.
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VitalEngine)
 };
@@ -131,6 +145,19 @@ public:
     ErraSynthAudioProcessor();
     ~ErraSynthAudioProcessor() override;
 
+    // Immutable example. Neither the editor nor the sequencer owns these notes.
+    using PresetDemo = errasynth::PresetDemo;
+    std::shared_ptr<const PresetDemo> presetDemo() const { return std::atomic_load (&demo_); }
+    bool startDemoPreview (juce::String& error);
+    enum class DemoStart { started, retry, cancelled, failed };
+    DemoStart tryStartDemoPreview (std::shared_ptr<const PresetDemo>, std::optional<unsigned>& ticket,
+                                   juce::String& error);
+    void stopDemoPreview();
+    bool demoPreviewActive() const;
+    double demoPreviewPpq() const;
+    juce::String demoPreviewStatus() const;
+    bool legacyPatternMix() const { return legacyMix_.load(); }
+
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     // A device change takes the audio thread away mid-take, and a recorder left
     // saying "rolling" with nobody filling it would hold the REC button down for
@@ -139,6 +166,7 @@ public:
     void releaseResources() override
     {
         audioPrepared_.store (false);
+        stopDemoPreview();
         recorder_.stop();
 #if ! ERRA_FX_ONLY
         // The rack is a synth-side wire: the effects SoundEngine has no
@@ -155,6 +183,10 @@ public:
     }
     bool audioPrepared() const noexcept { return audioPrepared_.load(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+#if ! ERRA_FX_ONLY
+    using juce::AudioProcessor::processBlockBypassed;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+#endif
 #if ERRA_FX_ONLY
     // The effect's audio path: input -> chain -> output, with none of the
     // synth's note handling around it.  Called from processBlock so there is one
@@ -205,8 +237,11 @@ public:
     // has not succeeded until the message-thread completion reports it.
     bool canQueueSerum2 (const juce::File&) const;
     using ImportCallback = std::function<void (bool loaded, bool cancelled)>;
+    using BankApproval = std::shared_ptr<const serum2::BankOffer>;
+    using BankReview = std::function<void (BankApproval)>;
     void requestSerum2 (const juce::File&, ImportCallback,
-                           std::shared_ptr<std::atomic<bool>> claim = {});
+                        std::shared_ptr<std::atomic<bool>> claim = {},
+                        BankReview review = {}, BankApproval approved = {});
 
     //  What the bar's DEF button calls. Prefers Default.errasynth from the
     //  library (the user's own version, if they made one); when the library has
@@ -315,6 +350,18 @@ public:
     //  Message thread only, for the same reason loadSampleFile is: it publishes
     //  a bank the audio thread reads. The work is bounded by the file, not by the
     //  block size (~30 s of audio is ~10^4 FFT frames).
+    struct KitDraft
+    {
+        std::vector<juce::AudioBuffer<float>> clips;
+        std::vector<int> starts;
+        juce::AudioBuffer<float> sourceAudio; // selection, before edge fades
+        int firstKey = 36, rate = 0;
+        juce::String label;
+        juce::File source;
+    };
+    bool kitTargetEmpty() const;
+    bool publishKit (const KitDraft&);
+
     struct SliceKitReport
     {
         bool ok = false;
@@ -369,8 +416,8 @@ public:
         float density = 0.0f;       //  detected hits per second
     };
 
-    //  firstKey is where the pieces start; a kit laid out from C1 leaves the rest
-    //  of the keyboard for the user's own zones. maxKeys caps how many keys the
+    //  Publishing replaces the full table. firstKey sets the first mapping.
+    //  maxKeys caps how many keys the
     //  cut may use, which is what keeps it inside replaceZones' ceiling.
     //
     //  `force` cuts material the detector calls continuous anyway - see
@@ -399,7 +446,8 @@ public:
                                        const juce::String& label,
                                        int firstKey = 36, int maxKeys = 64,
                                        float sensitivity = 0.4f, bool force = false,
-                                       bool onePerSound = true, float soundMergeDb = 4.5f);
+                                       bool onePerSound = true, float soundMergeDb = 4.5f,
+                                     KitDraft* draft = nullptr);
 
     //  The core of the cut: a buffer in, a published zone table out. Both entry
     //  points above end here, so a kit built from a selection and a kit built
@@ -414,7 +462,8 @@ public:
                                      const juce::String& label,
                                      int firstKey = 36, int maxKeys = 64,
                                      float sensitivity = 0.4f, bool force = false,
-                                     bool onePerSound = true, float soundMergeDb = 4.5f);
+                                     bool onePerSound = true, float soundMergeDb = 4.5f,
+                                     KitDraft* draft = nullptr);
 
     // Where generated clips are written: Documents/ErraSynth/Generated by
     // default, or SETTINGS' GENERATED row when that is filled in. Inside the
@@ -751,6 +800,8 @@ public:
     bool redo();
     bool canUndo() const { return undoHistory_.canUndo(); }
     bool canRedo() const { return undoHistory_.canRedo(); }
+    // A gesture changes this immediately. Its deferred history commit does not.
+    std::uint64_t previewEditEpoch() const { return bankEpoch_.load(); }
     int  undoDepth() const { return undoHistory_.depth(); }
     int  undoPosition() const { return undoHistory_.position(); }
 
@@ -1036,6 +1087,7 @@ public:
     // Message thread only. A later SAMPLE/REC/TRANSCRIBE audition supersedes
     // this handle, so a delayed stop from the AI page cannot cut it short.
     std::uint64_t startWavePreview (const juce::AudioBuffer<float>& clip, int rate);
+    std::uint64_t startSlicePreview (const juce::AudioBuffer<float>& clip, int rate, bool repeat);
     bool ownsWavePreview (std::uint64_t id) const { return id != 0 && samplePreview_.sourceId() == id; }
 
     //  Where the audition has got to, as a fraction of the WHOLE picture (not
@@ -1259,6 +1311,32 @@ public:
         //  into what you want, useless while scrolling - so they live in the
         //  foot detail line, not in a column.
         juce::StringArray tags;
+
+        // Keep quoted phrases together. Outside quotes the control API also
+        // splits filename punctuation, while the browser accepts literal paths.
+        static juce::StringArray searchTerms (juce::String query, bool splitPunctuation)
+        {
+            query = query.replaceCharacter (0x201c, '"').replaceCharacter (0x201d, '"');
+            const auto separators = splitPunctuation ? " \t\r\n-_/'()[]{},;|" : " \t\r\n";
+            auto terms = juce::StringArray::fromTokens (query, separators, "\"");
+            for (int i = 0; i < terms.size(); ++i)
+            {
+                const auto word = terms[i].removeCharacters ("\"").trim();
+                // Keep browser quotes around non-native metadata as before.
+                terms.set (i, ! splitPunctuation && word.isNotEmpty() && terms[i] != word
+                                  ? word.quoted() : word);
+            }
+            terms.removeEmptyStrings();
+            return terms;
+        }
+
+        bool nativeTagContains (const juce::String& word) const
+        {
+            if (word.isNotEmpty() && ! tags.isEmpty() && file.hasFileExtension ("errasynth"))
+                for (const auto& tag : tags)
+                    if (tag.containsIgnoreCase (word)) return true;
+            return false;
+        }
     };
 
     // The roots, in menu order, the synth's own first and always.  A root whose
@@ -1328,22 +1406,9 @@ public:
     // Re-resolved when the roots change, when a preset is saved, and otherwise
     // after a few seconds - see the implementation for why each of those.
     //
-    //  `mayReturnStale` is the caller saying it can live with a list that is one
-    //  refresh out of date.  Only the preset bar's menu does: it is clicked over
-    //  and over, and a menu that opens instantly and is one click behind is a
-    //  better trade than one that costs a scan every time.  Everything that
-    //  states a fact - the browser page, the settings counts, the diagnostics
-    //  block, the control server - passes false and gets a fresh scan, because
-    //  a REFRESH button that does not refresh is worse than a slow one.
-    static std::vector<PresetEntry> scanPresetLibrary (bool mayReturnStale = false);
-
-    //  Builds the library in the background once per process, called as the
-    //  editor opens.  Nothing waits on it and nothing returns early because of
-    //  it: it only moves the first scan - 1.2 s of cold disk here - from the
-    //  moment the user clicks the preset bar to the moment they are still
-    //  looking at the window they just opened.  See the implementation for why
-    //  it is not a fourth branch inside scanPresetLibrary().
-    static void warmPresetLibraryAsync();
+    // The preset bar only needs file names, paths and ordering. Full
+    // browser requests still read metadata and refresh the disk cache.
+    static std::vector<PresetEntry> scanPresetLibrary (bool menuOnly = false);
 
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.
@@ -1363,7 +1428,9 @@ private:
     juce::String userModulesToJson (json* snapshotSettings = nullptr) const;
     void userModulesFromJson (std::vector<MissingUserModule> entries);   // message thread
     bool failImport (const juce::String& why);
-    bool succeedImport (const juce::String& what);
+    bool succeedImport (const juce::String& what, std::shared_ptr<const PresetDemo> demo = {},
+                        VitalEngine::Tags tags = {});
+    void replaceDemo (std::shared_ptr<const PresetDemo>);
     //  The one door that writes lastImportMessage, so the bar's copy of it cannot
     //  drift out of step with the message itself. `spoken` is whether the preset
     //  bar should say it; every writer but the three import paths wants the
@@ -1493,7 +1560,8 @@ private:
     // The standalone fallback clock. Written by the page (a tempo field) and by
     // a project load, read by the audio thread, hence the atomics.
     double internalBpm_ = 120.0;
-    std::atomic<bool> internalRunning_ { true };
+    // Missing BPM (including the first block of a host) must not arm playback.
+    std::atomic<bool> internalRunning_ { false };
     // Whether the host transport was rolling the last time processBlock looked,
     // so the grid's playhead and the sequencer agree about "playing".
     std::atomic<bool> hostPlaying_ { false };
@@ -1513,6 +1581,9 @@ private:
     bool vitalInitialised = false;
     std::atomic<bool> audioPrepared_ { false };
     bool inPresetLoad = false;                 // suppress host writes while loading
+   #if ! ERRA_FX_ONLY
+    int bypassQuietFrames_ = 0; // Audio thread. Negative once both histories are retired.
+   #endif
     double lastRate = 0.0;
     double lastSecondsTime = 0.0;
     //  The pattern's own position, in quarter notes - deliberately *not* the
@@ -1544,6 +1615,10 @@ private:
     vital::output_map polyModulationReadouts;
     bool modulationReadoutsFetched = false;
     std::map<std::string, float> pendingHostNotifications;
+
+    std::shared_ptr<const PresetDemo> demo_;
+    std::unique_ptr<errasynth::demo::Player> demoPlayer_;
+    std::atomic<bool> legacyMix_ { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthAudioProcessor)
 };

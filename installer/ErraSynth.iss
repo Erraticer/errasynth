@@ -257,6 +257,12 @@ english.ReadyLabel2b=Click Install to continue with the installation.%n%nIf a DA
 chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如果有宿主（DAW）正在工程里加载着 ErraSynth，请先保存那个工程并关闭宿主。Setup 不会强行替换被程序占着的文件 —— 遇到这种情况会停下来，并告诉你是哪一个。
 
 [CustomMessages]
+#ifdef SessionsDir
+english.SessionsTask=Add 420 Sessions presets with MIDI to my library (keep existing files)
+chinesesimplified.SessionsTask=添加 420 份含 MIDI 的 Sessions 预设到我的内容库，保留同名文件
+english.SessionsFailed=Sessions import incomplete. Run Sessions\AddSessions.exe in the installation folder as the intended user without elevation.
+chinesesimplified.SessionsFailed=预设导入未完成。请用目标账户普通权限运行安装目录内的 Sessions\AddSessions.exe。
+#endif
 english.AgentGroup=External agents
 chinesesimplified.AgentGroup=外部助手
 english.AgentSkillTask=Register ErraSynth Skill for this user in Codex and compatible agents (.agents)
@@ -300,6 +306,9 @@ chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有�
 #include "PluginOptions.iss"
 
 [Tasks]
+#ifdef SessionsDir
+Name: "sessions"; Description: "{cm:SessionsTask}"
+#endif
 Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"; Components: bridge
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Components: standalone
 
@@ -308,6 +317,10 @@ Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm
 Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty; Components: bridge
 
 [Files]
+#ifdef SessionsDir
+Source: "{#SessionsDir}\*.errasynth"; DestDir: "{app}\Sessions\Presets\ErraSynth Sessions"; Tasks: sessions; Flags: recursesubdirs ignoreversion
+Source: "{#SessionsHelper}"; DestDir: "{app}\Sessions"; DestName: "AddSessions.exe"; Tasks: sessions; Flags: ignoreversion
+#endif
 Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
 Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: bridge
@@ -698,6 +711,21 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   SkillExit: Integer;
 begin
+#ifdef SessionsDir
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('sessions') then
+  begin
+    SkillExit := -1;
+    if not ExecAsOriginalUser(ExpandConstant('{app}\Sessions\AddSessions.exe'),
+         '--quiet', '', SW_HIDE, ewWaitUntilTerminated, SkillExit) or (SkillExit <> 0) then
+    begin
+      Log('Sessions import incomplete ' + IntToStr(SkillExit));
+      if not WizardSilent then
+        MsgBox(CustomMessage('SessionsFailed'), mbInformation, MB_OK);
+    end
+    else
+      Log('Sessions import completed');
+  end;
+#endif
   if (CurStep = ssPostInstall) and WizardIsComponentSelected('bridge') and WizardIsTaskSelected('agentskill') then
   begin
     if not ExecAsOriginalUser(ExpandConstant('{app}\AgentBridge\ErraSynthBridge.exe'),

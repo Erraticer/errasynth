@@ -408,8 +408,8 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 //  A name query, because `style` cannot answer most of the
                 //  library: 62% of it states no style at all, so a caller after
                 //  "that deep bass" had only a root and paging to work with.
-                //  Every word in `q` must appear somewhere in the entry's name -
-                //  library, folders, file - in any order and any case, so
+                //  Each word matches the name (library, folders, file) or
+                //  a native tag, in any order and any case, so
                 //  "simple bass" finds "Serum/.../BS - Simple Bass 3" and
                 //  "Vital/.../BA - Deep Bass" alike, and "bass simple" finds the
                 //  same two.
@@ -420,18 +420,13 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 //  The word separators are not just spaces: a name is written
                 //  "BS - Simple Bass 3", "PL_Pads Pluck [BR]", "(heavy)", so
                 //  punctuation a caller might type between words has to split
-                //  the same way it splits in the name. Quotes are in the list
-                //  because a caller that asks for "deep bass" - quoting the
-                //  phrase, as one does in a search box - otherwise searches for
-                //  a word that begins with a quote mark and finds nothing.
+                //  the same way it splits in the name, except inside double quotes.
                 //  Full stops are deliberately NOT separators: "v1.2" is one
                 //  token in a name, and splitting it would turn "2" into a
                 //  query word that matches everything.
                 const juce::String query
                     = juce::String (request.value ("q", std::string())).trim();
-                const juce::StringArray words
-                    = query.isEmpty() ? juce::StringArray()
-                                      : juce::StringArray::fromTokens (query, " \t-_/\"'()[]{},;|", "");
+                const auto words = ErraSynthAudioProcessor::PresetEntry::searchTerms (query, true);
 
                 std::vector<const ErraSynthAudioProcessor::PresetEntry*> candidates;
                 for (const auto& e : entries)
@@ -482,7 +477,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                     {
                         bool everywhere = true;
                         for (const auto& w : words)
-                            if (! e->name.containsIgnoreCase (w))
+                            if (! e->name.containsIgnoreCase (w) && ! e->nativeTagContains (w))
                             {
                                 everywhere = false;
                                 break;

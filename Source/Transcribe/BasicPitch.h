@@ -13,12 +13,7 @@
 //      hop         36164 samples
 //      frames        172 per window, 86.1328 per second (22050 / 256)
 //
-//  Stitching, and why it is 142: consecutive windows disagree across their
-//  overlap, and the first 30 frames of window N+1 describe audio window N
-//  already covered.  Keeping 172-30 frames of every window but the last (which
-//  has no successor) is the rule the probes count notes with, and the note
-//  count is the acceptance criterion — so this is the one place a "better"
-//  crossfade would invalidate every reference number we have.
+//  Split overlaps at the midpoint and round each absolute start to the frame grid.
 #pragma once
 
 #include <cstdint>

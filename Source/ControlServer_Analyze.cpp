@@ -366,6 +366,8 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                 for (const auto& v : axes.at ("velocitiesMidi"))
                     playing.emplace_back (n.get<int>(), v.get<int>());
         }
+        const bool warp = audition && captureAudio && captureAudio->warp;
+        Json warpSource;
         int slot = -1;
         juce::File directory;
         if (audition)
@@ -379,8 +381,16 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                 || request.value ("velocity", 0.8) < 0 || request.value ("velocity", 0.8) > 1)
                 return fail ("expected slot 0..2, 1..3 candidates and a 0.05..5 second note", "BAD_ARGUMENT");
             slot = request.at ("slot").get<int>();
+            if (warp && (slot != 0 || list.size() != 3)) return fail ("invalid local comparison");
             for (const auto& recipe : list)
             {
+                if (warp)
+                {
+                    if (! recipe.is_object() || ! recipe.count ("power")
+                        || ! wave_design::bounded (recipe.at ("power"), 0., 20.))
+                        return fail ("invalid local warp");
+                    continue;
+                }
                 Json table;
                 if (! recipe.is_object() || ! wave_design::generate (recipe, table))
                     return fail ("invalid candidate harmonics or morph", "BAD_ARGUMENT");
@@ -414,6 +424,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         bool suspended = false, unavailable = false, missedCallback = false;
         auto capture = [&] {
             if (audition || offer) sources = erra_analysis::sourceIds (processor.engine());
+            if (warp) warpSource = processor.engine().getWavetableCreator (slot)->stateToJson();
             const juce::ScopedTryLock guard (processor.getCallbackLock());
             if (! guard.isLocked()) { missedCallback = true; return; }
             if (processor.isSuspended()) { suspended = true; return; }
@@ -678,6 +689,15 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             }
             if (audition || grid)
             {
+                if (warp)
+                {
+                    if (state.controls.value ("osc_1_on", 0.0) < 0.5)
+                        return fail ("OSC 1 is off", "OSC_OFF");
+                    if (state.controls.value ("osc_1_level", 0.0) <= 0.00001)
+                        return fail ("OSC 1 level is zero", "OSC_MUTED");
+                    if (warpSource.at ("groups").empty() || warpSource.dump().size() > 4000000)
+                        return fail ("source too large for safe undo", "WARP_SOURCE");
+                }
                 const auto& list = request.at (grid ? "grid" : "candidates");
                 const int count = grid ? (int) playing.size() : 1 + (int) list.size();
                 const auto ticket = juce::Uuid().toString().toStdString();
@@ -697,9 +717,19 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     if (audition && index)
                     {
                         Json table;
-                        if (! wave_design::generate (list.at (index - 1), table))
+                        if (warp)
+                            table = erra_analysis::warpedTable (warpSource, list.at (index - 1).at ("power").get<double>());
+                        else if (! wave_design::generate (list.at (index - 1), table))
                             return fail ("candidate unavailable");
                         engine->getWavetableCreator (slot)->jsonToState (table);
+                    }
+                    if (warp)
+                    {
+                        const auto* data = engine->getWavetable (slot)->getBuffer (0);
+                        if (! data) return fail ("missing first frame");
+                        auto& frame = captureAudio->frames[(size_t) index];
+                        for (size_t j = 0; j < frame.size(); ++j)
+                            frame[j] = data[j * (vital::Wavetable::kWaveformSize - 1) / (frame.size() - 1)];
                     }
                     const int pitch = grid ? playing[index].first : note;
                     const float strength = grid ? playing[index].second / 127.0f : velocity;
@@ -739,8 +769,10 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                                         {"renderer", "isolated"}, {"includesUserRack", false},
                                         {"excludedUserModules", excludedModules}, {"bpm", bpm},
                                         {"preset", name.toStdString()}, {"instanceId", instanceId().toStdString()}}, envelope);
-                pendingAudition = Json {{"id", ticket}, {"slot", slot}, {"recipes", list},
+                auto& pending = warp ? captureAudio->ticket : pendingAudition;
+                pending = Json {{"id", ticket}, {"slot", slot}, {"recipes", list},
                     {"guard", erra_analysis::auditionGuard (state, sources, name, rate, bpm)}};
+                if (warp) pending["source"] = std::move (warpSource);
                 return reply (Json {{"auditionId", ticket}, {"warmupDiscarded", true}, {"oscillator", slot + 1}, {"renders", reports},
                                     {"renderer", "isolated"}, {"includesUserRack", false},
                                     {"excludedUserModules", excludedModules}, {"bpm", bpm},

@@ -20,11 +20,6 @@ constexpr const char* kContourOutput = "StatefulPartitionedCall:0";
 //  graph, never guess, and never fall back to positional order.
 constexpr const char* kInputName = "serving_default_input_2:0";
 
-int hopFrames() noexcept
-{
-    return BasicPitchFormat::framesPerWindow - BasicPitchFormat::overlapFrames;
-}
-
 } // namespace
 
 int windowCountFor (size_t numSamples)
@@ -35,8 +30,7 @@ int windowCountFor (size_t numSamples)
     if (numSamples <= win)
         return 1;
 
-    //  Starts at 0, hop apart, plus a final window flush with the end so the
-    //  tail is never dropped.  Mirrors windows() in tools/probe/probe_notes.py.
+    // Keep every window on the same time grid, padding only the tail.
     int count = (int) ((numSamples - win) / hop) + 1;
 
     if ((size_t) (count - 1) * hop + win < numSamples)
@@ -47,11 +41,8 @@ int windowCountFor (size_t numSamples)
 
 int frameCountFor (size_t numSamples)
 {
-    const int windows = windowCountFor (numSamples);
-    if (windows <= 1)
-        return BasicPitchFormat::framesPerWindow;
-
-    return (windows - 1) * hopFrames() + BasicPitchFormat::framesPerWindow;
+    return (int) ((numSamples + BasicPitchFormat::frameSamples - 1)
+                  / BasicPitchFormat::frameSamples);
 }
 
 bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::string& error)
@@ -70,19 +61,10 @@ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::st
     const int    frames     = BasicPitchFormat::framesPerWindow;
     const int    bins       = BasicPitchFormat::pitches;
 
-    const std::vector<float> padded = [&]
-    {
-        if (audio.size() >= winSamples)
-            return audio;
-
-        std::vector<float> p = audio;
-        p.resize (winSamples, 0.0f);
-        return p;
-    }();
-
-    const int windows = windowCountFor (padded.size());
-
-    out.frames = frameCountFor (padded.size());
+    const int windows = windowCountFor (audio.size());
+    std::vector<float> padded (audio);
+    padded.resize ((size_t) (windows - 1) * hopSamples + winSamples, 0.0f);
+    out.frames = frameCountFor (audio.size());
     out.note.assign ((size_t) out.frames * (size_t) bins, 0.0f);
     out.onset.assign ((size_t) out.frames * (size_t) bins, 0.0f);
 
@@ -93,11 +75,7 @@ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::st
 
     for (int w = 0; w < windows; ++w)
     {
-        size_t start = (size_t) w * hopSamples;
-
-        if (start + winSamples > padded.size())
-            start = padded.size() > winSamples ? padded.size() - winSamples : 0;
-
+        const size_t start = (size_t) w * hopSamples;
         const std::vector<int64_t> shape { 1, (int64_t) winSamples, 1 };
 
         if (! session.run1N (kInputName, padded.data() + start, shape, names, 3, outputs, &shapes))
@@ -134,18 +112,22 @@ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::st
             return false;
         }
 
-        //  Keep every frame of the last window, 172-30 of the others.
-        const int keep = (w + 1 < windows) ? hopFrames() : frames;
-        const int base = w * hopFrames();
-
+        // Split the overlap at its midpoint. Round absolute sample positions
+        // once per seam: the model hop is not an integer number of frames.
+        constexpr int step = BasicPitchFormat::frameSamples;
+        const auto grid = [step] (size_t sample) { return (int) ((sample + step / 2) / step); };
+        const int base = grid (start);
+        const int skip = w == 0 ? 0 : BasicPitchFormat::overlapFrames / 2;
+        const int keep = w + 1 == windows ? frames
+                       : grid (start + hopSamples) - base + BasicPitchFormat::overlapFrames / 2;
         const int limit = std::min (keep, out.frames - base);
-        if (limit <= 0)
+        if (limit <= skip)
             continue;
 
-        const size_t bytes = (size_t) limit * (size_t) bins;
+        const size_t bytes = (size_t) (limit - skip) * (size_t) bins;
 
-        std::copy_n (noteSrc->begin(), bytes, out.note.begin() + (size_t) base * bins);
-        std::copy_n (onsetSrc->begin(), bytes, out.onset.begin() + (size_t) base * bins);
+        std::copy_n (noteSrc->begin() + skip * bins, bytes, out.note.begin() + (size_t) (base + skip) * bins);
+        std::copy_n (onsetSrc->begin() + skip * bins, bytes, out.onset.begin() + (size_t) (base + skip) * bins);
     }
 
     return true;

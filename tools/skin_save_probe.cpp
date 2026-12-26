@@ -28,7 +28,7 @@ int main()
     {
         for (auto* c : panel.getChildren())
             if (auto* b = dynamic_cast<juce::TextButton*> (c))
-                if (b->getButtonText() == label && b->isVisible())
+                if (b->getComponentID() == label && b->isVisible())
                 {
                     b->onClick();
                     return true;
@@ -89,6 +89,24 @@ int main()
     if (table()[page] != juce::Colours::green
         || ! panel.keyPressed (juce::KeyPress (26, juce::ModifierKeys::commandModifier, 0))) return 16;
     std::puts ("PASS picker coalescing, undo, redo and external edits");
+    // The designer starts with a live table, which may already differ from disk.
+    const bool raised = baseStyle().neu;
+    auto& exception = sections()[(std::size_t) SectionId::osc];
+    exception.hasStyle = true;
+    exception.style.neu = ! raised;
+    panel.onShown();
+    if (! click (raised ? "FLAT" : "RAISED") || baseStyle().neu == raised
+        || ! click ("CLOSE") || ! click ("CANCEL")) return 30;
+    pick (juce::Colours::blue);
+    if (! click ("UNDO") || table()[page] != juce::Colours::green
+        || ! click ("UNDO") || baseStyle().neu != raised || exception.style.neu == raised
+        || ! click ("REDO") || ! click ("REDO")) return 31;
+    if (! click ("CLOSE") || ! click ("KEEP PREVIEW")) return 32;
+    panel.onShown();
+    if (! click ("CLOSE") || ! click ("DISCARD") || table()[page] != juce::Colours::green
+        || baseStyle().neu != raised || exception.style.neu == raised) return 33;
+    exception = {};
+    std::puts ("PASS style, section exception, mixed history, preview and discard");
     panel.setVisible (false);
 
     auto a = std::make_unique<ErraSynthAudioProcessor>();

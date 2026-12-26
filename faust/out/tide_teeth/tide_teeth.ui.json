@@ -1,0 +1,158 @@
+{
+  "canvas": {
+    "rows": 1,
+    "hidden": [
+      "tempo"
+    ],
+    "items": [
+      {
+        "chips": "beat",
+        "labels": [
+          "1/16",
+          "1/8",
+          "1/4",
+          "1/2",
+          "1/1"
+        ],
+        "rect": [
+          0.01,
+          0.05,
+          0.32,
+          0.42
+        ]
+      },
+      {
+        "chips": "curve",
+        "labels": [
+          "WAVE",
+          "RISE",
+          "PULSE"
+        ],
+        "rect": [
+          0.01,
+          0.53,
+          0.32,
+          0.42
+        ]
+      },
+      {
+        "knobs": [
+          "spacing",
+          "sweep",
+          "return",
+          "mix"
+        ],
+        "labels": {
+          "spacing": "Gap (Hz)",
+          "sweep": "Sweep",
+          "return": "Feedback",
+          "mix": "Mix"
+        },
+        "rect": [
+          0.335,
+          0.02,
+          0.475,
+          0.96
+        ]
+      },
+      {
+        "meter": "sweep_pos",
+        "rect": [
+          0.82,
+          0.05,
+          0.17,
+          0.9
+        ]
+      }
+    ]
+  },
+  "erraPanel": {
+    "version": 1,
+    "style": "combSpectrum",
+    "title": "Tide Teeth",
+    "canvas": {
+      "rows": 4,
+      "hidden": [
+        "tempo"
+      ],
+      "items": [
+        {
+          "param": "spacing",
+          "rect": [
+            0.0,
+            0.0,
+            0.155,
+            0.38
+          ]
+        },
+        {
+          "param": "sweep",
+          "rect": [
+            0.155,
+            0.0,
+            0.155,
+            0.38
+          ]
+        },
+        {
+          "param": "return",
+          "rect": [
+            0.0,
+            0.38,
+            0.155,
+            0.38
+          ]
+        },
+        {
+          "param": "mix",
+          "rect": [
+            0.155,
+            0.38,
+            0.155,
+            0.38
+          ]
+        },
+        {
+          "viz": "spacing",
+          "style": "combSpectrum",
+          "rect": [
+            0.315,
+            0.01,
+            0.68,
+            0.75
+          ]
+        },
+        {
+          "chips": "beat",
+          "labels": [
+            "1/16",
+            "1/8",
+            "1/4",
+            "1/2",
+            "1/1"
+          ],
+          "rect": [
+            0.005,
+            0.8,
+            0.54,
+            0.18
+          ]
+        },
+        {
+          "chips": "curve",
+          "labels": [
+            "WAVE",
+            "RISE",
+            "PULSE"
+          ],
+          "rect": [
+            0.56,
+            0.8,
+            0.435,
+            0.18
+          ]
+        }
+      ]
+    }
+  }
+}

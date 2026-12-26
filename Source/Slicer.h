@@ -70,20 +70,7 @@ struct Options
     //  that plays 6 ms of nothing is a key the user reports as broken.
     int minPieceMs = 25;
 
-    //  ... and this is the same judgement one level up: a cut closer than this
-    //  to the piece it would start does not become a key, so that hit stays
-    //  inside the piece before it and the piece holds two hits.
-    //
-    //  A fragment is a detector artefact; this is a real hit that came too soon
-    //  to be playable on its own. The two failure modes are different - 25 ms is
-    //  "this cannot be a sound", 150 ms is "this cannot be an instrument" - and
-    //  measured on real material the second one dominates: without it the
-    //  shortest keys were 41-75 ms (nine of 35 under 100 ms on a drum loop, 39
-    //  of 62 on a piano phrase, where the piece is whatever was left before the
-    //  next note). With it, no key under 180 ms and a drum loop went 35 hits ->
-    //  24 pieces. The tail of the merged hit is not lost; it is at the end of a
-    //  piece that plays a short chunk of the groove, which is a thing a keyboard
-    //  can play.
+    // Prefer this duration when choosing among takes of one sound.
     int minKeyMs = 150;
 
     //  Two hits closer than this to the sound's own end produce a piece with

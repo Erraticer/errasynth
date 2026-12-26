@@ -104,7 +104,9 @@ struct SampleState
         const auto& x = a.edit;
         const auto& y = b.edit;
         return a.name == b.name && a.low_key == b.low_key && a.high_key == b.high_key
-            && a.root == b.root && a.gain == b.gain && x.in == y.in && x.out == y.out
+            && a.root == b.root && a.gain == b.gain
+            && a.fine_tune_cents == b.fine_tune_cents && a.pan_offset == b.pan_offset
+            && x.in == y.in && x.out == y.out
             && x.fade_in == y.fade_in && x.fade_out == y.fade_out && x.level_db == y.level_db
             && x.curve_in == y.curve_in && x.curve_out == y.curve_out;
     }

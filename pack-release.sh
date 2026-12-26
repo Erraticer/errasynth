@@ -540,7 +540,7 @@ installer step for these - loading the plugin once is enough.
                             the preset name.
     Wavetables\             wavetables.
     Modules\                your own DSP effects, one <name>.wasm plus a
-                            same-named <name>.json beside it. Two factory
+                            same-named <name>.json beside it. Six factory
                             modules ship in a Modules\ folder next to the
                             plugin binary; a module of the same name here
                             takes precedence.

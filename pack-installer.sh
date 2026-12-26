@@ -209,7 +209,12 @@ if [ "$WANT_FX" = 1 ];    then echo "output:   $OUT_DIR/$FX_OUT_NAME.exe"; fi
 export MSYS2_ARG_CONV_EXCL='*'
 
 build_iss() { # <iss file name> <output base name>
-  "$ISCC" "/DReleaseDir=$(cygpath -w "$REL")" \
+  local sessions=()
+  if [ "$1" = ErraSynth.iss ] && [ -n "${ERRA_SESSIONS_DIR:-}" ]; then
+    [ -d "$ERRA_SESSIONS_DIR" ] && [ -f "${ERRA_SESSIONS_HELPER:-}" ] || { echo "Missing Sessions folder or importer" >&2; exit 1; }
+    sessions=("/DSessionsDir=$(cygpath -aw "$ERRA_SESSIONS_DIR")" "/DSessionsHelper=$(cygpath -aw "$ERRA_SESSIONS_HELPER")")
+  fi
+  "$ISCC" "${sessions[@]}" "/DReleaseDir=$(cygpath -w "$REL")" \
           "/DAppVersion=$VERSION" \
           "/DAppHash=$HASH" \
           "/O$(cygpath -w "$OUT_DIR")" \

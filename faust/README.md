@@ -46,6 +46,20 @@ faust/
 └── package.json         依赖声明（@grame/faustwasm）
 ```
 
+### 原生面板示例
+
+六个出厂示例都保留根级 `canvas`。其中两份 `.ui.json` 另含 `erraPanel`（version 1），
+仅供支持该布局的宿主按模块名、参数和表头匹配。自制模块请用 [canvas](UI_GUIDE.md)。
+旧版宿主仍读 `canvas`，请保留 [Tidefold](out/Tidefold/Tidefold.ui.json) 旁的 `wet.png`。
+
+- **Tidefold**（`dynamics3`）播放时调 Depth，观察高、中、低三段的提升与衰减。
+  六个读数来自湿声路径实际施加的分段增益（dB），最终响度还受 Output、峰值保护和 Mix 影响。
+- **[Tide Teeth](out/tide_teeth/tide_teeth.ui.json)**（`tide_teeth`，`combSpectrum`）调 Gap 和 Sweep，对照实测输入与输出频谱。
+  `DELAY GAP ~` 按左声道延迟估算间隔（Hz）。全通滤波、反馈与左右声道偏移都会使实际峰谷偏离刻度。
+
+保留机架时请保存 **DAW 工程**，同时备份各模块的完整目录。只存乐器预设无法恢复机架。
+迁移时一起带走 `.wasm`、同名 `.json`、`.ui.json` 和图片。
+
 ## 怎么编译
 
 ```bash
@@ -81,12 +95,12 @@ Faust 的 wasm 后端把**一部分数学函数留给宿主实现**，以 `env._
 | | 位置 | 谁写 |
 |---|---|---|
 | **factory**（本目录产物） | 随安装包发到 `<install>/Modules/<name>/` | 我们 |
-| **user** | `Documents\ErraSynth\Modules\<name>\` | 用户 |
+| **user** | 当前内容目录下的 `Modules/<name>/` | 用户 |
 
 两处都是**一个模块一个文件夹**，里面装 `<name>.wasm` + `<name>.json`，
 另有两张可选的图 —— **`<name>.png`**（画在卡片右侧的贴图槽里）或 **`<name>.back.png`**
 （铺满整张卡当皮肤，二选一），见 `AUTHORING.md` 的 2.3 / 2.4。
-装机/打包是**整目录 `cp -r`**，所以附属文件不会漏。
+运行时随模块复制整个目录。开发包 ModuleKit 单独按清单导出示例及所需图片。
 
 **同名时 user 覆盖 factory** —— 用户可以拿自己的版本替换内置模块。UI 上分别标 `factory` / `user, overrides factory`。
 
