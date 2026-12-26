@@ -1,4 +1,16 @@
 #include "PluginProcessor.h"
+
+// The full JUCE tree includes Cockos' VST3 interface. A minimal JUCE tree
+// still supports the standard IComponentHandler2::setDirty notification.
+#if JUCE_WINDOWS && __has_include (<pluginterfaces/base/funknown.h>) && __has_include (<../examples/Plugins/extern/reaper_vst3_interfaces.h>)
+ #include <pluginterfaces/base/funknown.h>
+ namespace erraReaper
+ {
+     using namespace Steinberg;
+     #include <../examples/Plugins/extern/reaper_vst3_interfaces.h>
+ }
+ #define ERRA_REAPER_HOST3 1
+#endif
 #include "Audio/AudioAnalyzer.h"
 #include "DemoPlayback.h"
 #include "ErraTrace.h"
@@ -1027,7 +1039,7 @@ namespace
     };
 }
 
-osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
+osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (juce::String* importComparison)
 {
     osundo::Snapshot state;
 
@@ -1044,6 +1056,15 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow()
     }
     state.modules = userModulesToJson (&engineState["settings"]);
     state.engine  = juce::String (engineState.dump());
+    if (importComparison)
+    {
+        // processBlock replaces the preset tempo with the host clock every
+        // block. Ignore that transient difference only for edit detection.
+        if (hostClockAvailable() && engineState["settings"].erase ("beats_per_minute"))
+            *importComparison = juce::String (engineState.dump());
+        else
+            *importComparison = state.engine;
+    }
     state.pattern = juce::String (notePattern_.toString());
     return state;
 }
@@ -1407,7 +1428,9 @@ void ErraSynthAudioProcessor::timerCallback()
     commitUndoPoint();
 }
 
-bool ErraSynthAudioProcessor::undo()
+bool ErraSynthAudioProcessor::undo()           { return undoImpl (false); }
+bool ErraSynthAudioProcessor::undoFromEditor() { return undoImpl (true); }
+bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
 {
     ++bankEpoch_;
     //  An edit still waiting to settle is part of what the user is looking at,
@@ -1428,6 +1451,7 @@ bool ErraSynthAudioProcessor::undo()
         }
     }
 
+    const bool notify = fromEditor && undoHistory_.current() && undoHistory_.current()->fromPreset;
     auto* target = undoHistory_.undo();
     if (target == nullptr)
         return false;
@@ -1450,10 +1474,13 @@ bool ErraSynthAudioProcessor::undo()
     //  re-instantiated and its cards re-seed their slots. Give those a moment to
     //  land, then write the result into this entry rather than on top of it.
     settleAfterUndoApply();
+    if (notify) notifyEditorPresetChange();
     return true;
 }
 
-bool ErraSynthAudioProcessor::redo()
+bool ErraSynthAudioProcessor::redo()           { return redoImpl (false); }
+bool ErraSynthAudioProcessor::redoFromEditor() { return redoImpl (true); }
+bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
 {
     ++bankEpoch_;
     //  Same as undo(): settle first. A committed edit here also drops the redo
@@ -1489,6 +1516,7 @@ bool ErraSynthAudioProcessor::redo()
     }
 
     settleAfterUndoApply();
+    if (fromEditor && state.fromPreset) notifyEditorPresetChange();
     return true;
 }
 
@@ -4809,9 +4837,9 @@ void ErraSynthAudioProcessor::finishBankTrial()
             failImport (job->error);
         else
         {
-            beginImport();
+            const auto before = beginImport();
             ok = applySerumImport (*job);
-            if (ok) commitUndoPoint();
+            if (ok) commitImportedPreset (before);
         }
     }
     catch (...) { ok = failImport ("Could not finish Serum 2 import. Check the current patch."); }
@@ -4924,7 +4952,7 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
-void ErraSynthAudioProcessor::beginImport()
+osundo::Snapshot ErraSynthAudioProcessor::beginImport()
 {
     // The last gesture may still be waiting for its settle timer. Keep that
     // edit reachable when the next operation is a preset change.
@@ -4936,8 +4964,13 @@ void ErraSynthAudioProcessor::beginImport()
     //  the previous preset with its "modified" star intact. The baseline has to
     //  be read before the engine moves, and none of the import paths go through
     //  setControlValue(), so nothing else would take it.
+    // Host writes can bypass editor history. Compare to the live patch even
+    // if an older undo entry already exists.
+    juce::String comparison;
+    auto before = snapshotNow (&comparison);
     if (undoHistory_.empty())
-        undoHistory_.reset (snapshotNow());
+        undoHistory_.reset (before);
+    before.engine = std::move (comparison);
 
     // Each path fills these in; clear them first so a .vital import - or a failed
     // one - cannot leave the previous preset's approximations on the record.
@@ -4946,6 +4979,7 @@ void ErraSynthAudioProcessor::beginImport()
     lastImportMissing.clear();
     lastImportAmbiguous.clear();
     missingWavetables = 0;
+    return before;
 }
 
 bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
@@ -4956,7 +4990,7 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
 
     traceImport ("start  " + f.getFileName());
 
-    beginImport();
+    const auto before = beginImport();
 
     bool result = false;
     if (serum2::looksLikeSerum2 (f))
@@ -4971,9 +5005,100 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     //  Only a landed import is a step; a failed one leaves the engine where the
     //  baseline already describes, and commit() would drop it as unchanged.
     if (result)
-        commitUndoPoint();
+        commitImportedPreset (before);
 
     return result;
+}
+
+void ErraSynthAudioProcessor::commitImportedPreset (const osundo::Snapshot& before)
+{
+    // Keep identity-based history, but do not dirty a project just because
+    // reloading the same sound allocated a new sample bank.
+    juce::String comparison;
+    auto after = snapshotNow (&comparison);
+    lastImportChanged_ = before.engine != comparison
+        || before.modules != after.modules || before.pattern != after.pattern
+        || (before.sample != after.sample
+            && (! before.sample || ! after.sample || ! before.sample->sameContent (*after.sample)));
+    after.fromPreset = lastImportChanged_;
+    if (! applyingUndoSnapshot_ && vital != nullptr)
+        undoHistory_.commit (after);
+}
+
+juce::VST2ClientExtensions* ErraSynthAudioProcessor::getVST2ClientExtensions()
+{
+    return wrapperType == wrapperType_VST && juce::PluginHostType().isReaper()
+        ? &reaperPresetHost_ : nullptr;
+}
+
+juce::VST3ClientExtensions* ErraSynthAudioProcessor::getVST3ClientExtensions()
+{
+    return wrapperType == wrapperType_VST3 && juce::PluginHostType().isReaper()
+        ? &reaperPresetHost3_ : nullptr;
+}
+
+void ErraSynthAudioProcessor::ReaperPresetHost3::setIHostApplication (Steinberg::FUnknown* app)
+{
+    mark = {};
+   #if ERRA_REAPER_HOST3
+    void* raw = nullptr;
+    if (app && app->queryInterface (erraReaper::IReaperHostApplication_iid, &raw) == Steinberg::kResultOk && raw)
+    {
+        auto host = Steinberg::owned (static_cast<erraReaper::IReaperHostApplication*> (raw));
+        // REAPER may defer its VST3 undo checkpoint until after a quick
+        // close. Mark the owning project synchronously, without a gesture.
+        mark = [host]
+        {
+            struct ReaProject;
+            using MarkDirty = void (*) (ReaProject*);
+            auto* project = static_cast<ReaProject*> (host->getReaperParent (3));
+            if (project)
+                if (auto fn = reinterpret_cast<MarkDirty> (host->getReaperApi ("MarkProjectDirty")))
+                {
+                    fn (project);
+                    return true;
+                }
+            return false;
+        };
+    }
+   #else
+    juce::ignoreUnused (app);
+   #endif
+}
+
+void ErraSynthAudioProcessor::notifyEditorPresetLoaded()
+{
+    if (! std::exchange (lastImportChanged_, false)) return;
+    notifyEditorPresetChange();
+}
+
+void ErraSynthAudioProcessor::notifyEditorPresetChange()
+{
+    // A second, deferred VST3 notification can mark an intervening save
+    // dirty again. Prefer the synchronous call when REAPER accepts it.
+    if (reaperPresetHost3_.mark && reaperPresetHost3_.mark()) return;
+    // Non-parameter state includes e.g. the wavetable, sample bank and demo.
+    // VST2 only forwards program/parameter-info changes as UpdateDisplay.
+    updateHostDisplay (juce::AudioProcessorListener::ChangeDetails{}
+        .withNonParameterStateChanged (true)
+        .withProgramChanged (wrapperType == wrapperType_VST));
+
+    // REAPER VST2 refreshes its display but does not mark the project dirty.
+    // Resolve this effect's own project at edit time, never the active tab.
+    // https://www.reaper.fm/sdk/vst/vst_ext.php (Host Functions / Host Context)
+    if (auto& host = reaperPresetHost_.callback)
+    {
+        constexpr auto extension = static_cast<juce::int32> (0xdeadbeef);
+        constexpr auto context = static_cast<juce::int32> (0xdeadf00e);
+        constexpr auto lookup = static_cast<juce::int32> (0xdeadf00d);
+        struct ReaProject;
+        auto* project = reinterpret_cast<ReaProject*> (host (extension, context, 3, nullptr, 0));
+        if (project == nullptr) return;
+        char name[] = "MarkProjectDirty";
+        using MarkDirty = void (*) (ReaProject*);
+        if (auto mark = reinterpret_cast<MarkDirty> (host (extension, lookup, 0, name, 0)))
+            mark (project);
+    }
 }
 
 bool ErraSynthAudioProcessor::loadFactoryDefaultPreset()

@@ -218,6 +218,10 @@ public:
     bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
+    // Only the editor calls this, immediately after a successful import.
+    void notifyEditorPresetLoaded();
+    juce::VST2ClientExtensions* getVST2ClientExtensions() override;
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override;
     // For interactive imports and external workers only. A queued request
     // has not succeeded until the message-thread completion reports it.
     bool canQueueSerum2 (const juce::File&) const;
@@ -783,6 +787,8 @@ public:
 
     bool undo();
     bool redo();
+    bool undoFromEditor();
+    bool redoFromEditor();
     bool canUndo() const { return undoHistory_.canUndo(); }
     bool canRedo() const { return undoHistory_.canRedo(); }
     // A gesture changes this immediately. Its deferred history commit does not.
@@ -1434,7 +1440,8 @@ private:
     void finishBankTrial();
     void cancelBankTrial();
     bool applySerumImport (SerumImport&);
-    void beginImport();
+    osundo::Snapshot beginImport();
+    void commitImportedPreset (const osundo::Snapshot& before);
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     // ---- undo plumbing ----
@@ -1442,7 +1449,7 @@ private:
     //  same three getStateInformation() writes into a project, minus the AI
     //  session id - undoing a knob must not change which conversation is open.
     //  Not const: VitalEngine::stateToString() is not.
-    osundo::Snapshot snapshotNow();
+    osundo::Snapshot snapshotNow (juce::String* importComparison = nullptr);
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
@@ -1607,6 +1614,27 @@ private:
     std::shared_ptr<const PresetDemo> demo_;
     std::unique_ptr<errasynth::demo::Player> demoPlayer_;
     std::atomic<bool> legacyMix_ { false };
+
+    bool lastImportChanged_ = false;
+    bool undoImpl (bool fromEditor);
+    bool redoImpl (bool fromEditor);
+    void notifyEditorPresetChange();
+    struct ReaperPresetHost final : juce::VST2ClientExtensions
+    {
+        juce::pointer_sized_int handleVstManufacturerSpecific (juce::int32, juce::pointer_sized_int,
+                                                              void*, float) override { return 0; }
+        void handleVstHostCallbackAvailable (std::function<VstHostCallbackType>&& fn) override
+        {
+            callback = std::move (fn);
+        }
+        std::function<VstHostCallbackType> callback;
+    } reaperPresetHost_;
+
+    struct ReaperPresetHost3 final : juce::VST3ClientExtensions
+    {
+        void setIHostApplication (Steinberg::FUnknown*) override;
+        std::function<bool()> mark;
+    } reaperPresetHost3_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthAudioProcessor)
 };

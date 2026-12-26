@@ -1771,8 +1771,8 @@ namespace osui
         //  that swaps the module rack does), and touching a member afterwards
         //  would be touching a deleted object. refresh() re-reads the stack at
         //  20 Hz, so the buttons settle within a frame either way.
-        undo_.onClick = [this] { proc_.undo(); };
-        redo_.onClick = [this] { proc_.redo(); };
+        undo_.onClick = [this] { proc_.undoFromEditor(); };
+        redo_.onClick = [this] { proc_.redoFromEditor(); };
         undo_.setTooltip ("Undo (Ctrl+Z)");
         redo_.setTooltip ("Redo (Ctrl+Shift+Z or Ctrl+Y)");
         addAndMakeVisible (undo_);
@@ -2069,7 +2069,8 @@ namespace osui
         //  and load it. The old version returned silently when the file was
         //  absent - and a library with any preset of its own never gets seeded,
         //  so on a real library that was every click.
-        proc_.loadFactoryDefaultPreset();
+        if (proc_.loadFactoryDefaultPreset())
+            proc_.notifyEditorPresetLoaded();
         refresh();
     }
 
@@ -8315,9 +8316,9 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
     //  Ctrl+Y is what Windows applications have used for redo for thirty years,
     //  and Ctrl+Shift+Z is what the piano roll already uses; both arrive here.
     if (code == 'y' || mods.isShiftDown())
-        proc_.redo();
+        proc_.redoFromEditor();
     else
-        proc_.undo();
+        proc_.undoFromEditor();
 
     return true;
 }
