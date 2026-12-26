@@ -236,6 +236,19 @@ def standalone(app, src, home, env, log, mark):
             os.environ["XDG_CONFIG_HOME"] = old
 
 
+def five_ratios(stdout):
+    rows = [x.split() for x in stdout.splitlines() if x.startswith(b"FIVE_AUDIO ")]
+    require(len(rows) == 5, "missing_five_audio")
+    ratios = []
+    for i, row in enumerate(rows, 1):
+        require(len(row) == 4 and row[1] == str(i).encode(), "bad_five_index")
+        ratio, inside = map(float, row[2:])
+        require(math.isfinite(inside) and inside > 0.01 and math.isfinite(ratio) and ratio >= 0,
+                "invalid_five_audio")
+        ratios.append(ratio)
+    return ratios
+
+
 def vst3(module, run, home, env, log, mark):
     mark("moduleinfo")
     metadata(module)
@@ -269,6 +282,16 @@ def vst3(module, run, home, env, log, mark):
         require(all(math.isfinite(p) and p > 1e-5 for p in peaks) and 256 <= int(size) <= 134217728,
                 "bad_host_proof")
         result.update(midi_peaks=peaks, state_bytes=int(size), macro1_restored=0.625)
+        mark("five_instances_2x")
+        # Fresh process, no previous state-recall instances in its registry.
+        test = sp.run([player, module.parents[2], "--five"], cwd=home, env=env, stdin=sp.DEVNULL,
+                      stdout=sp.PIPE, stderr=log, timeout=120)
+        log.write(test.stdout)
+        require(test.returncode in (0, 56), "five_exit_" + str(test.returncode))
+        ratios = five_ratios(test.stdout)
+        require(test.returncode == 0 and max(ratios) < 2.0, "five_discontinuity_" +
+                "_".join("%.5g" % x for x in ratios))
+        result.update(five_ratios_44100_2x=ratios)
     return result
 
 

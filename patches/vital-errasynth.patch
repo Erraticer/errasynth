@@ -5341,7 +5341,7 @@
      addSubmodule(producers_);
 --- /dev/null
 +++ b/src/synthesis/modules/user_module_rack.cpp
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,370 @@
 +/* Copyright 2013-2019 Matt Tytel
 + *
 + * vital is free software: you can redistribute it and/or modify
@@ -5365,6 +5365,7 @@
 +#include "synth_parameters.h"
 +#include "value_switch.h"
 +
++#include <map>
 +#include <mutex>
 +#include <string>
 +
@@ -5667,76 +5668,47 @@
 +  }
 +
 +  // ---- rack lookup by engine pointer ------------------------------------------
-+  // See the long note in the header for why the key is an opaque engine pointer
-+  // rather than a SoundEngine*.  Four slots is not a guess about how many plugins
-+  // anyone runs: it is "one standalone, or a couple of instances in a host",
-+  // which is what registering from init() has to cover.  The table is touched
-+  // only from the message thread (init / destructor / the host's prepareToPlay),
-+  // never from process(), so the mutex costs nothing that matters.
++  // Every live engine needs its own entry, including headless renderers.
++  // A missed entry leaves the rack at 1x while its input runs oversampled.
++  // Only setup and teardown resize the table. The last engine releases it,
++  // independent of static destruction order across plugin and engine objects.
++#define ERRA_DYNAMIC_RACK_REGISTRY 1
 +  namespace {
-+    constexpr int kMaxRegisteredEngines = 4;
-+
-+    struct RackRegistration {
-+      const void* engine = nullptr;
-+      UserModuleRack* rack = nullptr;
-+    };
-+
-+    RackRegistration g_rack_registrations[kMaxRegisteredEngines];
++    using RackTable = std::map<const void*, UserModuleRack*>;
++    RackTable* g_racks = nullptr;
 +    std::mutex g_rack_registration_mutex;
 +  }
 +
 +  void registerUserModuleRack(const void* engine, UserModuleRack* rack) {
-+    if (engine == nullptr)
++    if (!engine)
 +      return;
 +
 +    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
-+
-+    // Re-registering the same engine overwrites: init() can run again if a host
-+    // tears the engine down and rebuilds it without destroying the object.
-+    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
-+      if (g_rack_registrations[i].engine == engine) {
-+        g_rack_registrations[i].rack = rack;
-+        return;
-+      }
-+    }
-+    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
-+      if (g_rack_registrations[i].engine == nullptr) {
-+        g_rack_registrations[i].engine = engine;
-+        g_rack_registrations[i].rack = rack;
-+        return;
-+      }
-+    }
-+
-+    // Out of slots.  Failing loudly beats silently handing the host a nullptr and
-+    // letting it conclude user modules are unsupported; the assert is compiled
-+    // out in release, which is the same trade every other VITAL_ASSERT makes.
-+    VITAL_ASSERT(false);
++    if (!g_racks)
++      g_racks = new RackTable();
++    (*g_racks)[engine] = rack;
 +  }
 +
 +  void unregisterUserModuleRack(const void* engine) {
-+    if (engine == nullptr)
++    if (!engine)
 +      return;
 +
 +    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
-+    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
-+      if (g_rack_registrations[i].engine == engine) {
-+        g_rack_registrations[i].engine = nullptr;
-+        g_rack_registrations[i].rack = nullptr;
-+        return;
-+      }
++    if (g_racks && g_racks->erase(engine) && g_racks->empty()) {
++      delete g_racks;
++      g_racks = nullptr;
 +    }
 +  }
 +
 +  UserModuleRack* findUserModuleRack(const void* engine) {
-+    if (engine == nullptr)
++    if (!engine)
 +      return nullptr;
 +
 +    std::lock_guard<std::mutex> lock(g_rack_registration_mutex);
-+    for (int i = 0; i < kMaxRegisteredEngines; ++i) {
-+      if (g_rack_registrations[i].engine == engine)
-+        return g_rack_registrations[i].rack;
-+    }
-+    return nullptr;
++    if (!g_racks)
++      return nullptr;
++    auto it = g_racks->find(engine);
++    return it != g_racks->end() ? it->second : nullptr;
 +  }
 +
 +} // namespace vital

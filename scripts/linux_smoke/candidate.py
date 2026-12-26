@@ -28,6 +28,10 @@ def package(run, report, dest, revision):
             and smoke["full_build_complete"] and smoke["version"] == check.VERSION, "incomplete")
     app, plugin = smoke["Standalone"], smoke["VST3"]
     peaks = plugin["midi_peaks"]
+    ratios = plugin.get("five_ratios_44100_2x", [])
+    require(isinstance(ratios, list) and len(ratios) == 5
+            and all(type(x) in (int, float) and math.isfinite(x) and 0 <= x < 2.0 for x in ratios),
+            "missing or failed five-instance audio")
     require(app["utf8_preset"] == "restored" and math.isfinite(app["offline_peak"])
             and app["offline_peak"] > 1e-5 and plugin["cid"] == check.CID
             and len(peaks) == 2 and all(math.isfinite(p) and p > 1e-5 for p in peaks)
@@ -55,7 +59,9 @@ def package(run, report, dest, revision):
     payload["README.md"] = (HERE / "VOLUNTEER.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
     proof = dict(commit=revision, version=check.VERSION, midi_peaks=peaks, state_bytes=plugin["state_bytes"],
                  macro1_restored=0.625, standalone_isolated_peak=app["offline_peak"], sample_rate=48000,
-                 block_size=512, physical_audio="pending", real_daw="pending", native_wayland="pending")
+                 block_size=512, five_instance=dict(sample_rate=44100, block_size=1024, oversampling=2,
+                                                    boundary_ratios=ratios),
+                 physical_audio="pending", real_daw="pending", native_wayland="pending")
     payload["verification.json"] = json.dumps(proof, indent=2).encode()
     payload["SHA256SUMS"] = "".join(sha(data)+"  "+path+"\n" for path,data in sorted(payload.items())).encode()
     name = "ErraSynth-" + check.VERSION + "-Linux-x86_64-test-" + revision[:10]

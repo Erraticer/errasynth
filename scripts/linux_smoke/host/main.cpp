@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <cstring>
+#include "five.h"
 
 namespace
 {
@@ -46,13 +48,15 @@ int play (Plugin& p, float& peak)
 
 int main (int argc, char** argv)
 {
-    if (argc != 2) return 30;
+    const bool multi = argc == 3 && std::strcmp (argv[2], "--five") == 0;
+    if (argc != 2 && !multi) return 30;
     juce::ScopedJuceInitialiser_GUI gui;
     juce::VST3PluginFormat format;
     juce::OwnedArray<juce::PluginDescription> found;
     format.findAllTypesForFile (found, juce::String::fromUTF8 (argv[1]));
     if (found.size() != 1 || found[0]->name != "ErraSynth" || ! found[0]->isInstrument)
         return 31;
+    if (multi) return five::test (format, *found[0]);
     juce::MemoryBlock state;
     float peaks[2] {};
     for (int pass = 0; pass < 2; ++pass)

@@ -23,7 +23,7 @@ INPUTS = {
 }
 PATCHES = {
     "juce-errasynth": "9b3fd50e9df1bb331eb8a569d0713fb11658f72558daaf42c8a11a6945f23f16",
-    "vital-errasynth": "3c2bf8201f1a9938097c60c2335a19d7495828f7aef56e9781ea765f3b3092fd",
+    "vital-errasynth": "8b6e43902a672ef3bc32fa9586f0cc8d8a50a38c586cdaa081f67ed65a96f913",
     "vital-linux": "54906af67ae78a0d062279fab1e392ccc76279902b5cdc4826511be233805bc9",
 }
 
@@ -139,7 +139,7 @@ def prepare(work, cache, mark):
     engine = {p.relative_to(vital).as_posix(): sha(p) for sub in ("src", "third_party")
               for p in (vital / sub).rglob("*") if p.is_file()}
     fingerprint = hashlib.sha256(json.dumps(engine, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    require(fingerprint == "b3d2280fb30047f8576ac71c963619b115ab6d01f2408bd099a2bdc128b93447",
+    require(fingerprint == "a97039983d2c28806a7d30122cfd94b50675d7013d856a43ca748ed9b5d382ab",
             "Patched Vital inventory mismatch")
     print("Verified", len(engine), "engine files", fingerprint, flush=True)
     mark("juce")
