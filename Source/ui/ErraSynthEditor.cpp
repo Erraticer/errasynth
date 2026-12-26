@@ -2033,8 +2033,13 @@ namespace osui
    #if JUCE_WINDOWS
     bool PresetBar::stepStillCurrent() const
     {
+        return stepTargetCurrent() && ! retryStep_ && deferredEdit_ == proc_.previewEditEpoch();
+    }
+
+    bool PresetBar::stepTargetCurrent() const
+    {
         return isShowing() && deferredImport_ == proc_.lastImportSeq.load()
-            && deferredEdit_ == proc_.previewEditEpoch()
+            && deferredRestore_ == proc_.restoredStateSerial()
             && deferredGeneration_ == proc_.presetLibraryGeneration();
     }
 
@@ -2057,15 +2062,29 @@ namespace osui
 
     void PresetBar::stepPreset (int delta)
     {
+       #if JUCE_WINDOWS
+        if (proc_.rejectPresetDuringWrite())
+        {
+            cancelPendingStep();
+            stepNoticeAt_ = 0;
+            return;
+        }
+       #endif
         const auto list = scanPresets();
        #if JUCE_WINDOWS
+        stepNoticeAt_ = 0;
         const auto clickTime = juce::Time::getMillisecondCounter();
         if (deferredStep_ && stepStillCurrent() && controlsUnchanged()
-            && clickTime - deferredAt_ < 2000)
+            && clickTime - deferredAt_ < 2000
+            // poll(true) may finish before the next refresh. Revalidate only the old steps.
+            && proc_.deferredStepSafety() == ErraSynthAudioProcessor::StepSafety::ready
+            && stepStillCurrent())
             delta = juce::jlimit (-64, 64, delta + deferredStep_);
         deferredAt_ = clickTime;
         deferredImport_ = proc_.lastImportSeq.load();
         deferredEdit_ = proc_.previewEditEpoch();
+        deferredRestore_ = proc_.restoredStateSerial();
+        retryStep_ = false;
         deferredGeneration_ = proc_.presetLibraryGeneration();
         deferredMenu_ = false;
         deferredStep_ = ! libraryIndex_->ready && libraryIndex_->pending ? delta : 0;
@@ -2073,6 +2092,10 @@ namespace osui
         // parameters on a cold click and on completion, never on audio blocks.
         if (deferredStep_)
         {
+            using Safety = ErraSynthAudioProcessor::StepSafety;
+            const auto safety = proc_.deferredStepSafety();
+            if (safety == Safety::inactive) { cancelPendingStep(); return; }
+            retryStep_ = safety != Safety::ready;
             deferredValues_.clear();
             deferredValues_.reserve ((size_t) proc_.getParameters().size());
             for (auto* control : proc_.getParameters())
@@ -2138,6 +2161,7 @@ namespace osui
         // thousand files.
         const auto list = scanPresets();
        #if JUCE_WINDOWS
+        stepNoticeAt_ = 0;
         deferredAt_ = juce::Time::getMillisecondCounter();
         deferredImport_ = proc_.lastImportSeq.load();
         deferredStep_ = 0;
@@ -2293,8 +2317,15 @@ namespace osui
         if (libraryIndex_ && (libraryIndex_->pending || deferredMenu_ || deferredStep_))
         {
             libraryIndex_->poll (false);
-            if (deferredStep_ && ! stepStillCurrent())
-                cancelPendingStep();
+            using Safety = ErraSynthAudioProcessor::StepSafety;
+            if (deferredStep_)
+            {
+                const auto safety = proc_.deferredStepSafety();
+                if (proc_.presetWriteRefusedAt() || ! stepTargetCurrent() || safety == Safety::inactive)
+                    cancelPendingStep();
+                else if (safety != Safety::ready || deferredEdit_ != proc_.previewEditEpoch())
+                    retryStep_ = true; // sticky until a new explicit click
+            }
             if (! libraryIndex_->pending || libraryIndex_->ready)
             {
                 auto delta = deferredStep_;
@@ -2309,7 +2340,21 @@ namespace osui
                 {
                     // A deliberate step follows the index lifetime. A popup
                     // must still expire before it can steal focus much later.
-                    if (delta && controlsUnchanged()) stepPreset (delta);
+                    if (delta)
+                    {
+                        const bool unchanged = ! retryStep_ && controlsUnchanged();
+                        const auto safety = proc_.deferredStepSafety();
+                        if (stepTargetCurrent() && safety != Safety::inactive)
+                        {
+                            if (unchanged && safety == Safety::ready && stepStillCurrent())
+                                stepPreset (delta);
+                            else
+                            {
+                                proc_.rejectPresetDuringWrite();
+                                stepNoticeAt_ = juce::Time::getMillisecondCounter();
+                            }
+                        }
+                    }
                     else if (menu && juce::Time::getMillisecondCounter() - deferredAt_ < 2000) showBrowser();
                 }
             }
@@ -2317,7 +2362,21 @@ namespace osui
        #endif
         auto name = proc_.engine().getPresetName();
        #if JUCE_WINDOWS
-        if (deferredStep_) name = "Loading presets... (Esc)";
+        if (const auto rejected = proc_.presetWriteRefusedAt();
+            rejected != 0 && juce::Time::getMillisecondCounter() - rejected < 3500)
+            name = proc_.presetWriteReason();
+        else if (deferredStep_) name = "Loading presets... (Esc)";
+        else if (stepNoticeAt_ != 0)
+        {
+            if (! stepTargetCurrent() || juce::Time::getMillisecondCounter() - stepNoticeAt_ >= 3000
+                || proc_.deferredStepSafety() == ErraSynthAudioProcessor::StepSafety::inactive)
+                stepNoticeAt_ = 0;
+            else
+            {
+                static const bool zh = juce::SystemStats::getUserLanguage().startsWithIgnoreCase ("zh");
+                name = zh ? juce::String::fromUTF8 ("未切换，请重按") : "Not switched. Press again";
+            }
+        }
        #endif
         if (preset_.getText() != name)
             preset_.setText (name.isEmpty() ? juce::String ("Init") : name, juce::dontSendNotification);

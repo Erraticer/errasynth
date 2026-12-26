@@ -573,7 +573,7 @@ static void settleLoadedControls (VitalEngine& engine)
 }
 #endif
 
-bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vital::Sample* prepared,
+bool VitalEngine::applyWithRollback (json& parsed, std::string& error, vital::Sample* prepared,
                                      erra::PreparedTables* preparedTables)
 {
     // Keep the original PCM (including float precision) and editable tables.
@@ -599,6 +599,8 @@ bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vit
         for (int i = 0; i < vital::kNumOscillators; ++i)
             tables.push_back (getWavetableCreator (i)->stateToJson());
 
+    // Query the owning host on the message thread before suspending audio.
+    auto* readVolume = owner_.playingReadVolume();
     {
         // SynthBase::loadFromJson resumes before propagating a JSON exception.
         // Keep the callback suspended across both application and recovery.
@@ -612,6 +614,9 @@ bool VitalEngine::applyWithRollback (const json& parsed, std::string& error, vit
         getEngine()->allSoundsOff();
         try
         {
+            // Don't seed the smoother with a preset gain between two host
+            // automation deliveries. Use the latest live base, even if nonzero.
+            if (readVolume) parsed["settings"]["volume"] = readVolume->value();
             if (preparedTables)
             {
                 // Only converter output, upgraded during preparation.
@@ -827,6 +832,10 @@ ErraSynthAudioProcessor::ErraSynthAudioProcessor()
     erraBootMxcsr();
 #endif
 
+   #if ERRA_FX_ONLY && ERRA_REAPER_HOST3
+    trackFxClock_ = wrapperType == wrapperType_VST3 && juce::PluginHostType().isReaper();
+   #endif
+
     // no file IO in the constructor: host scanners instantiate plugins in a sandbox
     // and any exception here silently kills the scan (learned the hard way).
     demoPlayer_ = std::make_unique<errasynth::demo::Player>();
@@ -1039,7 +1048,34 @@ namespace
     };
 }
 
-osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (juce::String* importComparison)
+struct ErraSynthAudioProcessor::ImportState
+{
+    osundo::Snapshot patch;
+    juce::String withoutTempo;
+    std::uint32_t clock = 0;
+
+    bool sameEngine (const ImportState& other) const
+    {
+        // A clock transition must never turn identical documents into an edit.
+        if (patch.engine == other.patch.engine) return true;
+        return clock != 0 && clock == other.clock && withoutTempo == other.withoutTempo;
+    }
+};
+
+std::uint32_t ErraSynthAudioProcessor::importClock() const noexcept
+{
+   #if ERRA_FX_ONLY
+    if (! trackFxClock_ || ! reaperPresetHost3_.mark || ! audioPrepared() || isSuspended()
+        || (bypassParameter && bypassParameter->getValue() > 0.5f))
+        return 0;
+    const auto epoch = fxClockEpoch_.load (std::memory_order_acquire);
+    return (epoch & 1u) ? epoch : 0;
+   #else
+    return hostClockAvailable() ? 1u : 0u;
+   #endif
+}
+
+osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importComparison)
 {
     osundo::Snapshot state;
 
@@ -1047,6 +1083,18 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (juce::String* importCompa
         return state;
 
     // Private editor history only. Host saves use a complete document.
+    auto clock = importComparison ? importClock() : 0u;
+   #if ERRA_FX_ONLY
+    // A disabled track chain may stop callbacks without sending bypass or
+    // release. Check the owning track at each endpoint, only on the UI thread.
+    if (clock != 0)
+    {
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        if (! mm || ! mm->isThisTheMessageThread() || ! reaperPresetHost3_.clockRouted
+            || ! reaperPresetHost3_.clockRouted())
+            clock = 0;
+    }
+   #endif
     auto engineState = captureEngineState (*vital, false);
     errasynth::demo::encode (engineState, presetDemo());
     if (auto* sample = vital->getSample())
@@ -1056,14 +1104,13 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (juce::String* importCompa
     }
     state.modules = userModulesToJson (&engineState["settings"]);
     state.engine  = juce::String (engineState.dump());
-    if (importComparison)
+    // Only compare tempo-free copies if the same host clock covered both
+    // captures. Keep the complete snapshots for history and the exact test.
+    if (importComparison && clock != 0 && clock == importClock()
+        && engineState["settings"].erase ("beats_per_minute"))
     {
-        // processBlock replaces the preset tempo with the host clock every
-        // block. Ignore that transient difference only for edit detection.
-        if (hostClockAvailable() && engineState["settings"].erase ("beats_per_minute"))
-            *importComparison = juce::String (engineState.dump());
-        else
-            *importComparison = state.engine;
+        importComparison->clock = clock;
+        importComparison->withoutTempo = juce::String (engineState.dump());
     }
     state.pattern = juce::String (notePattern_.toString());
     return state;
@@ -1167,6 +1214,9 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
 
     const bool patternDiffers = pattern.isNotEmpty()
                              && pattern != juce::String (notePattern_.toString());
+    // Undo/redo can replay a snapshot captured before the lane existed.
+    // A host project restore must still honour the supplied document.
+    auto* readVolume = adoptAiSession ? nullptr : playingReadVolume();
     {
         juce::ScopedValueSetter<bool> loading (inPresetLoad, true);
         struct Resume
@@ -1186,6 +1236,7 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
         const int selection = sample ? sample->selectedZone() : 0;
         const auto backupName = sample ? sample->getName() : std::string();
         auto backup = captureEngineState (*vital, false);
+        if (readVolume) doc["settings"]["volume"] = readVolume->value();
         bool ok = vital->loadStateDocument (std::move (doc), undoSample == nullptr);
         if (ok && incoming)
         {
@@ -1432,6 +1483,9 @@ bool ErraSynthAudioProcessor::undo()           { return undoImpl (false); }
 bool ErraSynthAudioProcessor::undoFromEditor() { return undoImpl (true); }
 bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
 {
+    // Both UI and Agent history moves apply full snapshots. Refuse before
+    // settling edits, invalidating a bank request, or moving the cursor.
+    if (rejectPresetDuringWrite()) return false;
     ++bankEpoch_;
     //  An edit still waiting to settle is part of what the user is looking at,
     //  so it lands on the stack before the cursor moves - otherwise this undo
@@ -1482,6 +1536,7 @@ bool ErraSynthAudioProcessor::redo()           { return redoImpl (false); }
 bool ErraSynthAudioProcessor::redoFromEditor() { return redoImpl (true); }
 bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
 {
+    if (rejectPresetDuringWrite()) return false;
     ++bankEpoch_;
     //  Same as undo(): settle first. A committed edit here also drops the redo
     //  branch, which is correct - there is nothing to redo towards once the user
@@ -2634,10 +2689,37 @@ void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
     lastRate = sampleRate;
 }
 
+#if ERRA_FX_ONLY
+void ErraSynthAudioProcessor::publishFxClock (bool active) noexcept
+{
+    static_assert (std::atomic<std::uint32_t>::is_always_lock_free);
+    if (! trackFxClock_) return;
+    auto epoch = fxClockEpoch_.load (std::memory_order_relaxed);
+    if (bool (epoch & 1u) != active)
+        fxClockEpoch_.compare_exchange_strong (epoch, epoch + 1u, std::memory_order_release,
+                                               std::memory_order_relaxed);
+}
+
+void ErraSynthAudioProcessor::reset()
+{
+    publishFxClock (false);
+    juce::AudioProcessor::reset();
+}
+
+void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    publishFxClock (false);
+    juce::AudioProcessor::processBlockBypassed (buffer, midi);
+}
+#endif
+
 void ErraSynthAudioProcessor::releaseResources()
 {
     const juce::ScopedLock boundary (getCallbackLock());
     audioPrepared_.store (false);
+   #if ERRA_FX_ONLY
+    publishFxClock (false);
+   #endif
     recorder_.stop();
    #if ! ERRA_FX_ONLY
     // REAPER toggles VST2 mains when starting its transport. Do not
@@ -2658,6 +2740,9 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     {
         const juce::ScopedLock boundary (getCallbackLock());
         audioPrepared_.store (false);
+       #if ERRA_FX_ONLY
+        publishFxClock (false);
+       #endif
        #if ! ERRA_FX_ONLY
         if (demoPlayer_->resumeVst2 (*this, sampleRate, samplesPerBlock))
         {
@@ -4583,7 +4668,12 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
     bool ok = false;
     juce::String why;
     traceImport ("  engine load begin");
-    try { ok = vital->loadFromJson (state); }
+    try
+    {
+        if (auto* readVolume = playingReadVolume())
+            state["settings"]["volume"] = readVolume->value();
+        ok = vital->loadFromJson (state);
+    }
     catch (const std::exception& e) { why = e.what(); ok = false; }
     catch (...) { why = "unknown exception"; ok = false; }
     traceImport ("  engine load end ok=" + juce::String (ok ? 1 : 0));
@@ -4765,6 +4855,11 @@ void ErraSynthAudioProcessor::requestSerum2 (const juce::File& file, ImportCallb
                                              std::shared_ptr<std::atomic<bool>> claim,
                                              BankReview review, BankApproval approved)
 {
+    if (! review && rejectPresetDuringWrite())
+    {
+        if (done) done (false, false);
+        return;
+    }
     if (approved && (approved->file != file || approved->epoch != bankEpoch_.load()
                      || approved->zones <= 0 || review))
     {
@@ -4835,6 +4930,11 @@ void ErraSynthAudioProcessor::finishBankTrial()
     {
         setImportMessage ("Preset load cancelled");
         if (done) done (false, true);
+        return;
+    }
+    if (rejectPresetDuringWrite())
+    {
+        if (done) done (false, false);
         return;
     }
     bool ok = false;
@@ -4959,7 +5059,7 @@ bool ErraSynthAudioProcessor::importVital (const juce::File& f)
 }
 
 // dispatch on content, not on the extension: presets get renamed constantly
-osundo::Snapshot ErraSynthAudioProcessor::beginImport()
+ErraSynthAudioProcessor::ImportState ErraSynthAudioProcessor::beginImport()
 {
     // The last gesture may still be waiting for its settle timer. Keep that
     // edit reachable when the next operation is a preset change.
@@ -4973,11 +5073,10 @@ osundo::Snapshot ErraSynthAudioProcessor::beginImport()
     //  setControlValue(), so nothing else would take it.
     // Host writes can bypass editor history. Compare to the live patch even
     // if an older undo entry already exists.
-    juce::String comparison;
-    auto before = snapshotNow (&comparison);
+    ImportState before;
+    before.patch = snapshotNow (&before);
     if (undoHistory_.empty())
-        undoHistory_.reset (before);
-    before.engine = std::move (comparison);
+        undoHistory_.reset (before.patch);
 
     // Each path fills these in; clear them first so a .vital import - or a failed
     // one - cannot leave the previous preset's approximations on the record.
@@ -4991,6 +5090,7 @@ osundo::Snapshot ErraSynthAudioProcessor::beginImport()
 
 bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
 {
+    if (rejectPresetDuringWrite()) return false;
     cancelBankTrial();
     if (! f.existsAsFile())
         return failImport ("file not found");
@@ -5017,13 +5117,15 @@ bool ErraSynthAudioProcessor::importPreset (const juce::File& f)
     return result;
 }
 
-void ErraSynthAudioProcessor::commitImportedPreset (const osundo::Snapshot& before)
+void ErraSynthAudioProcessor::commitImportedPreset (const ImportState& original)
 {
     // Keep identity-based history, but do not dirty a project just because
     // reloading the same sound allocated a new sample bank.
-    juce::String comparison;
-    auto after = snapshotNow (&comparison);
-    lastImportChanged_ = before.engine != comparison
+    const auto& before = original.patch;
+    ImportState current;
+    auto& after = current.patch;
+    after = snapshotNow (&current);
+    lastImportChanged_ = ! original.sameEngine (current)
         || before.modules != after.modules || before.pattern != after.pattern
         || (before.sample != after.sample
             && (! before.sample || ! after.sample || ! before.sample->sameContent (*after.sample)));
@@ -5047,11 +5149,121 @@ juce::VST3ClientExtensions* ErraSynthAudioProcessor::getVST3ClientExtensions()
 void ErraSynthAudioProcessor::ReaperPresetHost3::setIHostApplication (Steinberg::FUnknown* app)
 {
     mark = {};
+    readingVolume = {};
+   #if JUCE_WINDOWS
+    stepSafety = {};
+    writingPreset = {};
+   #endif
+   #if ERRA_FX_ONLY
+    clockRouted = {};
+   #endif
    #if ERRA_REAPER_HOST3
     void* raw = nullptr;
     if (app && app->queryInterface (erraReaper::IReaperHostApplication_iid, &raw) == Steinberg::kResultOk && raw)
     {
         auto host = Steinberg::owned (static_cast<erraReaper::IReaperHostApplication*> (raw));
+       #if ERRA_FX_ONLY
+        clockRouted = [host]
+        {
+            struct MediaTrack;
+            auto* track = static_cast<MediaTrack*> (host->getReaperParent (1));
+            const auto slot = reinterpret_cast<uintptr_t> (host->getReaperParent (6));
+            if (! track || ! host->getReaperParent (3) || host->getReaperParent (2)
+                || slot == 0 || slot >= 0x1000000)
+                return false;
+            auto info = reinterpret_cast<double (*) (MediaTrack*, const char*)> (host->getReaperApi ("GetMediaTrackInfo_Value"));
+            auto enabled = reinterpret_cast<bool (*) (MediaTrack*, int)> (host->getReaperApi ("TrackFX_GetEnabled"));
+            return info && enabled && info (track, "I_FXEN") == 1.0
+                && enabled (track, static_cast<int> (slot) - 1);
+        };
+       #endif
+        writingPreset = [host]
+        {
+            struct MediaTrack;
+            struct TrackEnvelope;
+            auto* track = static_cast<MediaTrack*> (host->getReaperParent (1));
+            const auto slot = reinterpret_cast<uintptr_t> (host->getReaperParent (6));
+            if (! track || ! host->getReaperParent (3) || host->getReaperParent (2)
+                || slot == 0 || slot >= 0x1000000)
+                return false;
+
+            // Inspect existing lanes only. Never create an envelope or scan the
+            // synth's parameter list. Touch/Latch may simply be playing back.
+            auto count = reinterpret_cast<int (*) (MediaTrack*)> (host->getReaperApi ("CountTrackEnvelopes"));
+            auto get = reinterpret_cast<TrackEnvelope* (*) (MediaTrack*, int)> (host->getReaperApi ("GetTrackEnvelope"));
+            auto parent = reinterpret_cast<MediaTrack* (*) (TrackEnvelope*, int*, int*)> (host->getReaperApi ("Envelope_GetParentTrack"));
+            auto state = reinterpret_cast<int (*) (TrackEnvelope*)> (host->getReaperApi ("GetEnvelopeUIState"));
+            if (! count || ! get || ! parent || ! state) return false;
+
+            const int fx = static_cast<int> (slot) - 1;
+            for (int i = 0, n = count (track); i < n; ++i)
+            {
+                auto* lane = get (track, i);
+                int owner = -1, parameter = -1;
+                if (! lane || parent (lane, &owner, &parameter) != track || owner != fx || parameter < 0)
+                    continue;
+                const int flags = state (lane);
+                if (flags >= 0 && (flags & 2) != 0)
+                    return true;
+            }
+            return false;
+        };
+        stepSafety = [host]
+        {
+            struct ReaProject;
+            struct MediaTrack;
+            auto* project = static_cast<ReaProject*> (host->getReaperParent (3));
+            auto* track = static_cast<MediaTrack*> (host->getReaperParent (1));
+            auto current = reinterpret_cast<ReaProject* (*) (int, char*, int)> (host->getReaperApi ("EnumProjects"));
+            auto mode = reinterpret_cast<int (*) (MediaTrack*)> (host->getReaperApi ("GetTrackAutomationMode"));
+            auto global = reinterpret_cast<int (*) ()> (host->getReaperApi ("GetGlobalAutomationOverride"));
+            if (project && current && current (-1, nullptr, 0) != project)
+                return StepSafety::inactive;
+            if (! project || ! current || ! track || host->getReaperParent (2) || ! mode || ! global)
+                return StepSafety::retry;
+            // A write can begin and end between UI ticks, even at the same value.
+            // Only ordinary read modes are safe for a delayed step.
+            const int over = global();
+            const int effective = over == -1 ? mode (track) : over;
+            return effective == 0 || effective == 1 ? StepSafety::ready : StepSafety::retry;
+        };
+        readingVolume = [host] (int index)
+        {
+            // REAPER track FX only. Never infer automation from a zero
+            // control, the focused track, or another instance of this synth.
+            struct ReaProject;
+            struct MediaTrack;
+            struct TrackEnvelope;
+            auto* project = static_cast<ReaProject*> (host->getReaperParent (3));
+            auto* track = static_cast<MediaTrack*> (host->getReaperParent (1));
+            const auto slot = reinterpret_cast<uintptr_t> (host->getReaperParent (6));
+            if (! project || ! track || host->getReaperParent (2) || slot == 0 || slot >= 0x1000000)
+                return false;
+            auto play = reinterpret_cast<int (*) (ReaProject*)> (host->getReaperApi ("GetPlayStateEx"));
+            auto mode = reinterpret_cast<int (*) (MediaTrack*)> (host->getReaperApi ("GetTrackAutomationMode"));
+            auto global = reinterpret_cast<int (*) ()> (host->getReaperApi ("GetGlobalAutomationOverride"));
+            auto ident = reinterpret_cast<bool (*) (MediaTrack*, int, int, char*, int)> (host->getReaperApi ("TrackFX_GetParamIdent"));
+            auto envelope = reinterpret_cast<TrackEnvelope* (*) (MediaTrack*, int, int, bool)> (host->getReaperApi ("GetFXEnvelope"));
+            auto state = reinterpret_cast<int (*) (TrackEnvelope*)> (host->getReaperApi ("GetEnvelopeUIState"));
+            if (! play || ! mode || ! global || ! ident || ! envelope || ! state || play (project) != 1)
+                return false;
+            const int overrideMode = global();
+            const int effectiveMode = overrideMode == -1 ? mode (track) : overrideMode;
+            // Trim/Read, Read, Touch and Latch still require playback without writing below.
+            if (effectiveMode != 0 && effectiveMode != 1 && effectiveMode != 2 && effectiveMode != 4)
+                return false;
+            // Check the actual host parameter identifier as well as the
+            // ordinal. Unsupported mappings fall back to normal preset recall.
+            const int fx = static_cast<int> (slot) - 1;
+            const auto ordinal = juce::String (index);
+            const auto expected = ordinal + ":" + juce::String (juce::VST3ClientExtensions::convertJuceParameterId (ordinal));
+            char id[128] {};
+            if (! ident (track, fx, index, id, sizeof (id)) || expected != id)
+                return false;
+            auto* lane = envelope (track, fx, index, false);
+            const int flags = lane ? state (lane) : -1;
+            return flags >= 0 && (flags & 3) == 1;
+        };
         // REAPER may defer its VST3 undo checkpoint until after a quick
         // close. Mark the owning project synchronously, without a gesture.
         mark = [host]
@@ -5071,6 +5283,50 @@ void ErraSynthAudioProcessor::ReaperPresetHost3::setIHostApplication (Steinberg:
    #else
     juce::ignoreUnused (app);
    #endif
+}
+
+#if JUCE_WINDOWS
+ErraSynthAudioProcessor::StepSafety ErraSynthAudioProcessor::deferredStepSafety() const
+{
+    jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (wrapperType != wrapperType_VST3 || ! juce::PluginHostType().isReaper())
+        return StepSafety::ready;
+    return reaperPresetHost3_.stepSafety ? reaperPresetHost3_.stepSafety() : StepSafety::retry;
+}
+#endif
+
+bool ErraSynthAudioProcessor::rejectPresetDuringWrite()
+{
+   #if JUCE_WINDOWS
+    if (juce::MessageManager::existsAndIsCurrentThread() && reaperPresetHost3_.writingPreset
+        && reaperPresetHost3_.writingPreset())
+    {
+        presetWriteRefusedAt_.store (juce::jmax (1u, juce::Time::getMillisecondCounter()));
+        return true;
+    }
+    presetWriteRefusedAt_.store (0);
+   #endif
+    return false;
+}
+
+juce::String ErraSynthAudioProcessor::presetWriteReason()
+{
+    return juce::SystemStats::getUserLanguage().startsWithIgnoreCase ("zh")
+        ? juce::String::fromUTF8 ("正在写入自动化，结束后重按")
+        : "Automation is being written. End writing, then retry.";
+}
+
+vital::Value* ErraSynthAudioProcessor::playingReadVolume() const
+{
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (! reaperPresetHost3_.readingVolume || ! mm || ! mm->isThisTheMessageThread())
+        return nullptr;
+    auto* volume = findBridge ("volume");
+    if (! volume || ! reaperPresetHost3_.readingVolume (volume->getParameterIndex()))
+        return nullptr;
+    auto& controls = vital->getControls();
+    auto it = controls.find ("volume");
+    return it != controls.end() ? it->second : nullptr;
 }
 
 void ErraSynthAudioProcessor::notifyEditorPresetLoaded()
@@ -5115,6 +5371,7 @@ void ErraSynthAudioProcessor::notifyEditorPresetChange()
 
 bool ErraSynthAudioProcessor::loadFactoryDefaultPreset()
 {
+    if (rejectPresetDuringWrite()) return false;
     //  Automatic seeding only fills an EMPTY library. A library with a few
     //  presets the user collected - or with MATCH's reference .vital files - has
     //  no Default.errasynth at all, so DEF used to return silently and read as
@@ -7246,6 +7503,7 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
 {
     if (vital == nullptr || ! vitalInitialised)
     {
+        publishFxClock (false);
         buffer.clear();
         return;
     }
@@ -7254,12 +7512,14 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
     const int numChannels  = juce::jmin (2, buffer.getNumChannels());
     if (totalSamples <= 0 || numChannels <= 0)
     {
+        publishFxClock (false);
         buffer.clear();
         return;
     }
 
     if (bypassParameter != nullptr && bypassParameter->getValue() > 0.5f)
     {
+        publishFxClock (false);
         //  Delay by the same 2 samples the chain costs, or the host's latency
         //  compensation pulls the bypassed audio early.  JUCE's own
         //  processBypassed copies straight through and jasserts on non-zero
@@ -7294,15 +7554,17 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
 
     audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
 
+    bool hostTempoActive = false;
     //  Host transport -> engine bpm.  The tempo-synced delays and the LFOs read
     //  this; with no transport (standalone) the engine keeps its own value.
     if (auto* head = getPlayHead())
         if (auto position = head->getPosition())
             if (auto bpm = position->getBpm())
-                if (*bpm > 0.0)
+                if (*bpm > 0.0 && *bpm <= std::numeric_limits<float>::max())
                 {
                     vital->getEngine()->setBpm ((vital::mono_float) *bpm);
 
+                    hostTempoActive = true;
                     //  A module with a tempo parameter has no other way to learn
                     //  the host's speed: in the synth the rack pushes it, and
                     //  there is no rack here.
@@ -7310,6 +7572,7 @@ void ErraSynthAudioProcessor::processBlockFx (juce::AudioBuffer<float>& buffer,
                         userChain->setHostTempo ((float) *bpm);
                 }
 
+    publishFxClock (hostTempoActive);
     vital->processModulationChanges();
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
@@ -7822,6 +8085,10 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+   #if JUCE_WINDOWS
+    presetWriteRefusedAt_.store (0);
+    ++restoreSerial_;
+   #endif
     ++bankEpoch_;
     if (vital == nullptr || data == nullptr || sizeInBytes <= 0)
         return;

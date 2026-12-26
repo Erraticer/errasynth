@@ -1643,7 +1643,8 @@ namespace osui
     {
         if (! loaded)
         {
-            error_ = "Could not load " + file.getFileName() + ". Check the file or refresh the library.";
+            error_ = proc_.presetWriteRefusedAt() ? proc_.presetWriteReason()
+                : "Could not load " + file.getFileName() + ". Check the file or refresh the library.";
             detail_->repaint();
             return;
         }

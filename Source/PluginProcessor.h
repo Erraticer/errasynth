@@ -102,7 +102,7 @@ public:
                                        const juce::String& copyName = {});
 
     // Prebuilt PCM is only supplied by the current-version Serum 2 converter.
-    bool applyWithRollback (const json&, std::string& error, vital::Sample* prepared = nullptr,
+    bool applyWithRollback (json&, std::string& error, vital::Sample* prepared = nullptr,
                             erra::PreparedTables* tables = nullptr);
 
     // The reading half. Behaves like SynthBase::loadFromFile - same errors, same
@@ -166,12 +166,13 @@ public:
     // ever. stop() is what lets the page finish the take off; the samples already
     // captured are kept, because they are real audio.
     void releaseResources() override;
+   #if ERRA_FX_ONLY
+    void reset() override;
+   #endif
     bool audioPrepared() const noexcept { return audioPrepared_.load(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-#if ! ERRA_FX_ONLY
     using juce::AudioProcessor::processBlockBypassed;
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-#endif
 #if ERRA_FX_ONLY
     // The effect's audio path: input -> chain -> output, with none of the
     // synth's note handling around it.  Called from processBlock so there is one
@@ -218,8 +219,12 @@ public:
     bool importSerum2 (const juce::File&);     // Serum 2, .SerumPreset (zstd + cbor)
     bool importVital (const juce::File&);      // .vital
     bool importPreset (const juce::File&);     // dispatch on content, not extension
-    // Only the editor calls this, immediately after a successful import.
+    // Editor and REAPER VST3 Agent loads call this immediately after a successful import.
     void notifyEditorPresetLoaded();
+    // Message-thread preset requests only. No bank, history or project mutation on refusal.
+    bool rejectPresetDuringWrite();
+    juce::uint32 presetWriteRefusedAt() const noexcept { return presetWriteRefusedAt_.load(); }
+    static juce::String presetWriteReason();
     juce::VST2ClientExtensions* getVST2ClientExtensions() override;
     juce::VST3ClientExtensions* getVST3ClientExtensions() override;
     // For interactive imports and external workers only. A queued request
@@ -793,6 +798,11 @@ public:
     bool canRedo() const { return undoHistory_.canRedo(); }
     // A gesture changes this immediately. Its deferred history commit does not.
     std::uint64_t previewEditEpoch() const { return bankEpoch_.load(); }
+   #if JUCE_WINDOWS
+    enum class StepSafety { ready, retry, inactive };
+    StepSafety deferredStepSafety() const; // message thread only
+    unsigned restoredStateSerial() const { return restoreSerial_.load(); }
+   #endif
     int  undoDepth() const { return undoHistory_.depth(); }
     int  undoPosition() const { return undoHistory_.position(); }
 
@@ -1437,12 +1447,18 @@ private:
     struct SerumImport;
     std::unique_ptr<juce::ThreadPool> bankPool_;
     std::shared_ptr<SerumImport> queuedBank_;
+   #if JUCE_WINDOWS
+    std::atomic<unsigned> restoreSerial_ { 0 };
+   #endif
+    std::atomic<juce::uint32> presetWriteRefusedAt_ { 0 };
     std::atomic<uint64_t> bankEpoch_ { 0 };
     void finishBankTrial();
     void cancelBankTrial();
     bool applySerumImport (SerumImport&);
-    osundo::Snapshot beginImport();
-    void commitImportedPreset (const osundo::Snapshot& before);
+    struct ImportState;
+    ImportState beginImport();
+    void commitImportedPreset (const ImportState& before);
+    std::uint32_t importClock() const noexcept;
     void handleAsyncUpdate() override;         // flush pending host notifications
 
     // ---- undo plumbing ----
@@ -1450,7 +1466,7 @@ private:
     //  same three getStateInformation() writes into a project, minus the AI
     //  session id - undoing a knob must not change which conversation is open.
     //  Not const: VitalEngine::stateToString() is not.
-    osundo::Snapshot snapshotNow (juce::String* importComparison = nullptr);
+    osundo::Snapshot snapshotNow (ImportState* importComparison = nullptr);
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
@@ -1481,6 +1497,13 @@ private:
     //  processBypassed copies straight through, which is why this exists.
     float fxBypassTail_[2][2] = {};
     int   fxBypassPos_ = 0;
+
+    // The FX transport drives the engine directly, without the synth's UI clock.
+    // Odd means that the host supplied tempo. A transition invalidates both
+    // sides of an in-flight comparison, even if the clock comes straight back.
+    bool trackFxClock_ = false;
+    std::atomic<std::uint32_t> fxClockEpoch_ { 0 };
+    void publishFxClock (bool active) noexcept;
 
     //  The wasm module chain's scratch pair.  UserModuleChain::process takes
     //  planar float, and audio_in and audio_out must not be the same pointer:
@@ -1635,7 +1658,17 @@ private:
     {
         void setIHostApplication (Steinberg::FUnknown*) override;
         std::function<bool()> mark;
+        std::function<bool (int)> readingVolume;
+       #if JUCE_WINDOWS
+        std::function<StepSafety()> stepSafety;
+        std::function<bool()> writingPreset;
+       #endif
+       #if ERRA_FX_ONLY
+        std::function<bool()> clockRouted;
+       #endif
     } reaperPresetHost3_;
+
+    vital::Value* playingReadVolume() const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ErraSynthAudioProcessor)
 };

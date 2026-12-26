@@ -54,10 +54,11 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 
         // The editor and its settle timer own the history on the message
         // thread. Move the cursor and read its result in one dispatch.
-        bool moved = false;
+        bool moved = false, writing = false;
         Json out;
         if (! onMessageThread ([&] {
             moved = wantUndo ? processor.undo() : wantRedo ? processor.redo() : false;
+            writing = ! moved && (wantUndo || wantRedo) && processor.presetWriteRefusedAt() != 0;
             out["changed"]  = moved;
             out["canUndo"]  = processor.canUndo();
             out["canRedo"]  = processor.canRedo();
@@ -68,6 +69,13 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         if (cmd == "undoInfo")
             return ok (out);
 
+        if (writing)
+        {
+            out["ok"] = false;
+            out["code"] = "AUTOMATION_WRITING";
+            out["error"] = processor.presetWriteReason().toStdString();
+            return reply (out, envelope);
+        }
         if (! moved)
             return fail (wantUndo ? "nothing to undo" : "nothing to redo");
 

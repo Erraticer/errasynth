@@ -1426,6 +1426,11 @@ if(ERRA_FX_PLUGIN)
         AU_MAIN_TYPE                kAudioUnitType_Effect
         ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png")
 
+    # Editor preset recalls also need the FX controller cache refreshed.
+    if(TARGET ErraSynthFX_VST3)
+        target_compile_definitions(ErraSynthFX_VST3 PRIVATE ERRA_VST3_PRESET_SYNC=1)
+    endif()
+
     target_sources(ErraSynthFX PRIVATE
         ${ERRA_APP_SOURCES}
         # common/synth_gui_interface.cpp (inside ErraFxEngine) builds

@@ -41,8 +41,28 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
 
     // Both path-based and library imports acknowledge the same commit.
     // Never block the message thread waiting for its own completion.
-    auto loadOne = [this, &envelope] (const juce::File& file, auto report) -> juce::String
+    auto loadOne = [this, &envelope] (const juce::File& file, auto makeReport) -> juce::String
     {
+        // Both paths report on the message thread after the preset has landed.
+        // Refresh the same REAPER controller as the editor before acknowledging
+        // the import. Temporary imports during library scans must stay silent.
+        auto report = [this, makeReport] (bool ok)
+        {
+            if (ok && processor.wrapperType == juce::AudioProcessor::wrapperType_VST3
+                   && juce::PluginHostType().isReaper())
+                processor.notifyEditorPresetLoaded();
+            auto response = makeReport (ok);
+            if (! ok && processor.presetWriteRefusedAt())
+            {
+                const auto reason = processor.presetWriteReason().toStdString();
+                response["error"] = reason;
+                response["message"] = reason;
+                response["code"] = "AUTOMATION_WRITING";
+                for (auto field : { "notes", "dropped", "missing", "ambiguous" })
+                    response.erase (field);
+            }
+            return response;
+        };
         if (! juce::MessageManager::existsAndIsCurrentThread() && processor.canQueueSerum2 (file))
         {
             struct Pending
@@ -788,16 +808,26 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 };
 
                 Json scanned = Json::array();
+                bool writing = false, missingSnapshot = false, restoreAttempted = false;
+                size_t stoppedAt = 0;
                 {
-                    if (! onMessageThread ([this, &entries, &scanned]
+                    if (! onMessageThread ([&]
                     {
+                        if ((writing = processor.rejectPresetDuringWrite())) return;
                         juce::MemoryBlock snapshot;
                         processor.getStateInformation (snapshot);
+                        if ((missingSnapshot = snapshot.getSize() == 0)) return;
 
-                        for (const auto& e : entries)
+                        for (; stoppedAt < entries.size(); ++stoppedAt)
                         {
+                            const auto& e = entries[stoppedAt];
                             if (! processor.importPreset (e.file))
+                            {
+                                // A host refusal ends the batch. Capture it before
+                                // restoring the snapshot clears the editor notice.
+                                if ((writing = processor.presetWriteRefusedAt() != 0)) break;
                                 continue;
+                            }
                             Json entry;
                             // The same token `list` calls "name", so a preset is
                             // identified the same way everywhere.  A bare file
@@ -831,16 +861,38 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                             scanned.push_back (entry);
                         }
 
-                        if ((int) snapshot.getSize() > 0)
+                        // A refusal before the first import changed nothing. Do
+                        // not reset the user's undo history in that case.
+                        if (stoppedAt != 0)
+                        {
+                            restoreAttempted = true;
                             processor.setStateInformation (snapshot.getData(),
                                                            (int) snapshot.getSize());
+                        }
                     }, 60000))
                         return fail ("preset scan failed or timed out");
                 }
 
                 Json b;
                 b["dir"] = dir.getFullPathName().toStdString();
-                b["scanned"] = scanned;
+                b["scanned"] = std::move (scanned);
+                if (writing || missingSnapshot)
+                {
+                    b["ok"] = false;
+                    b["code"] = writing ? "AUTOMATION_WRITING" : "SNAPSHOT_UNAVAILABLE";
+                    b["error"] = writing ? processor.presetWriteReason().toStdString()
+                                         : "Cannot capture the current preset. Scan not started.";
+                    b["completed"] = b["scanned"].size();
+                    b["total"] = entries.size();
+                    b["restoreAttempted"] = restoreAttempted;
+                    if (stoppedAt < entries.size())
+                    {
+                        const auto& e = entries[stoppedAt];
+                        b["stoppedAt"] = { { "index", stoppedAt }, { "library", e.library.toStdString() },
+                                           { "file", e.name.toStdString() } };
+                    }
+                    return reply (b, envelope);
+                }
                 b["restored"] = true;
                 return reply (b, envelope);
             }

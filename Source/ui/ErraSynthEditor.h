@@ -415,10 +415,14 @@ namespace osui
        #if JUCE_WINDOWS
         std::shared_ptr<erraindex::Client> libraryIndex_;
         int deferredStep_ = 0;
+        juce::uint32 stepNoticeAt_ = 0;
         bool deferredMenu_ = false;
         juce::uint32 deferredAt_ = 0, deferredImport_ = 0;
         std::uint64_t deferredEdit_ = 0;
         int deferredGeneration_ = -1;
+        unsigned deferredRestore_ = 0;
+        bool retryStep_ = false;
+        bool stepTargetCurrent() const;
         bool stepStillCurrent() const;
         std::vector<float> deferredValues_;
         bool controlsUnchanged() const;
