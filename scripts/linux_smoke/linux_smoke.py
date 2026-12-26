@@ -69,8 +69,8 @@ def environment(home):
     # xvfb-run supplies a disposable authority file. Never inspect a login profile.
     if "XAUTHORITY" in env:
         env["XAUTHORITY"] = str(Path(env["XAUTHORITY"]).resolve())
-    # JUCE 8.0.6 falls back to ~/.config, while the Python client reads XDG_CONFIG_HOME.
-    env.update(LC_ALL="C.UTF-8", HOME=str(home), XDG_CONFIG_HOME=str(home/".config"), XDG_CACHE_HOME=str(home/".cache"),
+    # Exercise a non-default absolute discovery root in both server and client.
+    env.update(LC_ALL="C.UTF-8", HOME=str(home), XDG_CONFIG_HOME=str(home/"配置 XDG"), XDG_CACHE_HOME=str(home/".cache"),
                XDG_DATA_HOME=str(home/".local/share"), TMPDIR=str(home/"tmp"),
                ERRA_SYNTH_UPDATE_URL=str(home/"offline.json"), ERRA_SYNTH_SPLASH="0")
     for key in ("CONFIG_HOME", "CACHE_HOME", "DATA_HOME"):
@@ -164,6 +164,27 @@ def load_client(src):
     return client
 
 
+def bridge_files(src):
+    files = {"tools/" + f: src / "tools" / f for f in
+             ("errasynth_mcp.py", "errasynth_client.py", "agent_feedback.py", "agent_draft.py")}
+    files["docs/AGENT_QUICKSTART_ZH.md"] = HERE / "AGENT_LINUX.md"
+    for name, path in files.items():
+        require(path.is_file() and path.resolve() == path, "missing_bridge_resource")
+        yield name, path.read_bytes()
+
+
+def check_bridge(src, home, env, port):
+    root = home / "测试 Bridge"
+    for name, data in bridge_files(src):
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    args = ["/usr/bin/python3", "-I", "-B", "-X", "utf8", root / "tools/errasynth_mcp.py"]
+    test = sp.run(args + ["--check", str(port)], env=dict(env, ERRASYNTH_HEARING="0", ERRASYNTH_PROFILE="sound"),
+                  stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, cwd=home, timeout=15)
+    require(test.returncode == 0, "bridge_handshake_failed")
+
+
 def standalone(app, src, home, env, log, mark):
     mark("display")
     require(os.access(app, os.X_OK), "not_executable")
@@ -182,7 +203,7 @@ def standalone(app, src, home, env, log, mark):
     old = os.environ.get("XDG_CONFIG_HOME")
     os.environ["XDG_CONFIG_HOME"] = env["XDG_CONFIG_HOME"]
     try:
-        require(client.instance_dirs() == [str(home/".config/ErraSynth/instances")], "unexpected_profile")
+        require(client.instance_dirs() == [str(home/"配置 XDG/ErraSynth/instances")], "unexpected_profile")
         mark("launch")
         app_process = sp.Popen([app], cwd=home, env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         try:
@@ -217,6 +238,9 @@ def standalone(app, src, home, env, log, mark):
                                "UNAUTHORIZED", "COMMAND_FAILED", "PROTOCOL", "CONNECTION")
                     raise Failed(err.code if err.code in allowed else "client_error") from None
                 result["audio_profile"] = "alsa_null" if "ALSA_CONFIG_PATH" in env else "system"
+            mark("bridge_check")
+            check_bridge(src, home, env, own[0].port)
+            result["bridge"] = "hello_and_guides"
             require(app_process.poll() is None and visible(app_process.pid, env), "window_lost")
             return result
         finally:

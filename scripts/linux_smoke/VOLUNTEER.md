@@ -20,7 +20,9 @@ Use a normal desktop with X11 or XWayland. Audio uses ALSA. You need standard Ub
 3. Scan and load the instrument, open the editor, record a short MIDI clip, change Macro 1 and save a new test project. Close and reopen the project. Check sound, parameter recall, editor reopening and transport. Report the commit, Ubuntu version, session type, XWayland status, host/version, audio backend, sample rate, block size and minimal reproduction. No physical device, full DAW or native Wayland result is claimed by CI.
 4. To remove, close the host, remove the temporary scan path or just the test copy you created, rescan and discard the extracted test directory. Settings, presets and projects live separately. Keep them unless you know they belong only to your test. Never share instance files or private sessions.
 
-Avoid using the in-app update flow for this Linux test. A normal launch can create per-user data and contact the update service.
+This Linux test build has no update channel. Melody detection is unavailable. Check slicing and slice MIDI export separately. A normal launch creates per-user data. Install a Chinese font such as Noto Sans CJK SC for Chinese text.
+
+Optional local MCP requires Ubuntu's /usr/bin/python3. Keep AgentBridge beside each Modules folder. In Settings open AI AGENT, review the paths and merge the server into a trusted client. Do not overwrite existing entries. Match the port and instance ID before editing. The bridge runs as your user and can change sounds. No skill installation or draft worker is required. Remove the entry before deleting or moving the folder.
 
 ## Source and notices
 

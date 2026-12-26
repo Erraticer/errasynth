@@ -75,7 +75,11 @@ def package(run, report, dest, revision):
             and len(peaks) == 2 and all(math.isfinite(p) and p > 1e-5 for p in peaks)
             and plugin["macro1_restored"] == 0.625 and 256 <= plugin["state_bytes"] <= 134217728,
             "missing host evidence")
+    require(app.get("bridge") == "hello_and_guides", "missing bridge handshake")
     payload = {}
+    for name, data in check.bridge_files(SRC):
+        for folder in ("Standalone/AgentBridge/", "VST3/ErraSynth.vst3/Contents/Resources/AgentBridge/"):
+            payload[folder + name] = data
     modules = factory(SRC / "faust/out")
     for path, blob in modules.items():
         for folder in ("Standalone/Modules/", "VST3/ErraSynth.vst3/Contents/Resources/Modules/"):
@@ -104,7 +108,7 @@ def package(run, report, dest, revision):
                  macro1_restored=0.625, standalone_isolated_peak=app["offline_peak"], sample_rate=48000,
                  block_size=512, five_instance=dict(sample_rate=44100, block_size=1024, oversampling=2,
                                                     boundary_ratios=ratios),
-                 physical_audio="pending", real_daw="pending", native_wayland="pending")
+                 bridge=app["bridge"], physical_audio="pending", real_daw="pending", native_wayland="pending")
     payload["verification.json"] = json.dumps(proof, indent=2).encode()
     payload["SHA256SUMS"] = "".join(sha(data)+"  "+path+"\n" for path,data in sorted(payload.items())).encode()
     name = "ErraSynth-" + check.VERSION + "-Linux-x86_64-test-" + revision[:10]

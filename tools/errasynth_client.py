@@ -176,7 +176,9 @@ def instance_dirs() -> list[str]:
         roots = [os.path.join(_home(), "Library", "ErraSynth"),
                  os.path.join(_home(), "Library", "Application Support", "ErraSynth")]
     else:
-        cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_home(), ".config")
+        cfg = os.environ.get("XDG_CONFIG_HOME", "")
+        if not os.path.isabs(cfg) or not os.path.normpath(cfg).strip("/"):
+            cfg = os.path.join(_home(), ".config")
         roots = [os.path.join(cfg, "ErraSynth")]
     return [os.path.join(r, "instances") for r in roots]
 

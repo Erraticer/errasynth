@@ -1,14 +1,14 @@
-name: ErraSynth 0.4.23 Ubuntu validation
+name: ErraSynth 0.4.23 Ubuntu compatibility test
 "on":
   push:
-    branches: [ci/linux-0423]
+    branches: [ci/linux-0424-compat]
 permissions: {}
 concurrency:
-  group: erra-linux-0423
+  group: erra-linux-0424-compat
   cancel-in-progress: false
 jobs:
   build:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0423' && github.event.created == true && github.event.forced == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-compat' && github.event.created == true && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
@@ -36,15 +36,15 @@ jobs:
           umask 077
           export HOME="$(mktemp -d "$RUNNER_TEMP/fetch.XXXXXXXX")"
           git init -q
-          git fetch -q --no-tags --depth=2 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA" refs/tags/v0.4.23:refs/tags/v0.4.23
+          git fetch -q --no-tags --depth=3 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA" refs/tags/v0.4.23:refs/tags/v0.4.23
           git sparse-checkout set --no-cone '/*' '!/site/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/lib/' '!/resources/models/'
           git checkout -q --detach "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "86f403e792ac2f8fc00ab5fc5d4f3e369e0c9d3c"
-          test "$(git rev-parse 'HEAD^1^{tree}')" = "fa00e21edea16466e673514d942902e3acae2129"
+          test "$(git rev-parse HEAD^)" = "9fd7bcb91c84e74f9442ee47e0e2be520552c849"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "00ac1ea615e081f8690e48483e46ea4c41f4e14f"
           test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime/lib
           test ! -e resources/models && test ! -e site
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$(git rev-parse 'refs/tags/v0.4.23^{commit}')"
+          test "$(git rev-parse HEAD^^)" = "$(git rev-parse 'refs/tags/v0.4.23^{commit}')"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
           grep -Fxq 'project(ErraSynth VERSION 0.4.23)' CMakeLists.txt
       - name: Compile and verify ELF files
@@ -100,6 +100,13 @@ jobs:
           shopt -s nullglob
           dirs=("$run"/erra-linux-*/)
           [[ ${#dirs[@]} == 1 ]]
+          for elf in "${dirs[0]}build/ErraSynth_artefacts/Release/Standalone/ErraSynth" \
+                     "${dirs[0]}build/ErraSynth_artefacts/Release/VST3/ErraSynth.vst3/Contents/x86_64-linux/ErraSynth.so"; do
+            echo "ELF dependencies for $(basename "$elf")" >> "$GITHUB_STEP_SUMMARY"
+            LC_ALL=C readelf -d "$elf" | awk '/NEEDED/ {print $NF}' >> "$GITHUB_STEP_SUMMARY"
+            LC_ALL=C ldd "$elf" > "$run/linked.txt"
+            if grep -q 'not found' "$run/linked.txt"; then echo "::error::Missing shared library"; exit 1; fi
+          done
           export CMAKE_BUILD_PARALLEL_LEVEL=2
           deps="${dirs[0]}"
           cmake -S scripts/linux_smoke/tide -B "$run/tide" -G Ninja -DCMAKE_BUILD_TYPE=Release \

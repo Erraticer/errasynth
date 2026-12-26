@@ -757,7 +757,19 @@ ControlServer::~ControlServer()
 
 juce::File ControlServer::instanceDir()
 {
+   #if JUCE_LINUX
+    // Match the companion client. Only instance cards use this root.
+    const auto xdg = juce::SystemStats::getEnvironmentVariable ("XDG_CONFIG_HOME", {});
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    auto profile = xdg.startsWithChar ('/') ? juce::File (xdg) : juce::File();
+    if (profile == juce::File() || profile == profile.getParentDirectory())
+    {
+        if (home == juce::File() || home == home.getParentDirectory()) return {};
+        profile = home.getChildFile (".config");
+    }
+   #else
     const auto profile = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #endif
     // An unresolved profile must never turn a private registration into a
     // root-relative file. Leave the synth usable without external control.
     if (profile == juce::File() || profile == profile.getParentDirectory()) return {};
