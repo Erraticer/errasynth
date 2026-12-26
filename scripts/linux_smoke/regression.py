@@ -40,7 +40,7 @@ def check_index(build, run, reverse):
         home = Path(tmp).resolve()
         env = smoke.environment(home)
         env.update(ERRA_LIVE_TEST="private", ERRA_AI_SESSION_DIR=str(home / "sessions"))
-        bank = Path(env["ERRA_SYNTH_CONTENT_DIR"]) / "Presets" / "?? Bank"
+        bank = Path(env["ERRA_SYNTH_CONTENT_DIR"]) / "Presets" / "\u6d4b\u8bd5 Bank"
         bank.mkdir(parents=True)
         a, b = bank / "Lead.ErraSynth", bank / "lead.ErraSynth"
         vital = Path(env["ERRA_SYNTH_VITAL_DIR"]) / "Test.vital"

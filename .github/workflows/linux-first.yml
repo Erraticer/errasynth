@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-index' && github.event.created == false && github.event.before == '6ffdb3f7b76d059bf31ca2390eedfeac7c29c39c' && github.run_attempt == '1' && github.event.forced == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-index' && github.event.created == false && github.event.before == 'fa450af0a3dc2b7da891552fac060bad82fd493a' && github.run_attempt == '1' && github.event.forced == false
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     env:
@@ -36,18 +36,18 @@ jobs:
           umask 077
           export HOME="$(mktemp -d "$RUNNER_TEMP/fetch.XXXXXXXX")"
           git init -q
-          git fetch -q --no-tags --depth=12 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA" refs/tags/v0.4.23:refs/tags/v0.4.23
+          git fetch -q --no-tags --depth=13 https://github.com/Erraticer/errasynth.git "$GITHUB_SHA" refs/tags/v0.4.23:refs/tags/v0.4.23
           git sparse-checkout set --no-cone '/*' '!/site/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/lib/' '!/resources/models/'
           git checkout -q --detach "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "6ffdb3f7b76d059bf31ca2390eedfeac7c29c39c"
-          test "$(git rev-parse 'HEAD^1^{tree}')" = "793c396cb6caa9a9bd63cd65e7c877d527ff9116"
-          test "$(git rev-parse HEAD^2)" = "509439d1bb51b2d7aee4972f64ac8b74caa074d4"
-          test "$(git rev-parse 'HEAD^2^{tree}')" = "fc2796af9111a2f7c321861405651c43a0b2e043"
+          test "$(git rev-parse HEAD^)" = "fa450af0a3dc2b7da891552fac060bad82fd493a"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "4ee6191b3235eb96fcc8a7aba5320a43507ce911"
+          test "$(git rev-parse HEAD^1^2)" = "509439d1bb51b2d7aee4972f64ac8b74caa074d4"
+          test "$(git rev-parse 'HEAD^1^2^{tree}')" = "fc2796af9111a2f7c321861405651c43a0b2e043"
           test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime/lib
           test ! -e resources/models && test ! -e site
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^2~10)" = "$(git rev-parse 'refs/tags/v0.4.23^{commit}')"
-          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3
+          test "$(git rev-parse HEAD^1^2~10)" = "$(git rev-parse 'refs/tags/v0.4.23^{commit}')"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
           grep -Fxq 'project(ErraSynth VERSION 0.4.23)' CMakeLists.txt
       - name: Compile and verify ELF files
         id: verify
