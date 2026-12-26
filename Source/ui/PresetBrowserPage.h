@@ -1043,8 +1043,7 @@ namespace osui
         readFavorites();
         pollIndex (true, reread);
        #else
-        juce::ignoreUnused (reread);
-        all_ = ErraSynthAudioProcessor::scanPresetLibrary();
+        all_ = ErraSynthAudioProcessor::scanPresetLibrary (false, reread);
         scanned_ = true;
 
         readFavorites();

@@ -4098,7 +4098,7 @@ namespace
     std::vector<PresetEntry> scanPresetLibraryNow (
         const juce::String& key,
         const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-        int gen, bool menuOnly);
+        int gen, bool menuOnly, bool reread = false);
 }
 
 //  At global scope, not with the table: a member of a class can only be defined
@@ -4122,8 +4122,9 @@ bool ErraSynthAudioProcessor::isPresetStyle (const juce::String& style)
     return asked.isNotEmpty() && presetStyleNames().contains (asked, true);
 }
 
-std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool menuOnly)
+std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanPresetLibrary (bool menuOnly, bool reread)
 {
+    reread = reread && ! menuOnly;
     const auto roots = presetRoots();
 
     juce::String key;
@@ -4138,14 +4139,14 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> ErraSynthAudioProcessor::scanP
         const juce::ScopedLock sl (c.lock);
         gen = c.generation.load();
 
-        if (c.key == key && (menuOnly || ! c.menuOnly)
+        if (! reread && c.key == key && (menuOnly || ! c.menuOnly)
             && juce::Time::getMillisecondCounter() - c.scannedAt < kPresetCacheMs)
             return c.entries;
     }
 
     // The request owns all disk work. No file opens or metadata workers
     // remain for the host to drain on editor close or JUCE shutdown.
-    return scanPresetLibraryNow (key, roots, gen, menuOnly);
+    return scanPresetLibraryNow (key, roots, gen, menuOnly, reread);
 }
 
 namespace
@@ -4164,7 +4165,7 @@ namespace
 std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     const juce::String& key,
     const std::vector<ErraSynthAudioProcessor::PresetRoot>& roots,
-    int gen, bool menuOnly)
+    int gen, bool menuOnly, bool reread)
 {
     //  One flat list of what the walk found, tagged with the root each file came
     //  from.  The assembly can no longer happen during the walk itself: the
@@ -4202,9 +4203,9 @@ std::vector<ErraSynthAudioProcessor::PresetEntry> scanPresetLibraryNow (
     //  The metadata cache, read once per scan. `metaSeen` is rebuilt from what
     //  this scan actually finds, so a deleted preset drops out of the cache
     //  instead of lingering in it for ever.
-    const auto metaCache = menuOnly ? decltype (loadMetaCache()){} : loadMetaCache();
+    const auto metaCache = (menuOnly || reread) ? decltype (loadMetaCache()){} : loadMetaCache();
     std::map<juce::String, MetaCacheEntry> metaSeen;
-    bool metaCacheDirty = false;
+    bool metaCacheDirty = reread; // Also replace a stale on-disk cache if the library is now empty.
 
     //  The entries whose metadata is not in the cache, by index into `out`, and
     //  the key each answer is written back under.  Two vectors rather than a map

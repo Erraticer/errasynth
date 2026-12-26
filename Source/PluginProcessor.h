@@ -1399,7 +1399,8 @@ public:
     //
     // The preset bar only needs file names, paths and ordering. Full
     // browser requests still read metadata and refresh the disk cache.
-    static std::vector<PresetEntry> scanPresetLibrary (bool menuOnly = false);
+    // Explicit full refreshes also reread unchanged-size files with preserved timestamps.
+    static std::vector<PresetEntry> scanPresetLibrary (bool menuOnly = false, bool reread = false);
 
     // Called after anything that writes a preset into a root.  A caller that
     // just saved one should not have to wait out the cache to see it.
