@@ -35,6 +35,7 @@ jobs:
           git checkout -q --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Compile and verify ELF files
+        id: verify
         shell: bash
         run: |
           set -euo pipefail
@@ -81,6 +82,11 @@ jobs:
           shopt -s nullglob
           dirs=("$run"/erra-linux-*/)
           [[ ${#dirs[@]} == 1 ]]
+          export CMAKE_BUILD_PARALLEL_LEVEL=2
+          cmake -S scripts/linux_smoke/host -B "$run/player" -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_PATH="${dirs[0]}JUCE"
+          cmake --build "$run/player" --target ErraLinuxHost --parallel 2
+          export ERRA_SMOKE_HOST="$run/player/ErraLinuxHost_artefacts/Release/ErraLinuxHost"
+          test -x "$ERRA_SMOKE_HOST"
           bash scripts/linux_smoke/run-xvfb.sh "${dirs[0]}" both "$run" >"$run/smoke.log" 2>&1 || rc=$?
           python3 -I -B - "$run" "$rc" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, pathlib, sys
@@ -97,3 +103,13 @@ jobs:
               print('::error title=Linux runtime check::' + json.dumps(proof))
               sys.exit(1)
           PY
+          python3 -I -B scripts/linux_smoke/candidate.py "$run" "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "folder=$run/deliver" >> "$GITHUB_OUTPUT"
+      - name: Retain verified Linux tester archive for three days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ErraSynth-0.4.21-Linux-x86_64-test-${{ github.run_id }}
+          path: ${{ steps.verify.outputs.folder }}
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error

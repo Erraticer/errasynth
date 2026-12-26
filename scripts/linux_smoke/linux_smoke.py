@@ -254,7 +254,22 @@ def vst3(module, run, home, env, log, mark):
     lines = log.read().splitlines()
     require(all(x in lines for x in (b"SMOKE_CLASS_OK", b"SMOKE_INSTANCE_OK", b"SMOKE_UNLOAD_OK")),
             "missing_loader_proof")
-    return {"cid": CID, "component": "initialized_and_released", "midi_in": True, "stereo_out": True}
+    result = {"cid": CID, "component": "initialized_and_released", "midi_in": True, "stereo_out": True}
+    if os.environ.get("ERRA_SMOKE_HOST"):
+        mark("midi_project")
+        player = Path(os.environ["ERRA_SMOKE_HOST"]).resolve(strict=True)
+        # The component loader has exited. This independent host opens the full bundle.
+        test = sp.run([player, module.parents[2]], cwd=home, env=env, stdin=sp.DEVNULL,
+                      stdout=sp.PIPE, stderr=log, timeout=90)
+        require(test.returncode == 0, "host_exit_" + str(test.returncode))
+        matches = [line.split() for line in test.stdout.splitlines() if line.startswith(b"HOST_PASS ")]
+        require(len(matches) == 1 and len(matches[0]) == 4, "missing_host_proof")
+        _, first, second, size = matches[0]
+        peaks = [float(first), float(second)]
+        require(all(math.isfinite(p) and p > 1e-5 for p in peaks) and 256 <= int(size) <= 134217728,
+                "bad_host_proof")
+        result.update(midi_peaks=peaks, state_bytes=int(size), macro1_restored=0.625)
+    return result
 
 
 def main():

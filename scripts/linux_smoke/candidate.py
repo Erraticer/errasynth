@@ -1,0 +1,89 @@
+"""Package only the two Linux instrument binaries that passed the isolated tests."""
+import hashlib
+import io
+import json
+import math
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SRC = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import linux_smoke as check
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def package(run, report, dest, revision):
+    require = check.require
+    build = json.loads((run / "status.json").read_bytes())
+    smoke = json.loads(report.read_bytes())
+    require(re.fullmatch("[0-9a-f]{40}", revision) and build["status"] == "built"
+            and build["machine"] == "x86_64" and smoke["result"] == "passed"
+            and smoke["full_build_complete"] and smoke["version"] == check.VERSION, "incomplete")
+    app, plugin = smoke["Standalone"], smoke["VST3"]
+    peaks = plugin["midi_peaks"]
+    require(app["utf8_preset"] == "restored" and math.isfinite(app["offline_peak"])
+            and app["offline_peak"] > 1e-5 and plugin["cid"] == check.CID
+            and len(peaks) == 2 and all(math.isfinite(p) and p > 1e-5 for p in peaks)
+            and plugin["macro1_restored"] == 0.625 and 256 <= plugin["state_bytes"] <= 134217728,
+            "missing host evidence")
+    payload = {}
+    for kind in check.ARTIFACTS:
+        binary = check.artifact(run, build, kind)
+        data = binary.read_bytes()
+        require(smoke[kind]["result"] == "passed" and sha(data) == smoke[kind]["sha256"], "binary changed")
+        payload[binary.relative_to(run / check.RELEASE).as_posix()] = data
+        if kind == "VST3":
+            check.metadata(binary)
+            info = binary.parents[1] / "Resources/moduleinfo.json"
+            require(info.resolve() == info, "unexpected metadata path")
+            payload[info.relative_to(run / check.RELEASE).as_posix()] = info.read_bytes()
+    for name in ("LICENSE", "LICENSE-AGPL-3.0.txt", "NOTICE.md", "resources/fonts/MiSans-LICENSE.txt",
+                 "third_party/wasmtime/LICENSE", "Source/third_party/zstd/LICENSE",
+                 "Source/third_party/zstd/ZSTD_LICENSE"):
+        payload["licences/" + name] = (SRC / name).read_bytes()
+    for name in ("JUCE/LICENSE.md", "vital/LICENSE", "vital/third_party/concurrentqueue/LICENSE.md",
+                 "vital/third_party/kissfft/COPYING", "vital/third_party/kissfft/LICENSES/BSD-3-Clause",
+                 "vital/third_party/kissfft/LICENSES/Unlicense"):
+        payload["licences/" + name] = (run / name).read_bytes()
+    payload["README.md"] = (HERE / "VOLUNTEER.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
+    proof = dict(commit=revision, version=check.VERSION, midi_peaks=peaks, state_bytes=plugin["state_bytes"],
+                 macro1_restored=0.625, standalone_isolated_peak=app["offline_peak"], sample_rate=48000,
+                 block_size=512, physical_audio="pending", real_daw="pending", native_wayland="pending")
+    payload["verification.json"] = json.dumps(proof, indent=2).encode()
+    payload["SHA256SUMS"] = "".join(sha(data)+"  "+path+"\n" for path,data in sorted(payload.items())).encode()
+    name = "ErraSynth-" + check.VERSION + "-Linux-x86_64-test-" + revision[:10]
+    dest.mkdir()
+    archive = dest / (name + ".tar.gz")
+    with tarfile.open(archive, "w:gz", compresslevel=5) as tar:
+        for path, data in sorted(payload.items()):
+            entry = tarfile.TarInfo(name + "/" + path)
+            entry.size = len(data)
+            entry.mode = 0o755 if path == "Standalone/ErraSynth" or path.endswith(".so") else 0o644
+            tar.addfile(entry, io.BytesIO(data))
+    with tarfile.open(archive) as tar:
+        for entry in tar:
+            key = entry.name[len(name)+1:]
+            require(entry.isfile() and tar.extractfile(entry).read() == payload.pop(key), "archive mismatch")
+            if key == "Standalone/ErraSynth" or key.endswith(".so"):
+                require(entry.mode == 0o755, "missing executable permission")
+        require(not payload, "missing archive entries")
+    digest = sha(archive.read_bytes())
+    (dest / "SHA256SUMS").write_text(digest + "  " + archive.name + "\n", encoding="ascii")
+    print("Linux candidate SHA256", digest, archive.name)
+    print(json.dumps(proof))
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1]).resolve()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SRC, text=True).strip()
+    check.require(revision == sys.argv[2], "wrong revision")
+    run, = root.glob("erra-linux-*/status.json")
+    report, = root.glob("linux-smoke-*/summary.json")
+    package(run.parent, report, root / "deliver", revision)
