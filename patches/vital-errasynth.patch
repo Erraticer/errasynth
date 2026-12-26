@@ -291,6 +291,31 @@
    else
      engine_->allNotesOff(sample_position, channel);
  }
+@@ -134,16 +154,18 @@
+ void MidiManager::processSustain(const MidiMessage& midi_message, int sample_position, int channel) {
++  // Ordinary keyboard notes on the active master share its members' CC64.
++  // Both ends of the engine range are inclusive, including on pedal-up.
+   bool on = midi_message.isSustainPedalOn();
+   if (isMpeChannelMasterLowerZone(channel)) {
+     if (on)
+-      engine_->sustainOnRange(lowerZoneStartChannel(), lowerZoneEndChannel());
+-    else
+-      engine_->sustainOffRange(sample_position, lowerZoneStartChannel(), lowerZoneEndChannel());
++      engine_->sustainOnRange(channel, lowerZoneEndChannel());
++    else
++      engine_->sustainOffRange(sample_position, channel, lowerZoneEndChannel());
+   }
+   else if (isMpeChannelMasterUpperZone(channel)) {
+     if (on)
+-      engine_->sustainOnRange(upperZoneStartChannel(), upperZoneEndChannel());
+-    else
+-      engine_->sustainOffRange(sample_position, upperZoneStartChannel(), upperZoneEndChannel());
++      engine_->sustainOnRange(upperZoneStartChannel(), channel);
++    else
++      engine_->sustainOffRange(sample_position, upperZoneStartChannel(), channel);
+   }
+   else {
+     if (on)
 --- a/src/common/midi_manager.h
 +++ b/src/common/midi_manager.h
 @@ -119,7 +119,9 @@

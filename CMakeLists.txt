@@ -83,6 +83,15 @@ file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC123 REGEX "include_master = .*k
 if(NOT ERRA_MASTER_CC123)
     message(FATAL_ERROR "Vital fork lacks the MPE master CC123 fix. Run scripts/setup-vital.sh with a fresh VITAL_DST and point VITAL_SRC to it.")
 endif()
+# CC64 must include the active master on both pedal edges in both zones.
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC64_LO_ON REGEX "sustainOnRange[(]channel, lowerZoneEndChannel[(][)][)]")
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC64_LO_OFF REGEX "sustainOffRange[(]sample_position, channel, lowerZoneEndChannel[(][)][)]")
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC64_HI_ON REGEX "sustainOnRange[(]upperZoneStartChannel[(][)], channel[)]")
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_MASTER_CC64_HI_OFF REGEX "sustainOffRange[(]sample_position, upperZoneStartChannel[(][)], channel[)]")
+if(NOT ERRA_MASTER_CC64_LO_ON OR NOT ERRA_MASTER_CC64_LO_OFF OR
+   NOT ERRA_MASTER_CC64_HI_ON OR NOT ERRA_MASTER_CC64_HI_OFF)
+    message(FATAL_ERROR "Vital fork lacks the MPE master CC64 fix. Run scripts/setup-vital.sh with a fresh VITAL_DST and point VITAL_SRC to it.")
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_MIDI_SOURCE}")
 
 # The master-channel fix alone still clears keys held by other zones.

@@ -585,6 +585,102 @@ int main()
         }
         std::puts ("PASS MPE master CC123 releases host probe and zone members, preserves other zone audio");
     }
+    // Ordinary keyboards can play on an active MPE master. Check audio
+    // after key-up and after pedal-up, including the opposite zone.
+    {
+        using Midi = juce::MidiMessage;
+        struct PedalCase { bool mpe, split; int pedal, note; bool hold; };
+        const PedalCase cases[] {
+            { false, false, 1, 1, true }, { false, false, 1, 2, false },
+            { true, false, 1, 1, true }, { true, false, 1, 2, true },
+            { true, true, 1, 1, true }, { true, true, 1, 2, true },
+            { true, true, 16, 16, true }, { true, true, 16, 14, true },
+            { true, true, 1, 14, false }, { true, true, 1, 16, false },
+            { true, true, 16, 2, false }, { true, true, 16, 1, false },
+            { true, true, 2, 2, true }, { true, true, 2, 1, false },
+            { true, true, 14, 14, true }, { true, true, 14, 16, false }
+        };
+        bool pedalOk = true;
+        for (const auto& c : cases)
+        {
+            auto synth = std::make_unique<ErraSynthAudioProcessor>();
+            synth->setRateAndBufferSizeDetails (48000, 512);
+            synth->prepareToPlay (48000, 512);
+            CHECK (synth->setControlValue ("mpe_enabled", c.mpe ? 1.f : 0.f));
+            auto& engine = *synth->engine().getEngine();
+            juce::AudioBuffer<float> audio (2, 512);
+            juce::MidiBuffer midi;
+            auto render = [&] (int blocks)
+            {
+                while (blocks-- > 0)
+                {
+                    audio.clear();
+                    synth->processBlock (audio, midi);
+                    midi.clear();
+                }
+            };
+            if (c.split)
+            {
+                midi.addEvent (Midi::controllerEvent (16, 101, 0), 0);
+                midi.addEvent (Midi::controllerEvent (16, 100, 6), 1);
+                midi.addEvent (Midi::controllerEvent (16, 6, 5), 2);
+            }
+            render (2);
+            midi.addEvent (Midi::noteOn (c.note, 60, 1.f), 0);
+            render (8);
+            CHECK (audio.getMagnitude (0, 512) > 1.e-5f);
+            midi.addEvent (Midi::controllerEvent (c.pedal, 64, 127), 7);
+            render (1);
+            midi.addEvent (Midi::noteOff (c.note, 60), 11);
+            render (64);
+            CHECK (engine.getNumPressedNotes() == 0);
+            const int voices = engine.getNumActiveVoices();
+            const float peak = audio.getMagnitude (0, 512);
+            // Releasing a different zone must not cancel our pedal.
+            if (c.split && (c.pedal == 1 || c.pedal == 16))
+                midi.addEvent (Midi::controllerEvent (17 - c.pedal, 64, 0), 13);
+            render (64);
+            const int other = engine.getNumActiveVoices();
+            midi.addEvent (Midi::controllerEvent (c.pedal, 64, 0), 443);
+            render (64);
+            const int after = engine.getNumActiveVoices();
+            const float tail = audio.getMagnitude (0, 512);
+            const bool ok = voices == (c.hold ? 1 : 0) && other == voices
+                         && (c.hold ? peak > 1.e-5f : peak < 1.e-6f)
+                         && after == 0 && tail < 1.e-6f;
+            std::printf ("CC64 mpe=%d split=%d pedal=%d note=%d expect=%d held=%d peak=%.8g other=%d up=%d tail=%.8g %s\n",
+                         c.mpe, c.split, c.pedal, c.note, c.hold, voices, peak, other, after, tail, ok ? "ok" : "mismatch");
+            pedalOk &= ok;
+            if (c.split && c.note == c.pedal && (c.pedal == 1 || c.pedal == 16))
+            {
+                // Both pedals down, then release them in both orders. A
+                // master and one member in each zone must sound together.
+                midi.addEvent (Midi::controllerEvent (1, 64, 64), 0);
+                midi.addEvent (Midi::controllerEvent (16, 64, 64), 1);
+                for (int ch : { 1, 2, 14, 16 })
+                    midi.addEvent (Midi::noteOn (ch, 48 + ch, 1.f), 8 + ch);
+                render (8);
+                for (int ch : { 1, 2, 14, 16 })
+                    midi.addEvent (Midi::noteOff (ch, 48 + ch), ch);
+                render (64);
+                const int both = engine.getNumActiveVoices();
+                midi.addEvent (Midi::controllerEvent (c.pedal, 64, 63), 111);
+                render (64);
+                const int one = engine.getNumActiveVoices();
+                const float onePeak = audio.getMagnitude (0, 512);
+                midi.addEvent (Midi::controllerEvent (17 - c.pedal, 64, 63), 227);
+                render (64);
+                const int none = engine.getNumActiveVoices();
+                std::printf ("CC64 dual firstUp=%d both=%d one=%d none=%d peak=%.8g\n",
+                             c.pedal, both, one, none, onePeak);
+                pedalOk &= both == 4 && one == 2 && none == 0 && onePeak > 1.e-5f
+                        && audio.getMagnitude (0, 512) < 1.e-6f;
+            }
+            synth->releaseResources();
+        }
+        CHECK (pedalOk);
+        std::puts ("PASS CC64 ordinary keyboard, active masters, members, zone isolation and pedal release");
+    }
     bool reached = false, dispatched = true;
     std::thread worker ([&] {
         dispatched = errasynth_control::onMessageThread ([&] { reached = true; }, 10);
