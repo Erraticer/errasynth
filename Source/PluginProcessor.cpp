@@ -5074,6 +5074,11 @@ void ErraSynthAudioProcessor::notifyEditorPresetLoaded()
 
 void ErraSynthAudioProcessor::notifyEditorPresetChange()
 {
+    // Refresh the REAPER VST3 controller before marking the project dirty.
+    // A preset recall must not write individual automation gestures.
+    if (wrapperType == wrapperType_VST3 && juce::PluginHostType().isReaper())
+        updateHostDisplay (juce::AudioProcessorListener::ChangeDetails{}.withProgramChanged (true));
+
     // A second, deferred VST3 notification can mark an intervening save
     // dirty again. Prefer the synchronous call when REAPER accepts it.
     if (reaperPresetHost3_.mark && reaperPresetHost3_.mark()) return;
