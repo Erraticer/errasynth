@@ -681,6 +681,88 @@ int main()
         CHECK (pedalOk);
         std::puts ("PASS CC64 ordinary keyboard, active masters, members, zone isolation and pedal release");
     }
+    // A CC64 up must also reach targets from before a mode/zone change.
+    // A CC121 resets the original pedal even when no CC64 up arrives.
+    {
+        using Midi = juce::MidiMessage;
+        enum Action { disableMpe, shrink, handover, overlap, reset, resetThenStop, stop, panic };
+        struct Scenario { int src, ch; Action action; };
+        for (const Scenario c : { Scenario { 1, 2, disableMpe }, { 16, 14, disableMpe },
+                                  { 16, 14, shrink }, { 1, 14, handover },
+                                  { 1, 2, overlap }, { 2, 2, overlap },
+                                  { 1, 2, reset }, { 2, 2, reset }, { 16, 14, reset },
+                                  { 1, 2, resetThenStop }, { 2, 2, resetThenStop },
+                                  { 1, 2, stop }, { 2, 2, stop }, { 1, 2, panic }, { 2, 2, panic } })
+        {
+            auto synth = std::make_unique<ErraSynthAudioProcessor>();
+            synth->setRateAndBufferSizeDetails (48000, 256);
+            synth->prepareToPlay (48000, 256);
+            CHECK (synth->setControlValue ("mpe_enabled", 1.f));
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer events;
+            auto render = [&] (int count)
+            {
+                while (count-- > 0)
+                {
+                    audio.clear();
+                    synth->processBlock (audio, events);
+                    events.clear();
+                }
+            };
+            auto cc = [&] (int ch, int number, int value)
+            {
+                events.addEvent (Midi::controllerEvent (ch, number, value), 7);
+                render (1);
+            };
+            auto upper = [&] (int size) { cc (16, 101, 0); cc (16, 100, 6); cc (16, 6, size); };
+            auto on = [&] (int note) { events.addEvent (Midi::noteOn (c.ch, note, 1.f), 11); render (16); };
+            auto off = [&] (int note) { events.addEvent (Midi::noteOff (c.ch, note), 19); render (128); };
+            auto voices = [&] { return synth->engine().getEngine()->getNumActiveVoices(); };
+            auto quiet = [&] { return voices() == 0 && audio.getMagnitude (0, 256) < 1.e-6f; };
+            const int other = c.src == 1 ? 2 : 1;
+
+            if (c.src == 16) upper (5);
+            on (57);
+            cc (c.src, 64, 127);
+            if (c.action == overlap) cc (other, 64, 127);
+            off (57);
+            CHECK (voices() == 1);
+            if (c.action == disableMpe) CHECK (synth->setControlValue ("mpe_enabled", 0.f));
+            if (c.action == shrink) upper (1);
+            if (c.action == handover) { upper (5); cc (16, 64, 127); }
+            if (c.action == reset || c.action == resetThenStop) cc (c.src, 121, 0);
+            if (c.action == resetThenStop || c.action == stop) cc (c.src, 123, 0);
+            if (c.action == panic) cc (c.src, 120, 0);
+            if (c.action == disableMpe || c.action == shrink || c.action == handover || c.action == overlap)
+                cc (c.src, 64, 0);
+            render (128);
+            if (c.action == handover)
+            {
+                CHECK (voices() == 1);
+                cc (16, 64, 0);
+                render (128);
+            }
+            CHECK (quiet());
+            on (60);
+            off (60);
+            // CC120/123 silence the old notes but keep a physically held pedal.
+            if (c.action == stop || c.action == panic) { CHECK (voices() == 1); }
+            else { CHECK (quiet()); }
+            if (c.action == stop || c.action == panic || c.action == reset || c.action == resetThenStop)
+            {
+                const int pedal = c.src == 16 ? 14 : other;
+                cc (pedal, 64, 127);
+                cc (pedal, 64, 0);
+                render (128);
+                CHECK (quiet());
+            }
+            on (62);
+            off (62);
+            CHECK (quiet());
+            synth->releaseResources();
+        }
+        std::puts ("PASS CC64 historical targets, overlap, CC121 reset and CC120/123 pedal continuity");
+    }
     bool reached = false, dispatched = true;
     std::thread worker ([&] {
         dispatched = errasynth_control::onMessageThread ([&] { reached = true; }, 10);
