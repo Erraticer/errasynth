@@ -9,6 +9,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#ifdef _WIN32
+#include <filesystem>
+#include <system_error>
+#endif
 #include <string>
 
 #include "libm_shim.h"
@@ -33,7 +37,20 @@ std::string join(const std::vector<std::string>& v, const char* sep) {
 }
 
 bool readFile(const std::string& path, std::vector<uint8_t>& out) {
+#ifdef _WIN32
+  // JUCE supplies UTF-8 for both the module and its sidecar. A narrow
+  // ifstream would reinterpret those bytes using the Windows code page.
+  if (path.find('\0') != std::string::npos) return false;
+  std::ifstream f;
+  try {
+    f.open(std::filesystem::u8path(path), std::ios::binary);
+  } catch (const std::system_error&) {
+    // MSVC can report an invalid UTF-8 sequence as a plain system_error.
+    return false;
+  }
+#else
   std::ifstream f(path, std::ios::binary);
+#endif
   if (!f) return false;
   f.seekg(0, std::ios::end);
   const std::streamoff n = f.tellg();

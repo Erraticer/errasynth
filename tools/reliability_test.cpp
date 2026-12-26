@@ -1112,6 +1112,47 @@ int main()
     const auto wasm = juce::File (__FILE__).getParentDirectory().getParentDirectory()
                       .getChildFile ("faust/out/lofi_tape/lofi_tape.wasm");
     CHECK (wasm.existsAsFile());
+    {
+        // Use UTF-8 for each input independently, including the companion JSON.
+        const auto suffix = juce::String::fromUTF8 ("-\xe8\xaf\x95\xe7\x94\xa8");
+        juce::TemporaryFile binary (suffix + ".wasm"), metadata (suffix + ".json");
+        const auto sidecar = wasm.withFileExtension ("json");
+        CHECK (wasm.copyFileTo (binary.getFile()));
+        CHECK (sidecar.copyFileTo (metadata.getFile()));
+        for (bool unicodeWasm : { false, true })
+        {
+            const auto& bin = unicodeWasm ? binary.getFile() : wasm;
+            const auto& meta = unicodeWasm ? sidecar : metadata.getFile();
+            auto module = std::make_unique<errasynth::UserModuleHost>();
+            CHECK (module->loadFromFile (bin.getFullPathName().toStdString(),
+                                         meta.getFullPathName().toStdString()));
+            CHECK (module->sourcePath() == bin.getFullPathName().toStdString());
+        }
+       #if JUCE_WINDOWS
+        const auto w = wasm.getFullPathName().toStdString();
+        const auto j = sidecar.getFullPathName().toStdString();
+        auto host = std::make_unique<errasynth::UserModuleHost>();
+        CHECK (host->loadFromFile (w, j));
+        for (const std::string& bad : { std::string ("\0x", 2), std::string ("\xff"),
+                                       std::string ("\xe2\x82"), std::string ("\xed\xa0\x80"),
+                                       std::string ("\xc0\xaf") })
+        {
+            for (bool badWasm : { false, true })
+            {
+                // A bad path must neither escape as an exception nor resolve
+                // to the valid prefix and replace an already loaded module.
+                try
+                {
+                    CHECK (! host->loadFromFile (badWasm ? w + bad : w, badWasm ? j : j + bad));
+                }
+                catch (const std::exception&) { CHECK (false); }
+                CHECK (! host->lastError().empty() && host->sourcePath() == w);
+            }
+        }
+        CHECK (host->loadFromFile (w, j));
+       #endif
+        std::puts ("PASS Unicode module and metadata paths");
+    }
     const auto rack = juce::String ("{\"version\":1,\"modules\":[{\"path\":")
                     + juce::JSON::toString (juce::var (wasm.getFullPathName())) + "}]}";
     load (project (engine, rack));
