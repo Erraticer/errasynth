@@ -129,6 +129,9 @@ def package(run, report, dest, revision):
                   "juce_core/zip/zlib/README"):
         key = "JUCE/modules/" + entry
         payload["licences/" + key] = (run / key).read_bytes()
+    for name in ("TIDE-NOTICE.md", "WASMTIME-SOURCE.md", "WASMTIME-DEPENDENCIES.txt",
+                 "WASMTIME-VENDOR.tsv", "rebuild-wasmtime.sh"):
+        payload["licences/supplement/" + name] = (HERE / "notices" / "supplement" / name).read_bytes()
     payload["SOURCE_REVISION"] = (revision + "\n").encode()
     payload["README.zh-CN.md"] = (SRC / "docs/LINUX_ZH.md").read_text(encoding="utf8").replace("@REV@", revision).encode()
     payload["SOURCE.md"] = (SRC / "docs/LINUX_FIRST.md").read_text(encoding="utf8").replace("@REV@", revision).encode()

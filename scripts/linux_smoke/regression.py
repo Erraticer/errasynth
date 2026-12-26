@@ -8,6 +8,13 @@ def check(build, run, name, required):
     with tempfile.TemporaryDirectory(dir=run) as tmp:
         home = Path(tmp).resolve()
         env = smoke.environment(home)
+        if name == "ErraLiveDemoTest":
+            modules, = (run / "runtime").glob("解压 pilot/*/Standalone/Modules")
+            for key in ("duck_shape", "lofi_tape"):
+                for suffix in (".json", ".wasm"):
+                    if not (modules / key / (key + suffix)).is_file():
+                        raise RuntimeError("missing DEMO input: " + key + suffix)
+            env["ERRA_TEST_MODULES"] = str(modules.resolve(strict=True))
         env.update(ERRA_LIVE_TEST="private", ERRA_AI_SESSION_DIR=str(home / "sessions"))
         try:
             p = sp.run([build / name], cwd=home, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE,

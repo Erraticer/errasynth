@@ -306,8 +306,15 @@ void tempo()
     int slot=r.p.connectModulation("lfo_1","osc_1_level");
     REQUIRE(slot>0);
     r.set (("modulation_"+std::to_string(slot)+"_amount").c_str(),.15f);
+   #if JUCE_LINUX
+    // __FILE__ is remapped for release builds. Test the extracted factory assets.
+    const auto modules = juce::SystemStats::getEnvironmentVariable ("ERRA_TEST_MODULES", {});
+    REQUIRE (modules.startsWithChar ('/'));
+    auto file = juce::File (modules).getChildFile ("duck_shape/duck_shape.wasm");
+   #else
     auto file=juce::File (__FILE__).getParentDirectory().getParentDirectory()
         .getChildFile ("faust/out/duck_shape/duck_shape.wasm");
+   #endif
     auto instance=std::make_unique<errasynth::UserModuleHost>();
     auto* host=instance.get();
     REQUIRE (host->loadFromFile (file.getFullPathName().toStdString(),
@@ -496,8 +503,15 @@ void mpe()
 void rack (bool demo, bool noise)
 {
     Run r;r.load();
+   #if JUCE_LINUX
+    // __FILE__ is remapped for release builds. Test the extracted factory assets.
+    const auto modules = juce::SystemStats::getEnvironmentVariable ("ERRA_TEST_MODULES", {});
+    REQUIRE (modules.startsWithChar ('/'));
+    auto file = juce::File (modules).getChildFile ("lofi_tape/lofi_tape.wasm");
+   #else
     auto file=juce::File (__FILE__).getParentDirectory().getParentDirectory()
         .getChildFile ("faust/out/lofi_tape/lofi_tape.wasm");
+   #endif
     auto instance=std::make_unique<errasynth::UserModuleHost>();
     auto* host=instance.get();
     REQUIRE (host->loadFromFile (file.getFullPathName().toStdString(),

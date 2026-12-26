@@ -1,0 +1,2 @@
+# Preserve byte-for-byte upstream licence excerpts, including mixed line endings.
+WASMTIME-DEPENDENCIES.txt -text -whitespace
