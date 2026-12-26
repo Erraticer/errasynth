@@ -346,6 +346,15 @@ bool UserModuleHost::loadFromBytes(const uint8_t* wasm, size_t size, const std::
                         std::to_string(kEnvLibmCount) + "（部分符号未能注册）");
 
   info_.wasm_bytes = size;
+  // Identify only the audited short-memory program, never a user module
+  // with the same label. FNV-1a is a version tag, not a trust check.
+  info_.factoryTape = false;
+  if (size == 9685 && info_.name == "LofiTape") {
+    uint64_t tag = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; ++i)
+      tag = (tag ^ wasm[i]) * 1099511628211ULL;
+    info_.factoryTape = tag == 0x6163e530ee8625e1ULL;
+  }
   program_ = std::move(source);
 
   // 参数存储在这里就建好（不是等到 prepare）—— 这样 setParameter() 在

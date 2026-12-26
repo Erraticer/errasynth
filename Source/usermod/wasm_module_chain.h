@@ -148,6 +148,10 @@ class WasmModuleChain : public vital::UserModuleChain {
   // ======================= diagnostics =======================
 
   const std::string& lastError() const { return error_; }
+  // Audio thread only. Aggregate every rack slice of one instrument block.
+  void beginTailProbe(bool enabled) { probeTape_ = enabled; sawTape_ = false; }
+  bool quietTapeInput() const { return probeTape_ && sawTape_; }
+
   bool prepared() const { return prepared_; }
   uint64_t blockCount() const { return block_count_.load(std::memory_order_relaxed); }
   int activeModuleCount() const { return active_count_.load(std::memory_order_acquire); }
@@ -257,6 +261,7 @@ class WasmModuleChain : public vital::UserModuleChain {
   int    max_block_size_ = 128;
   int    oversample_ = 1;
   bool   prepared_ = false;
+  bool probeTape_ = false, sawTape_ = false;
   double ramp_seconds_ = 0.020;
 
   // ---- message-thread only, under api_mutex_.  The audio thread never reads

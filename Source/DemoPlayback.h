@@ -451,6 +451,7 @@ public:
     {
         const juce::ScopedLock boundary (p.getCallbackLock());
         performance.lastUserId = performance.access.noteId (engine);
+        performance.delayTail = {};
         performance.userVoice = false;
         performance.protect = performance.silence = 0;
     }
@@ -486,7 +487,7 @@ public:
     {
         auto* chain = p.getUserModuleChain();
         performance.observeUser (*p.engine().getEngine(), out, juce::roundToInt (p.getSampleRate()),
-                                 chain && chain->activeModuleCount() > 0);
+                                 chain && chain->activeModuleCount() > 0, chain && chain->quietTapeInput());
     }
     void retireStopped (ErraSynthAudioProcessor& p)
     {

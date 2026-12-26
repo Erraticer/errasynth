@@ -98,6 +98,7 @@ struct UserModuleInfo {
   int    oversample  = 1;
   int    instances   = 0;         // 造了几个 wasm 实例（1 或 channels）
   size_t wasm_bytes  = 0;
+  bool factoryTape = false;
   size_t memory_bytes = 0;        // 首个实例的线性内存大小
 };
 

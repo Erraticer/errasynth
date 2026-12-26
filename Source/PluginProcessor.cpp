@@ -6996,10 +6996,12 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     // host transport -> engine bpm / song position (tempo-synced LFOs and delays)
     bool hostPlaying = false;
+    [[maybe_unused]] bool hostRecording = false;
     if (auto* head = getPlayHead())
     {
         if (auto position = head->getPosition())
         {
+            hostRecording = position->getIsRecording();
             const auto bpm = position->getBpm();
             if (bpm.hasValue() && *bpm > 0.0)
             {
@@ -7137,6 +7139,8 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
    #if ! ERRA_FX_ONLY
     const int demoFrames = demoPlayer_->beginLive (*this, events, isNonRealtime(), totalSamples);
+    if (auto* chain = getUserModuleChain())
+        chain->beginTailProbe (! hostRecording && ! isNonRealtime() && demoFrames == 0);
    #endif
     errasynth::MidiChunkCursor cursor (events);
     for (int offset = 0; offset < totalSamples; )
