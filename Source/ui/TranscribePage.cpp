@@ -1,5 +1,7 @@
 #include "TranscribePage.h"
-#include "Transcribe/TranscribePaths.h"
+#if ! JUCE_LINUX
+ #include "Transcribe/TranscribePaths.h"
+#endif
 
 #include "ModDrag.h"     // ERRA_SYNTH_TRACE_DRAG breadcrumbs: a press that does
                          // nothing has to be distinguishable from a press that
@@ -221,8 +223,14 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
 
     transcribe_.setButtonText ("Melody to MIDI");
     dress (transcribe_, true);
+   #if JUCE_LINUX
+    transcribe_.setButtonText ("MIDI unavailable");
+    transcribe_.onClick = [this] { beginTranscribe(); };
+    transcribe_.setTooltip ("No native ONNX runtime. Use Transients for audio slicing.");
+   #else
     transcribe_.onClick = [this] { if (confirmSwitch ("Melody to MIDI")) beginTranscribe(); };
     transcribe_.setTooltip ("Analyse the selection without changing PROJECT");
+   #endif
     addAndMakeVisible (transcribe_);
 
     cut_.setButtonText ("Transients");
@@ -1708,6 +1716,12 @@ void TranscribePage::beginTranscribe()
     if (state_ == State::running || ! file_.existsAsFile())
         return;
 
+   #if JUCE_LINUX
+    // This build has no native ORT loader. Preserve any draft or sliced kit.
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Melody to MIDI",
+        "This build has no ONNX runtime. Use Transients to slice audio without transcription.",
+        "OK", this);
+   #else
     stopAudition();
 
     discardDraft();
@@ -1749,6 +1763,7 @@ void TranscribePage::beginTranscribe()
 
     job_ = std::make_unique<Job> (*this, file_, params);
     job_->startThread();
+   #endif
 }
 
 void TranscribePage::finishJob (const ostr::EngineResult& result,

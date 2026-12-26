@@ -1,0 +1,7 @@
+diff --git a/src/synthesis/filters/phaser_filter.h b/src/synthesis/filters/phaser_filter.h
+--- a/src/synthesis/filters/phaser_filter.h
++++ b/src/synthesis/filters/phaser_filter.h
+@@ -19,2 +19,3 @@
+ #include "processor.h"
++#include "futils.h"
+ #include "synth_filter.h"

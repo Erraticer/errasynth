@@ -95,7 +95,7 @@
  #include <windows.h>
 #endif
 
-#if JUCE_MAC
+#if JUCE_MAC || JUCE_LINUX
  #include <dlfcn.h>     // dladdr - which file is this code in (erraSynthFactoryModulesDir)
 #endif
 
@@ -3069,7 +3069,9 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     // Reentrant by construction, not by luck: the seeding exchanges its own
     // once-only flag before it asks for this folder, so the inner call returns
     // immediately and the outer call then finds `dir` already resolved.
+   #if ! JUCE_LINUX
     ensureFactorySkin();
+   #endif
 
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
@@ -3157,6 +3159,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
                 return juce::File (juce::String (path))
                            .getParentDirectory()
                            .getChildFile ("Modules");
+        }
+#elif JUCE_LINUX
+        // The host executable is not the VST3 bundle. Only use the loaded image.
+        if (juce::JUCEApplicationBase::isStandaloneApp())
+            return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                       .getSiblingFile ("Modules");
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info)
+            && info.dli_fname && info.dli_fname[0] == '/')
+        {
+            const auto contents = juce::File (juce::String::fromUTF8 (info.dli_fname))
+                                      .getParentDirectory().getParentDirectory();
+            if (contents.getFileName() == "Contents")
+                return contents.getChildFile ("Resources").getChildFile ("Modules");
         }
 #elif JUCE_MAC
         // dladdr is the macOS answer to GetModuleHandleEx: hand it an address
@@ -3689,16 +3705,14 @@ namespace
         juce::int64 modifiedMs = 0;
     };
 
-    //  Forward slashes, lower case.  The two paths being compared come from
-    //  different places - a root as the settings or the default spelled it, a
-    //  link target as the filesystem resolved it - and on Windows one side is
-    //  '\' while the other may not be.  Comparing without folding them is the
-    //  same mistake that made every '..' climb look like an escape in the
-    //  wavetable resolver, where Python could not see it and the real machine
-    //  could.
+    // Preserve distinct native names on case-sensitive volumes.
     juce::String canonicalPath (const juce::File& f)
     {
+       #if JUCE_LINUX
+        return f.getFullPathName();
+       #else
         return f.getFullPathName().replaceCharacter ('\\', '/').toLowerCase();
+       #endif
     }
 
     //  File::getRelativePathFrom() parses both paths and walks their parent
@@ -3713,7 +3727,11 @@ namespace
         const auto full = file.getFullPathName();
         const auto rootFull = root.getFullPathName();
 
+       #if JUCE_LINUX
+        if (! full.startsWith (rootFull + "/"))
+       #else
         if (! full.startsWithIgnoreCase (rootFull))
+       #endif
             return file.getRelativePathFrom (root);      // not under it: ask properly
 
         auto rest = full.substring (rootFull.length());
@@ -3865,7 +3883,11 @@ namespace
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
+                  #if JUCE_LINUX
+                   .getChildFile ("fxp-meta-exact.json");
+                  #else
                    .getChildFile ("fxp-meta.json");
+                  #endif
     }
 
     // Serialize cache-file access across simultaneous library requests.
