@@ -150,6 +150,16 @@ namespace osui
         // ---- engine -> screen ------------------------------------------------
         void syncFromEngine()
         {
+           #if JUCE_WINDOWS
+            // This page covers the preset bar. Mirror its refusal in the name field.
+            const auto rejected = proc_.presetWriteRefusedAt();
+            const bool showNotice = rejected != 0 && juce::Time::getMillisecondCounter() - rejected < 3500;
+            if (showNotice != writeNotice_.isNotEmpty())
+            {
+                writeNotice_ = showNotice ? proc_.presetWriteReason() : juce::String();
+                repaint (pillR_);
+            }
+           #endif
             auto* table = proc_.engine().getWavetable (osc_);
 
             const auto* data = table != nullptr ? table->getAllData() : nullptr;
@@ -409,7 +419,7 @@ namespace osui
                     default: return "Zoom the waveform vertically without changing the sound";
                 }
             if (closeR_.contains (p)) return "Close the editor and keep edits (Esc)";
-            if (pillR_.contains (p)) return tableName_;
+            if (pillR_.contains (p)) return writeNotice_.isNotEmpty() ? writeNotice_ : tableName_;
             if (addR_.contains (p)) return "Add a modifier to this group or start a new wave source";
             if (upR_.contains (p)) return "Previous components";
             if (downR_.contains (p)) return "Next components";
@@ -1803,10 +1813,19 @@ namespace osui
             g.fillRoundedRectangle (pillR_.toFloat(), 13.0f);
             g.setColour (kBody);
             g.drawRoundedRectangle (pillR_.toFloat().reduced (0.5f), 13.0f, 1.0f);
-            g.setFont (osui::valueFont (12.0f));
-            g.setColour (tableName_.isEmpty() ? kOffText : kHeadingText);
-            g.drawText (tableName_.isEmpty() ? juce::String ("NO TABLE") : tableName_,
-                        pillR_.reduced (14, 0), juce::Justification::centred, true);
+            if (writeNotice_.isNotEmpty())
+            {
+                g.setFont (osui::labelFont (12.0f));
+                g.setColour (kHeadingText);
+                g.drawFittedText (writeNotice_, pillR_.reduced (8, 0), juce::Justification::centred, 1);
+            }
+            else
+            {
+                g.setFont (osui::valueFont (12.0f));
+                g.setColour (tableName_.isEmpty() ? kOffText : kHeadingText);
+                g.drawText (tableName_.isEmpty() ? juce::String ("NO TABLE") : tableName_,
+                            pillR_.reduced (14, 0), juce::Justification::centred, true);
+            }
 
             // The way out. Hand drawn, and it exists because the page it
             // replaces could not have one: there the GL context painted with
@@ -3338,6 +3357,7 @@ namespace osui
         std::vector<float> fftBuffer_;
 
         juce::String tableName_;
+        juce::String writeNotice_;
         juce::String selName_;
         juce::String published_;
         int frames_ = 0;
