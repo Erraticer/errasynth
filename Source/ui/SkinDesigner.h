@@ -1259,7 +1259,12 @@ namespace osui
                         //  better than it was", and that is a comparison of
                         //  areas, not of digits.
                         juce::Rectangle<int> was (row.getX(), row.getCentreY() - 6, 12, 12);
-                        g.setColour (ch.was);
+                        // Only an all-zero section override inherits. Transparent
+                        // global colours and nonzero RGB with zero alpha are values.
+                        const bool local = ch.section != ostheme::SectionId::none;
+                        const bool inherits = local && ch.now.getARGB() == 0;
+                        const auto slot = (std::size_t) ch.slot;
+                        g.setColour (local && ch.was.getARGB() == 0 ? base_.table[slot] : ch.was);
                         g.fillRoundedRectangle (was.toFloat(), 2.0f);
                         g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.55f));
                         g.drawRoundedRectangle (was.toFloat().reduced (0.5f), 2.0f, 0.7f);
@@ -1281,7 +1286,7 @@ namespace osui
                         }
 
                         juce::Rectangle<int> now (arrow.getRight() + 3, row.getCentreY() - 6, 12, 12);
-                        g.setColour (ch.now);
+                        g.setColour (inherits ? ostheme::table()[slot] : ch.now);
                         g.fillRoundedRectangle (now.toFloat(), 2.0f);
                         g.setColour ((juce::Colour) osui::kBorder.withAlpha (0.55f));
                         g.drawRoundedRectangle (now.toFloat().reduced (0.5f), 2.0f, 0.7f);
@@ -1299,7 +1304,7 @@ namespace osui
                                           juce::Justification::centredLeft, 1, 0.85f);
                         text.removeFromLeft (6);
                         g.setColour (offT);
-                        g.drawText (displayHexOf (ch.now),
+                        g.drawText (inherits ? ui ("Use global", "跟随全局") : displayHexOf (ch.now),
                                     text.removeFromLeft (juce::jmin (text.getWidth(), 64)),
                                     juce::Justification::centredLeft, false);
 
@@ -3088,6 +3093,21 @@ namespace osui
 
         void saveAs() { save (true); }
 
+        static juce::String reloadFailure (const juce::String& detail)
+        {
+            if (detail.startsWith ("skin not found:"))
+                return ui ("Reload failed: file not found.", "重新载入失败：找不到皮肤文件。");
+            if (detail == "not a JSON object")
+                return ui ("Reload failed: cannot read skin data.", "重新载入失败：无法读取皮肤数据。");
+            if (detail.startsWith ("format is not"))
+                return ui ("Reload failed: invalid skin format.", "重新载入失败：皮肤格式不正确。");
+            if (detail.startsWith ("written for a newer version"))
+                return ui ("Reload failed: newer skin version.", "重新载入失败：皮肤版本过高。");
+            if (detail.startsWith ("No usable skin settings"))
+                return ui ("Reload failed: check colours and styles.", "重新载入失败：请检查颜色和样式。");
+            return ui ("Reload failed. Edits kept.", "重新载入失败，已保留当前修改。");
+        }
+
         //  REVERT means "throw away what I did and go back to the file", not
         //  "go back to the table I happened to open with" - the latter would be
         //  an undo that quietly becomes a different feature the first time you
@@ -3097,7 +3117,7 @@ namespace osui
             const auto r = ostheme::applyByName (currentName(), skinsDir);
             if (! r.ok)
             {
-                status_.setText (r.detail, juce::dontSendNotification);
+                status_.setText (reloadFailure (r.detail), juce::dontSendNotification);
                 return; // Preserve the edit baseline when the file is unavailable.
             }
             status_.setText (ui ("reverted to ", "已载入 ") + r.name,
