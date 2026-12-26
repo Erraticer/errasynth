@@ -11,6 +11,7 @@ separate effects processor for audio tracks.
 [中文试听与入门](https://errasynth.pages.dev/zh/guide/) ·
 [Windows downloads](https://errasynth.pages.dev/#windows) ·
 [macOS beta](https://errasynth.pages.dev/#macos) ·
+[Linux Pilot 1](docs/LINUX.md) ·
 [GitHub releases](https://github.com/Erraticer/errasynth/releases)
 
 ![ErraSynth OSC page showing the oscillator and modulation controls](site/assets/shot-osc.webp)
@@ -21,11 +22,11 @@ separate effects processor for audio tracks.
 | --- | --- |
 | Windows 10 / 11 x64 | The stable release includes separate instrument and FX installers, each with Standalone, VST3 and VST2 options. The instrument installer also offers Agent Bridge as an install component. The installers are unsigned. [Latest stable release and SHA-256 manifest](https://github.com/Erraticer/errasynth/releases/latest) |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
+| Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
-Use the release's `SHA256SUMS.txt` to check the file you downloaded. The
-[download page](https://errasynth.pages.dev/#download) lists the current
-versions and links to the corresponding source archives. Linux packages
-are unavailable.
+Use `SHA256SUMS.txt` for Windows and macOS. Linux uses `SHA256SUMS` without
+an extension. See the [download page](https://errasynth.pages.dev/#download)
+for platform options.
 
 ## Play a note and soften its attack
 
@@ -88,6 +89,10 @@ For source integrations, the control server listens on loopback
 Query the connected build for its supported controls and capabilities.
 
 ## 中文快速入门
+
+Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)。
+仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
+以下操作以 Windows 为例。
 
 1. 在[官网 Windows 下载区](https://errasynth.pages.dev/#windows)选择
    **ErraSynth** 乐器，安装前核对 SHA-256。给现有音轨加效果时选 **ErraSynth FX**。
@@ -189,6 +194,13 @@ for that version. The current mainline needs macOS build and packaging
 work. Its [build script](build-macos.sh) and [older build notes](docs/MACOS_BUILD.md)
 are development references. Mainline Apple Silicon and Intel builds are
 unverified.
+
+### Linux Pilot 1
+
+Follow the [Ubuntu build guide / Ubuntu 构建指南](docs/LINUX.md) for the
+pinned [v0.4.23-linux-pilot.1 source](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f).
+Run `scripts/linux_smoke/pilot.sh` via Bash in that checkout or use the two
+matching source archives. The pilot build scripts live at that revision.
 
 ## Source and documentation
 

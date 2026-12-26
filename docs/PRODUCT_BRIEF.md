@@ -7,7 +7,8 @@
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
 > **2026-12-26** Windows 公开版为 **v0.4.23**，当前开发版为 **v0.4.24**。
-> 0.4.23 合成器默认勾选 420 个 Sessions 音色，每个都带 MIDI 乐句，FX 不含这套音色。在 PRESETS 选好音色，点 ROLL → DEMO → PREVIEW 试听。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
+> **2026-12-26** 另行发布 [0.4.23 Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)，仅面向 Ubuntu 24.04 x86_64 试用。
+> Windows 0.4.23 合成器默认勾选 420 个 Sessions 音色，每个都带 MIDI 乐句，FX 不含这套音色。在 PRESETS 选好音色，点 ROLL → DEMO → PREVIEW 试听。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
 > MODULES 新增 Tidefold 和 Tide Teeth。修复一种多实例杂音，改善中文路径下的模块加载。MPE 上下区主通道的 CC64 现在对区内音符生效，升级前请备份旧工程并检查踏板自动化。
 > 0.4.21 默认在同一进程的同一插件模块内复用内容相同的多分区采样缓冲。分区映射和编辑保持独立，工程仍内嵌采样。Serum 2 大型采样组的扩展导入仍需显式开启，详见 [导入说明](FORMAT-INTEROP.md#multi-sample-import-and-memory-use)。
 > 0.4.20 改进了 Serum 2 采样与调制映射、预设切换和 Serum 1 波表位置读取。内置与外部 Agent 支持组合试算，Windows 乐器安装包中的 Bridge 1.13.0 可在没有活动实例时生成音色草稿。
@@ -32,11 +33,12 @@
 | 项 | 值 | 备注 |
 |---|---|---|
 | 产品名 | ErraSynth | 厂商名 `Erraticer`（插件里显示的作者名） |
-| 版本 | 开发版 **0.4.24** | 见 CMakeLists.txt。公开版以 site/facts.json 为准 |
+| 版本 | 开发版 **0.4.24** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
-| 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版 | **Linux 没有**，从未构建过 |
+| 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版，Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
 | 格式（Windows） | Standalone、**VST3**、**VST2** | 安装时可只装其中一部分 |
+| Linux Pilot 1 | [下载与校验](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [试用与构建](LINUX.md) · [对应源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f) | 仅独立乐器和 VST3 乐器 |
 | macOS 下载 | [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 仅 arm64，独立于 Windows 正式版 |
 | 格式（macOS） | Standalone、**VST3**、**AU** | **不出 VST2**（也借此避开 Steinberg 头文件的分发限制） |
 | 运行时控制项 | **855** | = 789 引擎本体 + 64 用户模块槽 + 2 零散控制 |
@@ -301,14 +303,16 @@ Documents\ErraSynth\
 - Windows 10 / 11，**64 位**。宿主需要支持 VST3 或 VST2。
 - macOS 仅提供 [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)。压缩包包含乐器和 FX 的独立版、AU 和 VST3。未做 Developer ID 签名与 Apple 公证，系统可能拦截。真实 DAW 验证有限。
 - 该实验版不含 Windows 版的 Agent Bridge 安装器及音频转 MIDI 功能。本文其余功能说明以 Windows 乐器为准。
+- Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64，解压后运行独立乐器或让宿主扫描完整 VST3 包。无安装器或自动更新，不含 FX 插件、VST2、旋律转录或额外 Sessions 音色库。
+- [Ubuntu 自动测试](https://github.com/Erraticer/errasynth/actions/runs/51999075885)使用 Xvfb、ALSA 空设备和 JUCE 测试宿主，已验证启动、MIDI 发声、状态恢复及五实例离线渲染。
 - 手动合成和演奏可离线使用，无需 ErraSynth 账号或 iLok。启动更新检查和远程模型请求需要联网。
 
 **已知限制（照实说，不要粉饰）**
 
 | 限制 | 说明 |
 |---|---|
-| 签名与公证 | Windows 安装包未签名，Mac 实验版未做 Developer ID 签名和 Apple 公证。系统可能拦截。 |
-| Linux | 暂无公开构建 |
+| 签名与公证 | Windows 安装包未签名，Mac 实验版未做 Developer ID 签名和 Apple 公证。Linux 实验包未签名。系统可能拦截。 |
+| Linux | 真实 DAW、实体音频与 MIDI、桌面 X11 和 XWayland 待测。原生 Wayland、JACK、直接 PipeWire 和其他发行版均未验证。 |
 | Mac 实验版 | 只提供 Apple Silicon 预览包，真实宿主兼容性有待验证。 |
 | Serum 2 导入有损 | macro / S2 LFO / FX bus 等引擎里没有对应物，会替代并记说明 |
 | 缺波表会缺料 | 预设只是"指向表"的清单；没装 Serum 的 Tables 就读不到 |
@@ -325,7 +329,7 @@ Documents\ErraSynth\
 ## 11. 对外措辞纪律（这几条踩过坑）
 
 1. **控制项数字**请区分 Windows 乐器的运行时控制项与引擎静态定义，数字沿用上方标明日期的实测记录。
-2. **平台**以 [site/facts.json](../site/facts.json) 为准。Windows 正式版与 Mac 实验版分别发布。Linux 暂无公开构建。
+2. **平台**须区分 Windows 正式版、Mac 实验版和 Linux Pilot 1。Windows 正式版以 [site/facts.json](../site/facts.json) 为准，实验版按各自的发布页核对。请注明 [Linux 的试用范围](LINUX.md)，不要把自动测试写成真实宿主验证。
 3. **vital 的名字和 logo**：只能出现在署名句里，不能当品牌、不能进宣传素材
    （仓库里那批 `vital_*.svg` 是上游标记，不能上页面）。
 4. **Serum**：可以描述性地说"能导入 Serum 预设"，但每次都要带无关联声明；

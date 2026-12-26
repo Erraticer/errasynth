@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2026-12-26。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
+  "_comment": "Windows 版本与发布渠道核对于 2026-12-26。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。Linux 实验版按 2026-12-26 的独立发布页核对。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -41,19 +41,29 @@
       "status": "Apple Silicon 公开实验版。未做 Developer ID 签名和 Apple 公证，真实宿主验证有限。不含 Windows Agent Bridge 安装器和音频转 MIDI。"
     },
     "linux": {
-      "supported": false,
-      "status": "untested，从未构建"
+      "supported": "experimental",
+      "release_tag": "v0.4.23-linux-pilot.1",
+      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1",
+      "source": "https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f",
+      "guide": "docs/LINUX.md",
+      "versions": "Ubuntu 24.04 x86_64",
+      "arch": "x86_64",
+      "formats": ["Standalone", "VST3"],
+      "vst2": false,
+      "status": "0.4.23 Linux Pilot 1 公开实验版，仅含独立乐器和 VST3 乐器。未签名，无安装器或自动更新，不含 FX 插件、旋律转录或额外 Sessions 音色库。",
+      "verification": "在 Xvfb、ALSA 空设备和 JUCE 测试宿主下验证了启动、MIDI 发声、状态恢复和五实例离线渲染。",
+      "unverified": "真实 DAW、实体音频与 MIDI、桌面 X11、XWayland、原生 Wayland、JACK、直接 PipeWire 和其他发行版。"
     }
   },
 
   "requirements": {
-    "os": "Windows 10/11 x64 正式版，或 Apple Silicon macOS 实验版",
-    "host": "Windows 支持 VST3 和 VST2，Mac 实验版支持 VST3 和 AU。均可独立运行。",
+    "os": "Windows 10/11 x64 正式版，或 Apple Silicon macOS 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
+    "host": "Windows 支持 VST3 和 VST2，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
     "account": false,
     "internet": "手动演奏可离线。在线更新检查、远程模型及远程音频生成需要网络。",
     "ilok": false,
     "code_signed": false,
-    "signing_note": "Windows 安装包未签名。Mac 实验版未做 Developer ID 签名与 Apple 公证。系统可能提示风险或拦截。"
+    "signing_note": "Windows 安装包未签名。Mac 实验版未做 Developer ID 签名与 Apple 公证。Linux 实验包未签名。系统可能提示风险或拦截。"
   },
 
   "development_counts": {
@@ -224,7 +234,7 @@
 
   "do_not_say": [
     "不要说 772 或 ~770 个参数（旧文档里的过时数字，真值是 855 / 877）",
-    "不要说 Linux 有构建（untested，从未构建）",
+    "Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64 试用，不要承诺正式支持、其他发行版兼容或真实 DAW 与声卡已验证",
     "macOS 仅提供 Apple Silicon 实验包，不能承诺 Intel 兼容、与 Windows 同步或已完成真实 DAW 验证",
     "不要把端口写死成 9765 当唯一答案（多开会变）",
     "不要承诺发布日期或「下个版本会加」",
