@@ -76,8 +76,14 @@ MCP 写操作需要额外传 `instance="port:端口"` 和刚查到的 `instanceI
 
 MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`。两者都只读。Bridge 1.8 起按返回的 state 选择下一步。
 
+单个可验证实例可以直接编辑。多开时核对版本、类型、端口和预设，不能按启动顺序猜目标。支持 `editTarget` 的 MCP 用所选项的 `target` 读取，每次修改将同一项的 `editTarget` 原样传给 `instance`。模块操作仍需 `instanceId`。Bridge 命令行复用 `sessionArgs`，源码命令行用 `--port 端口 --instance-id 实例ID`。唯一 PID 仍按当前实例解析，跨调用时建议使用端口和 ID。
+
+**旧脚本迁移**　枚举和只读查询仍可只给端口或索引。修改时只要指定了 `--port`、`--index` 或环境变量 `ERRA_SYNTH_PORT`，即使只开一个窗口也要带 `--instance-id 实例ID`。遇到选择提示，先核实目标窗口和音色，再复制对应的 `cliArgs`。MCP 重连后也要给出完整的 `editTarget`。已有 Bridge 的 `--session 端口 实例ID` 调用保持不变。端口被复用时不要自动重放修改。
+
+遇到 `AMBIGUOUS_INSTANCE`、`STALE_INSTANCE` 或换窗口时先停写，重新列出并确认目标，勿自动重试。旧合成器没有 ID 时只读。旧 Bridge 没有 `editTarget` 时优先从目标窗口复制新的 COPY PROMPT。
+
 - `ready` 表示只找到一个可用实例。核对预设名后直接查看 patch 里的三个振荡器、调制数量、Pattern 音符数和 workflow，省去重复调用 get_status。
-- `choose` 表示找到多个实例。核对用户指定的预设和端口。用户明确给出的 PID 只有在唯一匹配时才能定位目标，同一宿主有多个实例时需确认端口。开发版 Bridge 1.10.0 可用 `--version` 查看自身版本，在选中目标的 sessionArgs 后加 `--help` 查看可用的只读示例。MCP 每次都传选中项的 target 作为 instance，命令行复用该项 sessionArgs。
+- `choose` 表示找到多个实例。核对用户指定的预设和端口。用户明确给出的 PID 只有在唯一匹配时才能定位目标，同一宿主有多个实例时需确认端口。开发版 Bridge 1.10.0 可用 `--version` 查看自身版本，在选中目标的 sessionArgs 后加 `--help` 查看可用的只读示例。MCP 写入按上文绑定，命令行复用该项 sessionArgs。
 - `no_instance` 时先打开独立版或在宿主中加载插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
 - 旧 Bridge 没有 state 时用 get_status 补齐信息。旧插件缺少实例 ID 时不能使用绑定身份的命令行会话。
 
@@ -128,7 +134,7 @@ Windows 合成器安装版可在 AgentBridge 目录用 PowerShell 7 运行 `./mo
 
 在 --discover 返回 callbackMeter=true 后，核对实例。命令行使用已绑定会话追加 `--monitor 30`，一秒刷新一次，30 秒结束时停止本次监测并输出 JSON。支持 1 到 3600 秒。已有监测运行时不会重置它。若进程被强制关闭，可重新连接同一实例并手动 stop。
 
-源码 CLI（开发版 0.4.9 起）可用 `python tools/errasynth.py info --port PORT` 查看该实例支持的调用示例。将 PORT 替换为目标端口。用 `setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port PORT` 做严格批量写入。省略 --strict 时可能部分成功，遇到 PARTIAL_WRITE 先核对 applied 和 errors，再读回参数。用 `performance --port PORT` 只读报告，明确需要测量时才使用 `performance start --port PORT` 和 `performance stop --port PORT`。
+源码 CLI（开发版 0.4.9 起）可用 `python tools/errasynth.py info --port PORT` 查看该实例支持的调用示例。将 PORT 替换为目标端口。用 `setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port PORT --instance-id ID` 做严格批量写入。省略 --strict 时可能部分成功，遇到 PARTIAL_WRITE 先核对 applied 和 errors，再读回参数。用 `performance --port PORT` 只读报告，明确需要测量时才使用 `performance start --port PORT --instance-id ID` 和 `performance stop --port PORT --instance-id ID`。
 
 MCP 使用 performance(instance=T, action="start") 开始新一轮并清零，read 读取，stop 停止并保留结果。仅在用户要求测量时开启。保持音频设备或宿主播放引擎运行，blocks 为零表示尚未收到回调。
 
@@ -270,7 +276,7 @@ Bridge 1.11.0 起，`get_status(design=true)` 仅在发现潜在问题时附 `de
 
 ## 先试这条波表路径
 
-以下是 MCP 调用示意。T 表示选中实例的 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
+以下是 MCP 调用示意。T 表示选中实例的 editTarget，旧 Bridge 使用 target。写入步骤只在已确认、已备份的目标上执行。查询词是文件路径片段，不是语义搜索。
 
 ~~~text
 list_instances()
@@ -291,7 +297,7 @@ analyze_preset(note=33, velocity=0.8, seconds=2, instance=T)
 
 ## 按频谱选波表，或直接生成
 
-以下功能自 0.4.6 起提供，需要配套的插件和 MCP 服务。先看 get_status 返回的能力和提示。缺少 waveRank 时按路径搜索，缺少 harmonics 或 lfoShape 时跳过对应操作。T 为已确认的 port:端口号。
+以下功能自 0.4.6 起提供，需要配套的插件和 MCP 服务。先看 get_status 返回的能力和提示。缺少 waveRank 时按路径搜索，缺少 harmonics 或 lfoShape 时跳过对应操作。T 使用同一实例的 editTarget，旧 Bridge 使用确认过的 port:端口号。
 
 ~~~text
 wavetable(action="search", rank="moving", limit=5, instance=T)
@@ -436,7 +442,7 @@ parameters 可含 1–8 个振荡器、滤波器、包络、LFO、宏或内置�
 }
 ~~~
 
-1. 给 analyze_preset 上述参数。可增加 wavDir 指向已有绝对目录，另存原始浮点 WAV。只需测量时省略目录。源码 CLI 用 analyze --phrase 请求文件.json --port 端口。内置 measure 使用相同的乐句与参考字段，只返回测量值。
+1. 给 analyze_preset 上述参数。可增加 wavDir 指向已有绝对目录，另存原始浮点 WAV。只需测量时省略目录。源码 CLI 用 analyze --phrase 请求文件.json --port 端口 --instance-id 实例ID。内置 measure 使用相同的乐句与参考字段，只返回测量值。
 2. 保留 referenceId，调整一个参数。保持 phrase 完全相同，去掉 keepReference，增加 comparePhrase 字段，值取 referenceId。要输出试听文件请同时传 wavDir。每实例只保留最新一次主动保存的参考，关闭实例即失效。速度、事件或采样格式不同会拒绝比较。
 3. wav 为本次原始音频。comparison.deltaLU 为 B 减 A 的原始响度差。matchedA 和 matchedB 均用固定增益衰减，目标取较安静者且不高于 −21 LUFS，留至少 2 dB 采样峰值余量。按 K 加权、400 ms 窗和双门限估算，复核差值超过 0.2 LU 时不输出配对文件。静音、低于门限或短于 400 ms 看 matchUnavailable。无法据此判断偏好。
 4. sections 逐秒列出整体混音的线性 peak 与 rms。tailPeak 是最后松键后的峰值，endPeak 是末 50 ms 的峰值。若仍明显有声，加长尾音并重新做两版。保留原始电平用于检查动态。隔离渲染包含内置效果，排除用户模块机架和宿主效果。

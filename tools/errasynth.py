@@ -27,8 +27,8 @@ Examples
     errasynth.py watch --hz 20 --seconds 5
     errasynth.py listen --out take.wav --seconds 2      # hearing-capable models only
 
-With two instances open, --port / --pid / --index pick which one (the same
-`instance` idea the MCP server exposes as an argument).
+For port or index edits always supply an ID. Copy --port and --instance-id from the same instance.
+Unpinned editing requires a single verified instance.
 
 Run it straight out of the repo, no install needed:
 
@@ -105,11 +105,13 @@ def build_parser() -> argparse.ArgumentParser:
     # that the top-level parser already stored.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--port", type=int, default=argparse.SUPPRESS,
-                        help="talk to this port instead of discovering")
+                        help="select a port (edits also require --instance-id)")
     common.add_argument("--pid", type=int, default=argparse.SUPPRESS,
                         help="talk to the instance with this process id")
     common.add_argument("--index", type=int, default=argparse.SUPPRESS,
-                        help="which instance when several run (newest first)")
+                        help="list position, unstable across launches. Use --port with --instance-id")
+    common.add_argument("--instance-id", dest="instanceId", default=argparse.SUPPRESS,
+                        help="reject a replacement instance, copy with --port from instances")
     common.add_argument("--human", action="store_true", default=argparse.SUPPRESS,
                         help="print a readable summary instead of JSON")
     common.add_argument("--timeout", type=float, default=argparse.SUPPRESS,
@@ -149,7 +151,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
     p.add_argument("action", nargs="?", default="list", choices=["list", "load", "set", "move", "remove", "measure"])
-    p.add_argument("--instance-id", dest="instanceId", help="required except for list, copy from list")
     p.add_argument("--input", choices=["tone", "noise", "note"], help="measure: stepped tone (default), noise or isolated instrument note")
     p.add_argument("--note", type=int, help="measure note: MIDI pitch 0..127")
     p.add_argument("--velocity-midi", type=int, dest="velocityMidi", help="measure note: 1..127")
@@ -376,32 +377,35 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _inspect_only(args):
+    if args.command in ("info", "help", "preset", "list", "get", "watch", "readout"):
+        return True
+    if args.command == "skin" and args.action == "style":
+        return not args.pairs
+    return getattr(args, "action", None) in {
+        "modules": ("list",), "performance": ("read",), "undo": ("info",),
+        "pattern": ("get",), "mod": ("list", "sources", "destinations"),
+        "skin": ("list",), "library": ("list", "wavetables"),
+    }.get(args.command, ())
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
     # common options may have been given before or after the subcommand
     args.port = getattr(args, "port", None)
     args.pid = getattr(args, "pid", None)
-    args.index = getattr(args, "index", 0)
+    args.index = getattr(args, "index", None)
+    args.instanceId = getattr(args, "instanceId", None)
     # The MCP server has always honoured these; the CLI not doing the same meant
     # one env block pinned one surface and left the other on the newest instance.
-    if args.port is None and args.pid is None and not args.index:
+    if args.port is None and args.pid is None and args.index is None:
         if os.environ.get("ERRA_SYNTH_PORT"):
             args.port = int(os.environ["ERRA_SYNTH_PORT"])
         elif os.environ.get("ERRA_SYNTH_PID"):
             args.pid = int(os.environ["ERRA_SYNTH_PID"])
     args.human = getattr(args, "human", False)
     args.timeout = getattr(args, "timeout", 20.0)
-
-    if args.command == "modules" and args.action != "list" and (not args.port or not args.instanceId):
-        error = osx.ErraSynthError("Pin --port and --instance-id from modules list to target the rack", "BAD_ARGUMENT")
-        emit(error.as_dict(), args.human, error.as_text())
-        return 2
-
-    if args.command == "performance" and args.action != "read" and not args.port:
-        error = osx.ErraSynthError("Pin the target with --port before starting or stopping measurement", "BAD_ARGUMENT")
-        emit(error.as_dict(), args.human, error.as_text())
-        return 2
 
     if args.command == "instances":
         live = osx.discover(clean_stale=args.clean)
@@ -413,7 +417,9 @@ def main(argv=None) -> int:
                 if why:
                     print("  a recent instance could not get a control port:\n    " + why)
             for i in live:
-                print("  pid %-7s port %-6s %s preset %s" % (i.pid, i.port, i.info.get("pluginKind", ""), i.info.get("preset", "?")))
+                print("  pid %-7s port %-6s %s %s preset %s id %s" % (
+                    i.pid, i.port, i.info.get("pluginKind", ""), i.info.get("version", ""),
+                    i.info.get("preset", "?"), i.info.get("instanceId") or "read-only"))
             if stale:
                 print("  (%d leftover card(s) from killed instances - rerun with --clean to remove)"
                       % len(stale))
@@ -425,7 +431,16 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        client = osx.connect(port=args.port, pid=args.pid, index=args.index)
+        if sum(x is not None for x in (args.port, args.pid, args.index)) > 1:
+            raise osx.ErraSynthError("Choose only one of --port, --pid or --index", "BAD_ARGUMENT")
+        if _inspect_only(args) and args.instanceId is None:
+            client = osx.connect(port=args.port, pid=args.pid, index=args.index or 0)
+        else:
+            client = osx.edit_client(port=args.port, pid=args.pid, index=args.index, expected=args.instanceId)
+        if args.command == "modules" and args.action != "list" and (not args.port or not args.instanceId):
+            raise osx.ErraSynthError("Pin --port and --instance-id from modules list to target the rack", "BAD_ARGUMENT")
+        if args.command == "performance" and args.action != "read" and not args.port:
+            raise osx.ErraSynthError("Pin the target with --port before starting or stopping measurement", "BAD_ARGUMENT")
     except osx.ErraSynthError as e:
         emit(e.as_dict(), args.human, e.as_text())
         return 2
@@ -442,7 +457,7 @@ def main(argv=None) -> int:
             if caps.get("moduleRack"):
                 guide["modules"] = "modules list --port %d, write with --port and --instance-id" % client.port
             if caps.get("callbackMeter"):
-                guide["performance"] = "performance [read|start|stop] --port %d (start resets)" % client.port
+                guide["performance"] = "performance --port %d (start/stop also require --instance-id ID)" % client.port
             if caps.get("oscillators") is False:
                 guide["effect"] = "FX: readout effect_chain_order (use audio from the host)"
             r["cli"] = guide

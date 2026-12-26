@@ -271,7 +271,7 @@ class Instance:
         return "pid %s  port %s  preset %s" % (self.pid, self.port, self.info.get("preset", "?"))
 
 
-def _probe(port: int, token: str = "") -> dict | None:
+def _probe(port: int, token: str = "", *, verify=False) -> dict | None:
     """One `hello` against one port; None when nothing live answers.
 
     Two answers mean "not somewhere to send a call", and only one of them means
@@ -290,13 +290,15 @@ def _probe(port: int, token: str = "") -> dict | None:
         request["token"] = token
     try:
         reply = _talk(port, request, timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
-    except Exception:
+    except Exception as exc:
+        if verify and not isinstance(exc.__cause__, ConnectionRefusedError):
+            return {"unverified": True}
         return None
     if reply.get("ok"):
         return reply
     if reply.get("code") == "TOO_MANY_CLIENTS":
         return reply
-    return None
+    return {"unverified": True} if verify else None
 
 
 def _remove_quietly(path: str) -> int:
@@ -308,7 +310,7 @@ def _remove_quietly(path: str) -> int:
         return 0
 
 
-def _port_cards() -> dict[int, list[tuple[str, int, float, str]]]:
+def _port_cards(*, verify=False) -> dict[int, list[tuple[str, int, float, str]]]:
     """Every port any card mentions -> [(card path, pid on card, mtime, token)].
 
     A card that cannot be parsed is skipped rather than fatal: instances are
@@ -326,6 +328,8 @@ def _port_cards() -> dict[int, list[tuple[str, int, float, str]]]:
         try:
             names = sorted(os.listdir(d))
         except OSError:
+            if verify:
+                raise selection_error("AMBIGUOUS_INSTANCE", "Cannot read all instance cards. Select a port.")
             continue
         for name in names:
             if not name.endswith(".json"):
@@ -339,6 +343,8 @@ def _port_cards() -> dict[int, list[tuple[str, int, float, str]]]:
                 card_pid = int(meta.get("pid", 0))
                 token = str(meta.get("token") or "")
             except Exception:
+                if verify:
+                    raise selection_error("AMBIGUOUS_INSTANCE", "Incomplete instance card. Retry or select a port.")
                 continue
             by_port.setdefault(port, []).append((path, card_pid, mtime, token))
     return by_port
@@ -358,8 +364,8 @@ def token_for_port(port: int, pid: int | None = None) -> str:
     return max(cards, key=lambda c: c[2])[3]
 
 
-def discover(clean_stale: bool = False) -> list[Instance]:
-    """Every live instance, newest discovery file first.
+def discover(clean_stale: bool = False, *, verify=False) -> list[Instance]:
+    """Instances in descending PID order. Never treat that order as selection.
 
     A card left behind by an instance that was killed rather than closed is
     skipped (and deleted when clean_stale is set).
@@ -371,7 +377,7 @@ def discover(clean_stale: bool = False) -> list[Instance]:
     looping over them one at a time is what turned a folder with a few hundred
     cards into a 15-second stall on the first call.
     """
-    by_port = _port_cards()
+    by_port = _port_cards(verify=verify)
     if not by_port:
         return []
 
@@ -379,7 +385,8 @@ def discover(clean_stale: bool = False) -> list[Instance]:
 
     def probe_port(p: int) -> dict | None:
         # the newest card naming a port is the one that describes it
-        return _probe(p, max(by_port[p], key=lambda c: c[2])[3])
+        token = max(by_port[p], key=lambda c: c[2])[3]
+        return _probe(p, token, verify=True) if verify else _probe(p, token)
 
     if len(ports) == 1:
         replies = [(ports[0], probe_port(ports[0]))]
@@ -408,6 +415,80 @@ def discover(clean_stale: bool = False) -> list[Instance]:
 
     found.sort(key=lambda i: i.pid, reverse=True)
     return found
+
+
+def edit_target(port, identity):
+    return f"port:{port}@{identity}" if identity else None
+
+
+def selection_error(code, message, live=None):
+    """Show only public identity fields. Discovery cannot authorize an edit."""
+    choices = []
+    for i in discover() if live is None else live:
+        h = i.info
+        choice = {k: h.get(k) for k in ("pluginKind", "version", "preset", "instanceId")}
+        choice.update(port=i.port, pid=i.pid, editTarget=edit_target(i.port, h.get("instanceId")))
+        if h.get("unverified") or h.get("code") == "TOO_MANY_CLIENTS":
+            choice["unavailable"] = True
+        elif choice["editTarget"]:
+            choice["sessionArgs"] = ["--session", str(i.port), choice["instanceId"]]
+            choice["cliArgs"] = ["--port", str(i.port), "--instance-id", choice["instanceId"]]
+        choices.append(choice)
+    labels = " | ".join(
+        "port %s PID %s %s" % (t["port"], t["pid"],
+            " ".join(t["cliArgs"]) + " / MCP " + t["editTarget"]
+            if "cliArgs" in t else "unavailable for edits")
+        for t in choices)
+    error = ErraSynthError(message + (" Choices: " + labels if labels else ""), code)
+    error.details = {"state": "choose" if choices else "no_instance", "instances": choices}
+    return error
+
+
+def edit_client(*, port=None, pid=None, index=None, expected=None):
+    """Resolve once per live edit. The server checks this ID on every request."""
+    # A new process has no way to know who owned a port or list position
+    # at selection time. Never learn the expected ID from today's occupant.
+    if (port is not None or index is not None) and not expected:
+        live = discover(verify=True)
+        if port is not None:
+            live = [item for item in live if item.port == port]
+        raise selection_error(
+            "AMBIGUOUS_INSTANCE",
+            "Confirm the instance before editing. Check the preset and port in instances "
+            "or list_instances, then copy cliArgs or pass editTarget as instance. "
+            "An instance without an ID is read-only.", live)
+    if port is None and pid is None:
+        live = discover(verify=True)
+        if not live:
+            raise NotFound("No responding instance")
+        if index is not None and expected and 0 <= index < len(live):
+            item = live[index]
+        elif len(live) == 1 and index in (None, 0):
+            item = live[0]
+        else:
+            raise selection_error("AMBIGUOUS_INSTANCE", "Select a verified port and instance ID.", live)
+        if item.info.get("unverified") or item.info.get("code") == "TOO_MANY_CLIENTS":
+            raise selection_error("AMBIGUOUS_INSTANCE", "Cannot verify the target. Retry discovery.", live)
+        port = item.port
+        identity = item.info.get("instanceId")
+        client = Client(port)
+    elif port is not None:
+        client = Client(port)
+        identity = client.hello().get("instanceId")
+    else:
+        try:
+            client = connect(pid=pid)
+        except ErraSynthError as exc:
+            if exc.code == "AMBIGUOUS_INSTANCE":
+                raise selection_error(exc.code, str(exc)) from exc
+            raise
+        identity = client.expected_instance_id
+    if not identity:
+        raise selection_error("UNSUPPORTED", "No instance ID. Read only until the synth is updated.")
+    if expected is not None and identity != expected:
+        raise selection_error("STALE_INSTANCE", "Instance changed. Select again.")
+    client.expected_instance_id = identity
+    return client
 
 
 def card_count() -> int:

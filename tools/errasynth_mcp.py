@@ -11,7 +11,7 @@ Deliberately dependency-free: the MCP stdio transport is line-delimited JSON-RPC
 Tools
 -----
   get_status                 which instance we are talking to
-  list_instances             every running instance, and which one answers by default
+  list_instances             running instances and their explicit edit targets
   list_parameters            the whole control surface: names, ranges, units,
                              enum labels and current values
   get_parameter              read one
@@ -117,6 +117,9 @@ def log(*parts):
 # case where the instance was closed and its port has since been taken.
 _session_client = contextvars.ContextVar("errasynth_handoff", default=None)
 _instance_spec = contextvars.ContextVar("errasynth_instance", default=None)
+_edit_scope = contextvars.ContextVar("errasynth_edit", default=None)
+# Listing can refresh read clients but cannot authorize a replacement for writes.
+_edit_ids: dict[str, str] = {}
 _clients: dict[str, osx.Client] = {}
 # Keep target identities across cache misses. A failed hello is not consent
 # to switch tracks. Only an explicit list_instances refreshes a binding.
@@ -141,6 +144,7 @@ def reset_client():
     with _clients_lock:
         _clients.clear()
         _target_ids.clear()
+        _edit_ids.clear()
 
 
 def _remember_client(key, client):
@@ -153,6 +157,8 @@ def _remember_client(key, client):
         if identity:
             for alias in aliases:
                 _target_ids[alias] = identity
+                _edit_ids.setdefault(alias, identity)
+            _edit_ids.setdefault("auto", identity)
         if not key.startswith("pid:"):
             _clients[key] = client
     return client
@@ -190,7 +196,7 @@ def parse_instance_spec(spec):
 
 
 def live_instances() -> list[dict]:
-    """Every answering instance, newest card first, as plain dicts."""
+    """Every answering instance, in discovery order, as plain dicts."""
     out = []
     for i in osx.discover():
         out.append({"pid": i.pid, "port": i.port, "pluginKind": i.info.get("pluginKind"), "preset": i.info.get("preset", ""),
@@ -217,6 +223,9 @@ def get_client(spec=None) -> osx.Client:
     `ERRA_SYNTH_PID` (how a whole MCP server is pinned to one instance), then
     the newest instance that answers.
     """
+    edit = _edit_scope.get()
+    if edit is not None:
+        return edit
     if spec is None:
         spec = _instance_spec.get()
     pinned = _session_client.get()
@@ -589,7 +598,7 @@ def _first_patch(client, hello):
     if caps.get("noteGrid"):
         steps.append("For keyboard coverage use analyze_preset grid={} (15 isolated single notes).")
     if caps.get("callbackMeter"):
-        steps.append("performance action=read checks callback timing. Pin port before start (resets) or stop.")
+        steps.append("performance action=read checks callback timing. Use editTarget before start (resets) or stop.")
     patch["workflow"] = steps
     patch["shortcuts"] = {"groups": "list_parameters prefixes=[osc_1_,filter_1_] or get_parameter names=[...]",
                           "routes": "list_modulation_connections", "styles": PRESET_STYLES,
@@ -623,13 +632,20 @@ def _discovery(cli=False, minimal=False):
             by_pid.setdefault(item.pid, []).append(item.info.get("instanceId"))
         with _clients_lock:
             _clients.clear()
-            if found and (identity := found[0].info.get("instanceId")):
+            if len(found) == 1 and (identity := found[0].info.get("instanceId")):
                 _target_ids["newest"] = identity
+                _edit_ids.setdefault("auto", identity)
+            else:
+                _target_ids.pop("newest", None)
+                if len(found) > 1:
+                    _edit_ids.setdefault("auto", "")
             for item in found:
                 if identity := item.info.get("instanceId"):
                     _target_ids["port:%d" % item.port] = identity
+                    _edit_ids.setdefault("port:%d" % item.port, identity)
                     if len(by_pid[item.pid]) == 1:
                         _target_ids["pid:%d" % item.pid] = identity
+                        _edit_ids.setdefault("pid:%d" % item.pid, identity)
     cards = []
     for item in found:
         hello = item.info
@@ -638,7 +654,8 @@ def _discovery(cli=False, minimal=False):
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
                                  for k in ("strictBatch", "parameterPreview", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
                                            "waveAudition", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
-                "target": "port:%d" % item.port}
+                "target": "port:%d" % item.port,
+                "editTarget": osx.edit_target(item.port, hello.get("instanceId"))}
         if hello.get("code") == "TOO_MANY_CLIENTS":
             card["busy"] = True
         cards.append(card)
@@ -646,7 +663,7 @@ def _discovery(cli=False, minimal=False):
     current = None
     if not cli:
         result["instanceDir"] = osx.instance_dir()
-        if not minimal and cards:
+        if not minimal and len(cards) == 1:
             try:
                 current = get_client().port
             except osx.ErraSynthError:
@@ -660,7 +677,7 @@ def _discovery(cli=False, minimal=False):
     elif not cards:
         result.update(state="no_instance", next="Open ErraSynth standalone or load the instrument in your DAW, then retry discovery. If already open, check External Agent in AI.")
     elif len(cards) > 1:
-        result.update(state="choose", next="Match the requested target. A user-specified PID must match exactly one instance. If shared or ambiguous, confirm the port. Never select by recency.")
+        result.update(state="choose", next="Verify version, pluginKind, preset and port. Pass editTarget as instance for each MCP edit, or reuse CLI sessionArgs. Never select by recency.")
     else:
         card = cards[0]
         if card.get("busy"):
@@ -681,7 +698,11 @@ def _discovery(cli=False, minimal=False):
                     result.update(state="partial", next="Some reads failed. Verify the target with get_status before editing.")
             except (OSError, osx.ErraSynthError):
                 result.update(state="retry", next="Target unavailable. Repeat discovery before editing.")
-    if cli:
+    if result["state"] == "legacy":
+        result["usage"] = "Read only. Use MCP get_status for inspection. Update the plug-in before editing."
+    elif result["state"] == "busy":
+        result["usage"] = result["next"]
+    elif cli:
         if cards:
             result["usage"] = "Verify target. Run its sessionArgs alone for patch and workflow, or append --help for examples, --describe TOOL or --guide frames. Pass TOOL --stdin with a JSON object. Check exit code 0 for success, not an ok field."
         if result["state"] == "ready" and result["patch"]["capabilities"].get("oscillators") is False:
@@ -693,7 +714,7 @@ def _discovery(cli=False, minimal=False):
             if card["instanceId"] and not card.get("busy"):
                 card["sessionArgs"] = ["--session", str(card["port"]), card["instanceId"]]
     elif cards:
-        result["usage"] = "Use the selected target as instance on every call. get_status returns full details."
+        result["usage"] = "Use target for reads, editTarget for writes. Re-select after any identity change."
     return result
 
 
@@ -765,7 +786,7 @@ def tool_get_status(args: dict) -> str:
     if caps.get("physicalUnits"):
         info["guide"]["physical"] = "Read physical for units. value/min/max/default are raw. Write unit objects via set_parameters."
     if caps.get("callbackMeter"):
-        info["guide"]["performance"] = "Read by default. Pin port before start (resets) or stop."
+        info["guide"]["performance"] = "Read by default. Use editTarget before start (resets) or stop."
     if caps.get("moduleRack"):
         info["guide"]["modules"] = "List installed Faust effects and rack first. Only load trusted keys on request. Set by moduleId and exact address. Offline instrument analysis excludes this rack."
     if caps.get("moduleMeasure"):
@@ -1090,7 +1111,7 @@ def tool_wave_frame(args: dict) -> str:
     opts = dict(args)
     target = opts.pop("instance", None)
     if opts.get("op") == "set" and (not isinstance(target, str) or parse_instance_spec(target)[0] != "port"):
-        raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
+        raise osx.ErraSynthError("pin instance='port:PORT@ID' before writing", "BAD_ARGUMENT")
     _require(opts, "position")
     _require(opts, "oscillator")
     return _as_text(_instrument_client(target).wave_frame(**opts))
@@ -1105,7 +1126,7 @@ def tool_lfo_shape(args: dict) -> str:
     if op not in ("get", "preview", "set") or (op == "get" and "points" in args):
         raise osx.ErraSynthError("For LFO points specify op=preview or op=set.", "BAD_ARGUMENT")
     if op == "set" and parse_instance_spec(args.get("instance"))[0] != "port":
-        raise osx.ErraSynthError("pin instance='port:...' before writing", "BAD_ARGUMENT")
+        raise osx.ErraSynthError("pin instance='port:PORT@ID' before writing", "BAD_ARGUMENT")
     return _as_text(get_client(args.get("instance")).lfo_shape(
         _require(args, "lfo"), op, args.get("points"), args.get("smooth", False)))
 
@@ -1118,7 +1139,7 @@ def tool_wavetable(args: dict) -> str:
     if action in ("load", "save", "generate", "audition", "apply"):
         target = args.get("instance")
         if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
-            raise osx.ErraSynthError("Pass instance='port:...' from get_status before writing", "BAD_ARGUMENT")
+            raise osx.ErraSynthError("Pass editTarget from list_instances before writing", "BAD_ARGUMENT")
         osc = _require(args, "oscillator")
         if type(osc) is not int or osc not in (1, 2, 3):
             raise osx.ErraSynthError("oscillator must be 1, 2 or 3", "BAD_ARGUMENT")
@@ -1391,7 +1412,7 @@ def tool_modules(args):
     target = opts.pop("instance", None)
     if opts.get("action", "list") != "list":
         if not isinstance(target, str) or parse_instance_spec(target)[0] != "port":
-            raise osx.ErraSynthError("Pin instance='port:...' before targeting a module", "BAD_ARGUMENT")
+            raise osx.ErraSynthError("Pin instance='port:PORT@ID' before targeting a module", "BAD_ARGUMENT")
         session = _session_client.get()
         if session is not None:
             opts.setdefault("instanceId", session.expected_instance_id)
@@ -1404,7 +1425,7 @@ def tool_performance(args):
         raise osx.ErraSynthError("Use start, read or stop", "BAD_ARGUMENT")
     target = args.get("instance")
     if action != "read" and (not isinstance(target, str) or parse_instance_spec(target)[0] != "port"):
-        raise osx.ErraSynthError("Pin the target port before starting or stopping measurement", "BAD_ARGUMENT")
+        raise osx.ErraSynthError("Pass editTarget as instance before starting or stopping measurement", "BAD_ARGUMENT")
     client = get_client(target)
     return _as_text(client.performance(action))
 
@@ -2144,7 +2165,7 @@ TOOLS = [
     },
     {
         "name": "wave_frame",
-        "description": "Edit a Wave Source before modifiers. Pin instance='port:...'. get at timeline "
+        "description": "Edit a Wave Source before modifiers. Pin instance='port:PORT@ID'. get at timeline "
                        "position 0..256 (0..255 without waveFrameEndpoint) lists keyframe positions, revision and sine spectrum. "
                        "preview or set partials=[{bin:2,amplitude:0.3,phaseDeg:90}] (omitted fields "
                        "preserved), or replace 2048 samples. Use insert=true only between/outside keys. "
@@ -2189,7 +2210,7 @@ TOOLS = [
     {
         "name": "lfo_shape",
         "description": "LFO curve, separate from connect_modulation. get reads, preview evaluates "
-                       "33 levels without writing, set replaces the curve (pin instance=port:...). "
+                       "33 levels without writing, set replaces the curve (pass editTarget as instance). "
                        "Use 2..100 points [phase,level,optional outgoing power]. Phase strictly "
                        "increases from 0 to 1, level 0 low to 1 high, power -20..20. Example "
                        "[[0,0],[0.2,1],[1,0]]. Requires lfoShape capability.",
@@ -2216,7 +2237,7 @@ TOOLS = [
                        "endHarmonics to morph. Check capabilities waveRank and harmonics. "
                        "load replaces ONE oscillator using a returned relative path; read renderChanged "
                        "(null = unknown). save writes .errawt; use rel to reload. Writes require "
-                       "instance='port:...' and oscillator 1..3. For motion inside a multi-frame "
+                       "instance='port:PORT@ID' and oscillator 1..3. For motion inside a multi-frame "
                        "table modulate osc_1_wave_frame, not the file path.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
             "action": {"type": "string", "enum": ["status", "search", "load", "save", "generate", "audition", "apply"]},
@@ -2742,8 +2763,7 @@ def hearing_enabled() -> bool:
 # the tool the agent needs it on.
 INSTANCE_ARG = {
     "type": "string",
-    "description": "Use target from list_instances, e.g. 'port:9766'. "
-                   "A DAW may share one PID across several instances.",
+    "description": "From list_instances use target for reads, editTarget for writes.",
 }
 for _tool in TOOLS:
     if _tool["name"] == "draft_preset":
@@ -2843,6 +2863,62 @@ def fail(msg_id, code: int, message: str, data=None):
     send({"jsonrpc": "2.0", "id": msg_id, "error": error})
 
 
+def _inspect_only(name, args):
+    # New tools default to protected, including anything that can emit sound,
+    # move the editor, create a file or change a patch.
+    if name in ("list_instances", "draft_preset", "get_status", "get_parameter",
+                "list_parameters", "get_preset_name", "list_modulation_connections",
+                "list_modulation_sources", "list_modulation_destinations",
+                "list_skin_colours", "readout", "watch"):
+        return True
+    if name in ("wave_frame", "lfo_shape"):
+        return args.get("op", "get") == "get"
+    return args.get("action") in {
+        "modules": (None, "list"), "performance": (None, "read"),
+        "pattern": (None, "get"), "undo": ("info",),
+        "wavetable": (None, "status", "search"), "library": ("list", "wavetables"),
+    }.get(name, ())
+
+
+def _select_edit(spec, expected):
+    try:
+        kind, value = parse_instance_spec(spec)
+    except osx.ErraSynthError as error:
+        if error.code == "AMBIGUOUS_INSTANCE":
+            raise osx.selection_error(error.code, str(error)) from error
+        raise
+    if kind == "newest":
+        for k in ("port", "pid"):
+            configured = os.environ.get("ERRA_SYNTH_" + k.upper())
+            if configured:
+                kind, value = k, int(configured)
+                break
+    try:
+        client = osx.edit_client(port=value if kind == "port" else None,
+                                pid=value if kind == "pid" else None, expected=expected)
+    except osx.ErraSynthError as error:
+        if error.code == "AMBIGUOUS_INSTANCE" and kind == "newest":
+            with _clients_lock:
+                _edit_ids.setdefault("auto", "")
+        raise
+    identity = client.expected_instance_id
+    key = "port:%d" % client.port
+    keys = [key]
+    if kind == "pid":
+        keys.append("pid:%d" % value)
+    if kind == "newest":
+        keys.append("auto")
+    with _clients_lock:
+        changed = not expected and any(_edit_ids.get(k, identity) != identity for k in keys)
+        if not changed:
+            for k in keys:
+                _edit_ids[k] = identity
+            _edit_ids["auto"] = identity
+    if changed:
+        raise osx.selection_error("STALE_INSTANCE", "Target changed. Confirm the new editTarget.")
+    return client
+
+
 def handle(message: dict):
     method = message.get("method")
     msg_id = message.get("id")
@@ -2864,7 +2940,7 @@ def handle(message: dict):
                     f"Use list_parameters with 1–{osx.BRIDGE_PREFIX_LIMIT} prefixes per call, get_parameter names for readback. "
                     "Start with list_instances. If offlineDraft is offered, use draft_preset for new offline sounds. "
                     "For live targets use patch.workflow when ready. Otherwise use get_status for a confirmed port "
-                    "to verify. Pin that same port on every call; DAW instances may share a PID. "
+                    "to verify. Use editTarget as instance for edits. Re-select if the ID changes. "
                     "If ambiguous stay read-only. Check pluginKind before editing. For effect use host audio, "
                     "inspect effectChain and follow get_status guide. Instrument-only tools may be listed for other ports. "
                     "For instrument oscillator material use wavetable search then "
@@ -2908,9 +2984,26 @@ def handle(message: dict):
                 return
             # `instance` is read here rather than in all 31 handlers: one place
             # sets it, so a tool added later cannot silently ignore it.
-            token = _instance_spec.set(arguments.get("instance"))
+            spec = arguments.get("instance")
+            expected = None
+            if isinstance(spec, str) and "@" in spec:
+                spec, expected = spec.split("@", 1)
+                if not spec.startswith("port:") or not expected or "@" in expected:
+                    reply(msg_id, {"content": [{"type": "text", "text": "[BAD_ARGUMENT] Invalid editTarget"}], "isError": True})
+                    return
+                arguments = dict(arguments, instance=spec)
+            token = _instance_spec.set(spec)
+            scope = _edit_scope.set(None)
             try:
                 _check_edit_fields(name, arguments)
+                # Existing rack callers already supply the ID separately.
+                if name == "modules" and arguments.get("action", "list") != "list":
+                    rack_id = arguments.get("instanceId")
+                    if expected and rack_id and expected != rack_id:
+                        raise osx.ErraSynthError("Conflicting module target IDs", "BAD_ARGUMENT")
+                    expected = expected or rack_id
+                if name != "draft_preset" and (expected or not _inspect_only(name, arguments)):
+                    _edit_scope.set(_select_edit(spec, expected))
                 result = tool["handler"](arguments)
                 if isinstance(result, RichContent):
                     reply(msg_id, {"content": list(result), "isError": False})
@@ -2932,6 +3025,7 @@ def handle(message: dict):
                                             "text": "[INTERNAL] %s: %s" % (type(e).__name__, e)}],
                                "isError": True})
             finally:
+                _edit_scope.reset(scope)
                 _instance_spec.reset(token)
             return
 
@@ -3023,7 +3117,7 @@ def run_session(argv):
     """Single invocation from the AI page. No MCP registration or persistent config."""
     try:
         if len(argv) < 2:
-            raise ValueError("Copy the current prompt from AI > External Agent")
+            raise osx.selection_error("AMBIGUOUS_INSTANCE", "Run --discover. Verify the intended instance and copy its --session PORT INSTANCE_ID arguments.")
         port, expected, *args = argv
         if not port.isdecimal() or not 1 <= int(port) <= 65535 or not expected:
             raise ValueError("invalid instance address")

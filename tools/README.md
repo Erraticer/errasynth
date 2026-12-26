@@ -130,8 +130,18 @@ python tools/errasynth.py listen --out take.wav --seconds 2   # hearing-capable 
 ```
 
 Output is one JSON object per line so a script can parse it without flags; add
-`--human` for something readable. `--port` / `--pid` / `--index` pick an instance
-and may be given before or after the subcommand.
+`--human` for something readable. With one verified instance, an edit needs
+no selector. With several, copy `--port PORT --instance-id ID` from the same
+`instances` entry.
+
+**Migrating existing scripts.** Reads and enumeration still accept a bare
+port or index. For edits, even with one instance, add `--instance-id ID`
+to `--port PORT`, `--index N` or a configured `ERRA_SYNTH_PORT`. A unique
+PID still resolves the current instance. Prefer port plus ID across calls.
+If asked to choose, verify the window and preset before copying the
+matching `cliArgs`. For MCP use `editTarget` as `instance` on every edit,
+including after reconnecting. Bridge `--session PORT ID` stays unchanged.
+Never retry an edit automatically when the port changes hands.
 
 A failure carries a `code` next to the message, so a script branches on
 `NO_INSTANCE` / `UNKNOWN_CONTROL` / `NOT_FOUND` instead of matching words:
@@ -223,8 +233,14 @@ discovery filter, not an access restriction. Restart the MCP server after change
 Use `ErraSynthBridge.exe --version` to identify the CLI build without connecting.
 With multiple targets, `--discover` lists per-instance capabilities. Run the
 selected sessionArgs with `--help` for supported read-only examples.
-First call list_instances and pin the selected port on every call. Hosts can
-share a PID. get_status gives the three oscillator sources, modulation count,
+First call `list_instances`. Verify version, kind, port and preset. For MCP
+reads pass the selected `target` as `instance`. For edits copy `editTarget`
+into `instance` on each call. Keep passing `instanceId` for module actions.
+On `AMBIGUOUS_INSTANCE` or `STALE_INSTANCE`, stop and confirm the intended
+window again. Listing alone never authorizes a replacement. Instances without
+an ID support inspection only. Older Bridges without editTarget should use the
+verified `--session PORT ID` from Copy Prompt. Hosts can share a PID.
+get_status gives the three oscillator sources, modulation count,
 pattern count and audio options. For a variation keep the original routes.
 Bridge 1.10.0 adds read-only `get_status(preflight=true)`, also included in
 `design=true`. It compares reported defaults and checks sampler zones. Review
@@ -280,14 +296,14 @@ retrying. MCP includes these fields in structuredContent.
 
 ```sh
 python tools/errasynth.py info --port "$PORT"
-python tools/errasynth.py setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port "$PORT"
+python tools/errasynth.py setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port "$PORT" --instance-id "$ID"
 python tools/errasynth.py performance --port "$PORT"
 ```
 
 With `callbackMeter`, `performance` defaults to read. Only when requested,
-use `performance start --port "$PORT"` to reset and start timing and
-`performance stop --port "$PORT"` to freeze the report. An explicit
-`ERRA_SYNTH_PORT` also pins the target. Timing covers audio callbacks,
+use `performance start --port "$PORT" --instance-id "$ID"` to reset and start timing and
+`performance stop --port "$PORT" --instance-id "$ID"` to freeze the report. With
+`ERRA_SYNTH_PORT`, still supply `--instance-id "$ID"` for edits. Timing covers audio callbacks,
 not overall CPU usage.
 
 
