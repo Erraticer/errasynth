@@ -405,7 +405,7 @@ namespace osui
         friend class Detail;
 
         // ---- the two things that write the filter ---------------------------
-        void rescan();                 // the only writer of all_ and dupOf_
+        void rescan (bool reread = false);                 // the only writer of all_ and dupOf_
         void markDuplicates();         // all_ -> dupOf_, dupCount_ (called by rescan)
         void refilter (bool checkFolder = false);
         void updateStatus();           // the foot line: counts, or the hovered path
@@ -722,7 +722,7 @@ namespace osui
         std::shared_ptr<erraindex::Client> libraryIndex_;
         unsigned indexRevision_ = 0;
         bool indexPending_ = false, indexFailed_ = false, indexLimited_ = false;
-        void pollIndex (bool start);
+        void pollIndex (bool start, bool reread = false);
        #endif
         bool editingPaths_ = false;
         int generation_ = 0;
@@ -872,7 +872,7 @@ namespace osui
         import_.onClick = [this] { if (onImport) onImport(); };
         refresh_.onClick = [this] {
             ErraSynthAudioProcessor::invalidatePresetLibraryCache();
-            rescan();
+            rescan (true);
         };
         search_.setFont (labelFont (metrics::kFontTitle));
         search_.setIndents (26, 3);
@@ -992,10 +992,10 @@ namespace osui
     }
 
    #if JUCE_WINDOWS
-    inline void PresetBrowserPage::pollIndex (bool start)
+    inline void PresetBrowserPage::pollIndex (bool start, bool reread)
     {
         if (! libraryIndex_) libraryIndex_ = erraindex::Client::acquire();
-        libraryIndex_->poll (start);
+        libraryIndex_->poll (start, reread);
         if (indexPending_ != libraryIndex_->pending || indexFailed_ != libraryIndex_->failed
             || indexLimited_ != libraryIndex_->limited)
         {
@@ -1029,7 +1029,7 @@ namespace osui
     }
    #endif
 
-    inline void PresetBrowserPage::rescan()
+    inline void PresetBrowserPage::rescan (bool reread)
     {
         // Sample before scanning so a concurrent save cannot be lost.
         generation_ = ErraSynthAudioProcessor::presetLibraryGeneration();
@@ -1039,8 +1039,9 @@ namespace osui
         scannedPaths_ = libraryPaths();
        #if JUCE_WINDOWS
         readFavorites();
-        pollIndex (true);
+        pollIndex (true, reread);
        #else
+        juce::ignoreUnused (reread);
         all_ = ErraSynthAudioProcessor::scanPresetLibrary();
         scanned_ = true;
 

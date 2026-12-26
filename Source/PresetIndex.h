@@ -82,7 +82,7 @@ namespace erraindex
     {
         static std::shared_ptr<Client> acquire();
         ~Client();
-        void poll (bool request);
+        void poll (bool request, bool reread = false);
         Rows rows;
         std::vector<int> duplicates;
         unsigned revision = 0;
@@ -98,6 +98,6 @@ namespace erraindex
         juce::uint64 digest = 0;
         double due = 0;
     };
-    int worker (const juce::String&);
+    int worker (const juce::String&, bool reread);
    #endif
 }

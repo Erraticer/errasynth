@@ -142,7 +142,7 @@ static bool sendRows (Box& box, const MemoryBlock& bytes, LONG state)
     return false;
 }
 
-int worker (const String& name)
+int worker (const String& name, bool reread)
 {
     Mapping channel;
     if (! name.startsWith ("Local\\ErraIndex2-") || ! channel.map (name, false)) return 2;
@@ -199,7 +199,10 @@ int worker (const String& name)
         int duplicateCount = 0;
         duplicates (rows, dup, duplicateCount);
         std::map<std::pair<String, String>, size_t> previous;
-        for (size_t i = 0; i < old.size(); ++i) previous.emplace (std::make_pair (old[i].file.getFullPathName(), old[i].name), i);
+        // Explicit refresh also repairs same-length replacements with preserved timestamps.
+        if (! reread)
+            for (size_t i = 0; i < old.size(); ++i)
+                previous.emplace (std::make_pair (old[i].file.getFullPathName(), old[i].name), i);
         std::vector<size_t> misses;
         for (size_t i = 0; i < rows.size(); ++i)
         {
@@ -242,10 +245,14 @@ int worker (const String& name)
         };
         if (! misses.empty())
         {
-            copyAliases();
-            auto names = pack (key, rows, dup);
-            if (! names.getSize()) return partial();
-            if (! sendRows (box, names, 1)) return 6;
+            // Keep cached metadata and filters usable until the replacement is complete.
+            if (! reread || disk.getSize() == 0)
+            {
+                copyAliases();
+                auto names = pack (key, rows, dup);
+                if (! names.getSize()) return partial();
+                if (! sendRows (box, names, 1)) return 6;
+            }
             std::atomic<size_t> next { 0 };
             auto fill = [&] {
                 for (;;)
@@ -324,7 +331,7 @@ struct Client::Run : Mapping
         if (job) CloseHandle (job);
         if (process) CloseHandle (process);
     }
-    bool launch (const String& request)
+    bool launch (const String& request, bool reread)
     {
         const String name = "Local\\ErraIndex2-" + Uuid().toString();
         if (! map (name, true) || request.getNumBytesAsUTF8() >= capacity) return false;
@@ -341,7 +348,7 @@ struct Client::Run : Mapping
                                   reinterpret_cast<LPCWSTR> (&identity), &mod)
             || ! GetModuleFileNameW (mod, path, 32768)) return false;
         auto exe = File (String (path)).getSiblingFile ("ErraPresetIndex.exe");
-        std::wstring command ((exe.getFullPathName().quoted() + " " + name).toWideCharPointer());
+        std::wstring command ((exe.getFullPathName().quoted() + " " + name + (reread ? " --refresh" : "")).toWideCharPointer());
         STARTUPINFOEXW si {};
         si.StartupInfo.cb = sizeof si;
         SIZE_T size = 0;
@@ -386,7 +393,7 @@ Client::~Client()
     if (ready && ! limited) lastView() = { key, std::move (rows), std::move (duplicates) };
 }
 
-void Client::poll (bool request)
+void Client::poll (bool request, bool reread)
 {
     const auto now = Time::getMillisecondCounterHiRes();
     auto gen = P::presetLibraryGeneration();
@@ -447,7 +454,7 @@ void Client::poll (bool request)
     {
         run = std::make_unique<Run>();
         ++launches;
-        if (! run->launch (key))
+        if (! run->launch (key, reread))
         {
             run.reset();
             pending = local != nullptr;
