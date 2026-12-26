@@ -49,6 +49,60 @@ bool harmonicTailTest()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        // Issue #2. Keep five identical instruments alive, including their
+        // empty racks. An unregistered rack used to copy only the first half
+        // of every 2x block, then bypass the decimator.
+        constexpr int rate = 44100, block = 1024;
+        std::array<std::unique_ptr<ErraSynthAudioProcessor>, 5> instruments;
+        juce::MemoryBlock preset;
+        for (auto& instrument : instruments)
+        {
+            instrument = std::make_unique<ErraSynthAudioProcessor>();
+            auto& p = *instrument;
+            p.setNonRealtime (true);
+            p.setRateAndBufferSizeDetails (rate, block);
+            p.prepareToPlay (rate, block);
+            if (! preset.getSize())
+            {
+                CHECK (p.setControlValue ("oversampling", 1.f));
+                CHECK (p.setControlValue ("filter_1_on", 1.f));
+                CHECK (p.setControlValue ("filter_1_cutoff", 70.f));
+                CHECK (p.setControlValue ("filter_1_resonance", .1f));
+                CHECK (p.setControlValue ("osc_1_random_phase", 0.f));
+                p.getStateInformation (preset);
+                CHECK (preset.getSize() > 0);
+            }
+            p.setStateInformation (preset.getData(), (int) preset.getSize());
+        }
+
+        for (auto& instrument : instruments)
+        {
+            juce::AudioBuffer<float> audio (2, block);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 57, (juce::uint8) 51), 0);
+            double boundary = 0., inside = 0.;
+            float previous = 0.f;
+            for (int n = 0; n < 64; ++n)
+            {
+                audio.clear();
+                instrument->processBlock (audio, midi);
+                midi.clear();
+                for (int i = 0; i < block; ++i)
+                {
+                    const float x = audio.getSample (0, i);
+                    if (n >= 20)
+                        (i % 128 == 0 ? boundary : inside) += std::abs (x - previous);
+                    previous = x;
+                }
+            }
+            CHECK (inside > 0.01 && boundary * 127 < 2.0 * inside);
+            auto* rack = vital::findUserModuleRack (instrument->engine().getEngine());
+            CHECK (rack && rack->getSampleRate() == 2 * rate && rack->getOversampleAmount() == 2);
+            instrument->releaseResources();
+        }
+        std::puts ("PASS five simultaneous 2x instruments keep rack clocks and continuous 128-frame boundaries");
+    }
     CHECK (harmonicTailTest<TestGroup<4>>());
     CHECK (harmonicTailTest<TestGroup<8>>());
     CHECK (harmonicTailTest<vital::poly_float>());
