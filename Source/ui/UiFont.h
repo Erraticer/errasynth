@@ -100,9 +100,16 @@ namespace osui::uifont
         resources/fonts/, re-run configure (that glob has no CONFIGURE_DEPENDS),
         and add a row here.
     */
-    inline const std::array<Family, 2>& families()
+   #if JUCE_LINUX
+    inline constexpr std::size_t familyCount = 1;
+   #else
+    inline constexpr std::size_t familyCount = 2;
+   #endif
+
+    inline const std::array<Family, familyCount>& families()
     {
-        static const std::array<Family, 2> table {{
+        static const std::array<Family, familyCount> table {{
+           #if ! JUCE_LINUX
             // MiSans Latin ships ten weights; the two here are the ones the
             // editor draws with. Heavy, not Bold: MiSans's Bold is 630, which
             // reads a step lighter than the 700 every other font on the OS
@@ -113,6 +120,7 @@ namespace osui::uifont
               "MiSans, (c) 2020-2024 Beijing Xiaomi Mobile Software Co.,Ltd. "
               "See licences/MiSans-LICENSE.txt." },
 
+           #endif
             // The stock alternative: a humanist sans with a taller x-height and
             // a slightly narrower fit (124 px against MiSans's 132 for the same
             // 17-character caption at 10 px).
@@ -128,7 +136,12 @@ namespace osui::uifont
     /** The family a skin gets when it names one that is not in the table, and
         the one the interface has worn since 2026-10-17.
     */
+   #if JUCE_LINUX
+    // indexOf falls back to row zero for legacy skin IDs without editing the user's file.
+    inline constexpr const char* kDefaultId = "lato";
+   #else
     inline constexpr const char* kDefaultId = "misans";
+   #endif
 
     // ---- making a size mean the same thing in every family ------------------
     //  A JUCE font height is not the em. juce_Typeface.h:99-104 says it

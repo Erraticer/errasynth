@@ -1,0 +1,77 @@
+name: ErraSynth Ubuntu instrument pilot
+"on":
+  push:
+    branches: [ci/linux-0424-pilot]
+permissions: {}
+concurrency:
+  group: erra-linux-0424-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0424-pilot' && github.event.created == true && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_ALLOW_PROTOCOL: https
+      JOBS: '3'
+    steps:
+      - name: Prepare temporary Ubuntu runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl binutils pkg-config \
+            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
+      - name: Check public source and parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo=$(mktemp -d "$RUNNER_TEMP/pilot-src.XXXXXXXX")
+          cd "$repo"
+          git init -q
+          git remote add origin https://github.com/Erraticer/errasynth.git
+          git fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "23306125bc2b29c1dc66cf7e52ea8ebb4faa3210"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "27dae6f388e4d4e406ab078e015df92a2030a057"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime
+          test ! -e resources/models && test ! -e site
+          ! compgen -G 'resources/fonts/MiSans*' || exit 1
+          grep -Fxq 'project(ErraSynth VERSION 0.4.23)' CMakeLists.txt
+          echo "PILOT_SOURCE=$repo" >> "$GITHUB_ENV"
+      - name: Build, extract and exercise both instruments
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PILOT_SOURCE"
+          bash scripts/linux_smoke/pilot.sh "$RUNNER_TEMP" --disposable-ci
+          results=("$RUNNER_TEMP"/erra-pilot.*/runtime/portable.json)
+          [[ ${#results[@]} == 1 ]]
+          python3 -I -B - "${results[0]}" <<'PY'
+          import json, os, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          if not data["source_build_inaccessible"] or data["status"] != "passed":
+              raise RuntimeError("Missing portable test result")
+          data.update(commit=os.environ["GITHUB_SHA"], index="passed", demo="passed", kit="passed")
+          text = json.dumps(data, indent=2) + "\n"
+          (pathlib.Path(os.environ["RUNNER_TEMP"]) / "pilot-summary.json").write_text(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("```json\n" + text + "```\n")
+          print("::notice title=Portable verification::" + json.dumps(data, separators=(",", ":")))
+          PY
+      - name: Retain only test metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubuntu-instrument-test-summary
+          path: ${{ runner.temp }}/pilot-summary.json
+          if-no-files-found: error
+          retention-days: 3

@@ -79,12 +79,14 @@ void StartupCard::begin()
     agent_.setButtonText (zh_ ? facts::utf8 ("连接外部 Agent") : juce::String ("EXTERNAL AGENT"));
     continue_.setButtonText (zh_ ? facts::utf8 ("继续") : juce::String ("CONTINUE"));
 
+   #if ! JUCE_LINUX
     checker_.start ([safe = juce::Component::SafePointer<StartupCard> (this)]
                     (const update::Result& r)
                     {
                         if (safe != nullptr)
                             safe->setUpdate (r);
                     });
+   #endif
 
     repaint();
 }
@@ -118,11 +120,15 @@ void StartupCard::setUpdate (const update::Result& r)
 
 bool StartupCard::statusIsLink() const
 {
+   #if JUCE_LINUX
+    return false;
+   #else
     //  Two states are clickable and they do opposite things: a newer build opens
     //  the release page, a failed check tries again. The line says which - a hit
     //  area with no promise in its text is a button hiding as a caption.
     return update_.state == update::Result::State::newer && update_.url.isNotEmpty()
         || update_.state == update::Result::State::failed;
+   #endif
 }
 
 void StartupCard::openReleasePage()
@@ -168,7 +174,9 @@ static juce::Font faceFor (const juce::String& s, float height, bool bold)
 {
     if (needsCjkFace (s))
     {
-       #if JUCE_MAC
+       #if JUCE_LINUX
+        constexpr auto family = "Noto Sans CJK SC";
+       #elif JUCE_MAC
         constexpr auto family = "PingFang SC";
        #else
         constexpr auto family = "Microsoft YaHei";
@@ -360,6 +368,11 @@ void StartupCard::paint (juce::Graphics& g)
                 break;
 
             case update::Result::State::never:
+               #if JUCE_LINUX
+                text = zh_ ? facts::utf8 ("Linux 测试版，暂不检查更新")
+                           : juce::String ("LINUX TEST BUILD   /   UPDATES OFF");
+                break;
+               #endif
             default:
                 break;
         }

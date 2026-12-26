@@ -107,7 +107,7 @@
  #include <windows.h>
 #endif
 
-#if JUCE_MAC
+#if JUCE_MAC || JUCE_LINUX
  #include <dlfcn.h>     // dladdr - which file is this code in (erraSynthFactoryModulesDir)
 #endif
 
@@ -3162,7 +3162,9 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     // Reentrant by construction, not by luck: the seeding exchanges its own
     // once-only flag before it asks for this folder, so the inner call returns
     // immediately and the outer call then finds `dir` already resolved.
+   #if ! JUCE_LINUX
     ensureFactorySkin();
+   #endif
 
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
@@ -3250,6 +3252,20 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
                 return juce::File (juce::String (path))
                            .getParentDirectory()
                            .getChildFile ("Modules");
+        }
+#elif JUCE_LINUX
+        // The host executable is not the VST3 bundle. Only use the loaded image.
+        if (juce::JUCEApplicationBase::isStandaloneApp())
+            return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                       .getSiblingFile ("Modules");
+        Dl_info info {};
+        if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info)
+            && info.dli_fname && info.dli_fname[0] == '/')
+        {
+            const auto contents = juce::File (juce::String::fromUTF8 (info.dli_fname))
+                                      .getParentDirectory().getParentDirectory();
+            if (contents.getFileName() == "Contents")
+                return contents.getChildFile ("Resources").getChildFile ("Modules");
         }
 #elif JUCE_MAC
         // dladdr is the macOS answer to GetModuleHandleEx: hand it an address

@@ -9,6 +9,7 @@
 // wave_frame/on), amp envelope, sub -> osc 3, filter 1, master routing.
 // Not yet: FX mapping, LFO shapes, warp modes, mod matrix (phase 2).
 
+#include <algorithm>
 #include "FxpImporter.h"
 #include "SerumTables.h"
 #include "FxpVitalFilter.h"
@@ -191,7 +192,7 @@ namespace fxp2vital
         constexpr int kFrame = 2048;
         juce::int64 total = r->lengthInSamples;
         if (total < kFrame) return false;
-        int frames = (int)juce::jmin<juce::int64>(total / kFrame, 256);
+        int frames = (int)std::min<juce::int64>(total / kFrame, 256);
 
         json keyframes = json::array();
         std::vector<float> frame(kFrame);
@@ -268,7 +269,7 @@ namespace fxp2vital
     inline bool sampleReaderToJson(juce::AudioFormatReader& reader, const juce::String& name, json& out)
     {
         // samples are inlined as PCM, so a huge file would bloat the state
-        const int total = (int)juce::jmin<juce::int64>(reader.lengthInSamples, 1 << 22);
+        const int total = (int)std::min<juce::int64>(reader.lengthInSamples, 1 << 22);
         if (total <= 0) return false;
 
         juce::AudioBuffer<float> buf(juce::jmax(1, (int)reader.numChannels), total);

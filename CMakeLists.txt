@@ -3,6 +3,11 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_CXX_STANDARD 17)
 project(ErraSynth VERSION 0.4.23)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Static DSP archives and BinaryData also feed the VST3 shared object.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
 endif()
@@ -190,7 +195,9 @@ add_subdirectory("${ERRA_JUCE_DIR}" JUCE)
 set(ERRA_PLUGIN_FORMATS VST3 AU Standalone)
 set(ERRA_VST2_ENABLED OFF)   # macOS: no VST2 by design; Windows sets it below
 
-if(NOT APPLE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(ERRA_PLUGIN_FORMATS Standalone VST3)
+elseif(NOT APPLE)
     # ---- VST2 SDK (for the plain-.dll build) ----
     # JUCE stopped bundling the VST2 interface headers in 5.4.0 and Steinberg no longer
     # licenses VST2, so they are vendored under third_party/vst2sdk/ instead.  That call
@@ -249,6 +256,19 @@ juce_add_plugin(ErraSynth
     # the editor palette, so it can follow the colours if they move.
     ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
 )
+
+# Keep the command and UI available, but never load Windows ONNX binaries on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(ERRA_TRANSCRIBE_SOURCES Source/Transcribe/TranscribeLinux.cpp)
+else()
+    set(ERRA_TRANSCRIBE_SOURCES
+        Source/Transcribe/OrtRuntime.cpp
+        Source/Transcribe/OrtSession.cpp
+        Source/Transcribe/TranscribePaths.cpp
+        Source/Transcribe/BasicPitch.cpp
+        Source/Transcribe/NoteDecoder.cpp
+        Source/Transcribe/TranscribeEngine.cpp)
+endif()
 
 # ---- the application layer, as a list ----------------------------------------
 # Written as a variable because there are two products sharing it now: ErraSynth
@@ -344,12 +364,7 @@ set(ERRA_APP_SOURCES
     #
     # The engine itself (audio -> posteriorgrams -> notes) lands here in P1; the
     # plan and its acceptance criteria are in _notes/docs/TRANSCRIBE_PLAN.md.
-    Source/Transcribe/OrtRuntime.cpp
-    Source/Transcribe/OrtSession.cpp
-    Source/Transcribe/TranscribePaths.cpp
-    Source/Transcribe/BasicPitch.cpp
-    Source/Transcribe/NoteDecoder.cpp
-    Source/Transcribe/TranscribeEngine.cpp
+    ${ERRA_TRANSCRIBE_SOURCES}
 
     # "Which step of teardown froze the host".  Its own translation unit for
     # exactly the reason two lines up, and this one was learned by breaking the
@@ -601,6 +616,28 @@ file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Do not embed arbitrary local fonts or presets in the Linux pilot.
+    list(FILTER ERRA_SYNTH_RESOURCES EXCLUDE REGEX "/resources/(fonts|presets)/")
+    # Upstream paths.h requires all four symbol names even with the stock UI off.
+    # Use equal-size neutral shapes instead of embedding its brand artwork.
+    list(FILTER ERRA_SYNTH_RESOURCES EXCLUDE REGEX "/resources/icons/vital_")
+    foreach(icon vital_ring vital_v vital_word vital_word_ring)
+        set(shape "${CMAKE_CURRENT_BINARY_DIR}/pilot-icons/${icon}.svg")
+        file(WRITE "${shape}" [=[<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M2 2h4v4H2Z"/></svg>]=])
+        list(APPEND ERRA_SYNTH_RESOURCES "${shape}")
+    endforeach()
+    foreach(face Lato-Regular.ttf Lato-Bold.ttf Lato-Light.ttf Montserrat-Light.otf
+                 Montserrat-Regular.ttf DroidSansMono.ttf OFL.txt Apache-2.0.txt)
+        list(APPEND ERRA_SYNTH_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/${face}")
+    endforeach()
+    list(APPEND ERRA_SYNTH_RESOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/Default.errasynth"
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Graphite.erratheme"
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Mist.erratheme"
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Porcelain.erratheme")
+endif()
 
 # ---- the AI agent's knowledge: its persona and the documents it can load ----
 #
@@ -907,6 +944,10 @@ endif()
 # module subdirectory has to be added explicitly because JUCE includes its own
 # headers as <juce_core/juce_core.h>, resolved relative to the modules/ root.
 set(JUCE_MODULE_DIRS)
+set(ERRA_MODULE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(ERRA_MODULE_ROOT "${ERRA_JUCE_DIR}/modules")
+endif()
 foreach(m IN ITEMS
         juce_audio_basics juce_audio_devices juce_audio_formats
         juce_audio_processors juce_audio_utils juce_core juce_data_structures
@@ -917,10 +958,10 @@ foreach(m IN ITEMS
         # by it (see the note on erra_add_engine_library's module defines).
         juce_animation)
     if(TARGET ${m})
-        list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules/$m")
+        list(APPEND JUCE_MODULE_DIRS "${ERRA_MODULE_ROOT}/${m}")
     endif()
 endforeach()
-list(APPEND JUCE_MODULE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE/modules")
+list(APPEND JUCE_MODULE_DIRS "${ERRA_MODULE_ROOT}")
 
 function(erra_add_engine_library name link_with)
     # ENGINE_HEADER <dir> picks which sound_engine.h this archive's translation
@@ -935,6 +976,10 @@ function(erra_add_engine_library name link_with)
         set(_engine_header "${ERRA_SYNTH_ENGINE_HEADER}")
     endif()
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND name STREQUAL "ErraSynthEngine")
+        # ELF linkers must not resolve the instrument to the FX SoundEngine.
+        list(REMOVE_ITEM ARG_UNPARSED_ARGUMENTS "${VITAL_SRC}/src/synthesis/effects_engine/sound_engine.cpp")
+    endif()
     add_library(${name} STATIC ${ARG_UNPARSED_ARGUMENTS})
     target_include_directories(${name} PRIVATE
         ${_engine_header}
@@ -1236,7 +1281,22 @@ target_link_libraries(ErraSynth
 # WASMTIME_FEATURE_CRANELIFT and WASMTIME_FEATURE_WINCH, so wasmtime_module_new is
 # compiled out entirely (module.h gates it on WASMTIME_FEATURE_COMPILER) and no
 # module can ever be loaded.  Measured, not assumed.
-set(ERRA_WASMTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wasmtime")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(ERRA_WASMTIME_DIR "" CACHE PATH "Extracted Wasmtime 49.0.1 Linux x86_64 C API")
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The Linux first build requires x86_64")
+    endif()
+    if(NOT EXISTS "${ERRA_WASMTIME_DIR}/include/wasmtime.h" OR NOT EXISTS "${ERRA_WASMTIME_DIR}/lib/libwasmtime.a")
+        message(FATAL_ERROR "Linux requires the static Wasmtime C API. Run scripts/linux_first.py")
+    endif()
+    find_package(Threads REQUIRED)
+    # The release also contains a .so. Do not let find_library or a stale cache select it.
+    set(ERRA_WASMTIME_LIB "${ERRA_WASMTIME_DIR}/lib/libwasmtime.a" Threads::Threads ${CMAKE_DL_LIBS} m)
+    set(ERRA_ORT_INCLUDE "")
+else()
+    set(ERRA_WASMTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wasmtime")
+    set(ERRA_ORT_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include")
+endif()
 
 # The file name differs by platform, and naming it in the error below saves a
 # round of guessing: Windows takes wasmtime.lib (the x86_64-windows C API
@@ -1247,8 +1307,10 @@ else()
     set(ERRA_WASMTIME_FILE "libwasmtime.a")
 endif()
 
-find_library(ERRA_WASMTIME_LIB NAMES wasmtime
-             PATHS "${ERRA_WASMTIME_DIR}/lib" NO_DEFAULT_PATH)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_library(ERRA_WASMTIME_LIB NAMES wasmtime
+                 PATHS "${ERRA_WASMTIME_DIR}/lib" NO_DEFAULT_PATH)
+endif()
 
 if(NOT ERRA_WASMTIME_LIB)
     message(FATAL_ERROR
@@ -1260,7 +1322,7 @@ endif()
 target_include_directories(ErraSynth PRIVATE
     "${ERRA_WASMTIME_DIR}/include"
     # The ONNX Runtime C API header only; the DLL is loaded at run time.
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include"
+    ${ERRA_ORT_INCLUDE}
     # wasm_module_chain.h / UserModulesPage.h include these flat
     Source/usermod)
 
@@ -1331,6 +1393,7 @@ add_dependencies(ErraSynth ErraSynthAgentDocs)
 # The model copy is guarded on existence rather than on a variable so P1 can drop
 # resources/models/basic_pitch.onnx in without touching this file. Nothing is
 # copied today, because nothing is there yet.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 set(ERRA_TRANSCRIBE_MODELS "${CMAKE_CURRENT_SOURCE_DIR}/resources/models")
 set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
 set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
@@ -1355,6 +1418,7 @@ foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
         endif ()
     endif ()
 endforeach ()
+endif()
 
 # ---- ErraSynth FX: the effect-only product (P1) ------------------------------
 # The second product shares Source/ with the synth: same processor, same editor,
@@ -1449,7 +1513,7 @@ if(ERRA_FX_PLUGIN)
         ${JUCE_MODULE_DIRS}
         "$<TARGET_PROPERTY:ErraSynthBinaryData,INTERFACE_INCLUDE_DIRECTORIES>"
         "${ERRA_WASMTIME_DIR}/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include"
+        ${ERRA_ORT_INCLUDE}
         # erra_build_stamp.h - written at configure time, read by the SETUP
         # page's diagnostics and by nothing else the compiler needs.
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -1567,6 +1631,10 @@ function(erra_processor_probe name source)
         "$<TARGET_PROPERTY:ErraSynth,COMPILE_DEFINITIONS>")
     target_compile_options(${name} PRIVATE ${ERRA_SYNTH_LAYER_OPTIONS})
 endfunction()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    erra_processor_probe(ErraLiveDemoTest tools/live_demo_test.cpp)
+    erra_processor_probe(ErraLinuxIndex scripts/linux_smoke/index.cpp)
+endif()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
 erra_processor_probe(ErraBankReviewProbe tools/serum2_review_probe.cpp)
