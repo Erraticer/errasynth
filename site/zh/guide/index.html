@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ErraSynth 入门 · 波表合成器试听、预设与 AI 调音</title>
-<meta name="description" content="试听并下载两个仅起音不同的 ErraSynth 预设。了解如何手动调节包络、配置内置 AI 或通过 Agent Bridge 与 MCP 接入外部助手。">
+<title>ErraSynth 快速入门 · 在 ROLL 里试听音色</title>
+<meta name="description" content="在 Windows 版 ErraSynth 中载入 Sessions 音色，试听内嵌 MIDI，试用 Tidefold 和 Tide Teeth，再了解手动调音和 Agent Bridge。">
 <link rel="canonical" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
-<meta property="og:title" content="ErraSynth 入门 · 波表合成器试听、预设与 AI 调音">
-<meta property="og:description" content="试听并下载两个仅起音不同的 ErraSynth 预设。了解如何手动调节包络、配置内置 AI 或通过 Agent Bridge 与 MCP 接入外部助手。">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:title" content="ErraSynth 快速入门 · 在 ROLL 里试听音色">
+<meta property="og:description" content="在 Windows 版 ErraSynth 中载入 Sessions 音色，试听内嵌 MIDI，试用 Tidefold 和 Tide Teeth，再了解手动调音和 Agent Bridge。">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.23-86f403e">
 <meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=415c">
@@ -25,19 +25,30 @@
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · 快速入门</div>
-  <h1>同一个音，两种起音</h1>
+  <h1 id="roll-demo">在 ROLL 里试听音色</h1>
+  <p class="lead">安装 Windows 合成器时，保留默认勾选的 Sessions 音色库。在 <strong style="white-space:nowrap">PRESETS</strong> 选一个自带音色，打开 <strong style="white-space:nowrap">ROLL → DEMO</strong>，点 <strong style="white-space:nowrap">PREVIEW</strong> 试听。</p>
+  <section class="copy" id="demo-transport">
+    <h2>独立试听</h2>
+    <div><p>新工程里，宿主走带不会触发示例，短循环也不会截断乐句。两边可以同时发声。想单听示例，先暂停宿主。旧工程沿用原设置。</p><p>把 MIDI 拖进宿主，或点 <strong style="white-space:nowrap">PROJECT</strong> 编辑自己的音符。</p></div>
+  </section>
+  <section class="copy" id="new-modules">
+    <h2>两个新模块</h2>
+    <div><p>在 <strong style="white-space:nowrap">MODULES → Available</strong> 里选 Tidefold，查看高、中、低三段的输入电平和增益变化。选 tide_teeth 打开 Tide Teeth，对比滤波前后的频谱。</p><p>要保留模块机架，请保存宿主工程并保留模块文件夹。单个音色文件不含机架。</p></div>
+  </section>
+  <details id="attack" style="margin-top:clamp(24px,4vw,42px)"><summary>练习 · 调整起音时间</summary>
+  <h2>同一个音，两种起音</h2>
   <p class="lead">听听按下琴键的一瞬间。A 几乎立刻发声，B 用 120 毫秒渐入。两次使用相同的振荡器、音高和力度，只改变音量包络的起音时间。</p>
   <div class="pair">
     <section>
       <h2>A · 0.5 ms</h2>
       <img src="/assets/attack/default.svg" width="400" height="100" alt="前 250 毫秒的峰值包络">
-      <audio controls preload="metadata" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
+      <audio controls preload="none" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
       <a href="/assets/attack/default.errasynth" download>↓ 下载预设 · default.errasynth</a>
     </section>
     <section>
       <h2>B · 120 ms</h2>
       <img src="/assets/attack/soft.svg" width="400" height="100" alt="前 250 毫秒的峰值包络">
-      <audio controls preload="metadata" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
+      <audio controls preload="none" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
       <a href="/assets/attack/soft.errasynth" download>↓ 下载预设 · soft.errasynth</a>
     </section>
   </div>
@@ -49,6 +60,7 @@
       <p>选中 <strong>ENV 1</strong>，将 <strong>ATTACK</strong> 调到 120 ms，再按同一个键。试试 400 ms，渐入感会更明显。手动演奏和编辑无需 AI 账号。</p>
     </div>
   </section>
+  </details>
   <section class="copy">
     <h2>交给 AI 调整</h2>
     <div>

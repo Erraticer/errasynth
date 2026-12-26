@@ -12,7 +12,7 @@
 <meta property="og:title" content="{{PRODUCT}} · 开源波表合成器">
 <meta property="og:description" content="三个波表振荡器，十种效果器，支持脚本和 AI 控制。">
 <meta property="og:url" content="{{SITE_URL}}/">
-<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v=416release">
+<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v={{VERSION}}-{{COMMIT}}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -20,6 +20,7 @@
 <script defer src="assets/studio.js?v=home1"></script>
 <script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
 <script defer src="assets/showcase/01/player.js?v=home1"></script>
+<style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
 </head>
 <body id="top">
 <header><div class="wrap bar">
@@ -41,7 +42,7 @@
     <div class="intro">
       <div class="eyebrow"><i></i><span data-zh="免费开源 · 波表合成器">Free &amp; open-source synth</span></div>
       <h1>{{PRODUCT}}</h1>
-      <p data-zh="三个波表振荡器，十种效果器。亲手调音，或用 AI 和脚本控制 {{CONTROLS}} 个参数。">Three wavetable oscillators. Ten effects. Control {{CONTROLS}} parameters by hand, with scripts or with AI.</p>
+      <p data-zh="三个波表振荡器，十种效果器。Windows 版可选装 420 个自带 MIDI 乐句的音色。">Three wavetable oscillators and ten effects. The Windows synth includes 420 optional presets with MIDI phrases.</p>
       <div class="actions"><a class="primary" href="#download"><span data-zh="免费下载">Free download</span> <span aria-hidden="true">↓</span></a>
       <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听 ↓">Listen ↓</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
@@ -185,6 +186,7 @@
         </select>
       </div>
     </div>
+    <div class="safety" id="windows-presets"><span data-zh="合成器默认勾选 420 个 Sessions 音色，保留已有的同名文件。">The synth installer selects all 420 Sessions presets by default and keeps existing files.</span> <span data-zh="FX 不含这套音色。">FX does not install Sessions.</span> <a lang="zh-Hans" href="/zh/guide/">试听指南 →</a><a lang="en" href="/guide/">Preview guide →</a></div>
     <div class="packages">
       <article>
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
@@ -209,17 +211,22 @@
       <ol>
         <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
         <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
-        <li><p data-zh="首次安装默认全选。合成器包含 Agent Bridge 和当前用户 Skill 注册，均可取消。FL Studio 建议为所有用户安装，完成后重新扫描 VST3。">All components are selected on first install. You can opt out of the instrument’s Agent Bridge and per-user skill registration. For FL Studio, install for all users and rescan VST3.</p></li>
+        <li><p data-zh="合成器包含 Agent Bridge 和当前用户 Skill 注册，均可取消。FL Studio 建议为所有用户安装，完成后重新扫描 VST3。">You can opt out of the instrument’s Agent Bridge and per-user skill registration. For FL Studio, install for all users and rescan VST3.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
+        <li id="first-demo"><p data-zh="在 PRESETS 选一个 Sessions 音色，打开 ROLL → DEMO，点 PREVIEW 试听。">Load a Sessions preset in PRESETS, open ROLL → DEMO and click PREVIEW to hear its MIDI phrase.</p></li>
       </ol>
+      <p id="sessions-import"><span data-zh="若已勾选 Sessions 但导入未完成，请用目标账户以普通权限运行安装目录下的">If the selected Sessions library did not import, sign in as the intended user and run this file without elevation from the install folder</span> <samp>Sessions\AddSessions.exe</samp></p>
       <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
       <strong>SHA-256</strong>
       <p>{{INSTALLER_NAME}}<br><code>{{INSTALLER_SHA256}}</code></p>
       <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
     </details>
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
-      <p data-zh="多个实例载入相同的多分区采样时，ErraSynth 现在可以复用播放缓冲，减少内存占用。每条轨道的键位、增益、裁切和调制仍可独立调整。">Instances in the same host process can now reuse identical multi-zone sample buffers to save memory. Each track keeps its own key map, gain, trims and modulation.</p>
-      <p data-zh="工程仍然内嵌采样。Serum 2 默认导入范围保持不变，大型采样组扩展仍需手动开启。">Projects still embed their samples. Standard Serum 2 import limits are unchanged. Larger sample banks remain opt-in.</p>
+      <p data-zh="新工程中，示例乐句只在点 PREVIEW 后播放，不跟随宿主走带或循环。旧工程沿用原设置。">In new projects, click PREVIEW to play a demo independently of DAW playback and looping. Existing projects keep their settings.</p>
+      <p data-zh="MODULES 新增 Tidefold 和 Tide Teeth，分别显示三段动态变化和滤波前后的频谱。">MODULES adds Tidefold with three-band dynamics meters and Tide Teeth with overlaid input and output spectra.</p>
+      <p data-zh="TRANSCRIBE 支持按起音、停顿、网格或手动打点切片。SAMPLE 可逐音区微调音高和声像。">Slice by transient, phrase, grid or manual tap in TRANSCRIBE. Adjust pitch and pan per zone in SAMPLE.</p>
+      <p data-zh="AI 页可在本地对比 OSC 1 的三种变化。皮肤编辑器新增平面和立体控件。">Compare three OSC 1 variations locally on the AI page. The skin editor now offers flat and raised controls.</p>
+      <p data-zh="修复一种多实例杂音，改善中文路径下的模块加载。MPE 上下区主通道的延音踏板现在对区内音符生效。升级前请备份旧工程，检查踏板自动化。">Fixed a source of noise with multiple instances and improved module loading from non-ASCII paths. Sustain on either MPE master channel now applies to its zone. Back up older projects and check pedal automation.</p>
       <a href="{{RELEASE_URL}}" data-zh="完整更新日志 ↗">Full release notes ↗</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>

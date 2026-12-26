@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ErraSynth quick start · Hear and edit a synth preset</title>
-<meta name="description" content="Compare two editable ErraSynth patches. Try the same attack edit manually, with the built-in AI or through Agent Bridge and MCP.">
+<title>ErraSynth quick start · Preview a preset in ROLL</title>
+<meta name="description" content="Preview embedded MIDI in ErraSynth Sessions presets on Windows and try Tidefold and Tide Teeth. Explore manual editing and Agent Bridge.">
 <link rel="canonical" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
-<meta property="og:title" content="ErraSynth quick start · Hear and edit a synth preset">
-<meta property="og:description" content="Compare two editable ErraSynth patches. Try the same attack edit manually, with the built-in AI or through Agent Bridge and MCP.">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png">
+<meta property="og:title" content="ErraSynth quick start · Preview a preset in ROLL">
+<meta property="og:description" content="Preview embedded MIDI in ErraSynth Sessions presets on Windows and try Tidefold and Tide Teeth. Explore manual editing and Agent Bridge.">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.23-86f403e">
 <meta property="og:url" content="https://errasynth.pages.dev/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=415c">
@@ -25,19 +25,30 @@
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · QUICK START</div>
-  <h1>One note, two attacks</h1>
+  <h1 id="roll-demo">Preview a preset in ROLL</h1>
+  <p class="lead">Leave Sessions selected when installing the Windows synth. Load a Sessions preset in <strong style="white-space:nowrap">PRESETS</strong>, open <strong style="white-space:nowrap">ROLL → DEMO</strong> and click <strong style="white-space:nowrap">PREVIEW</strong> to hear its MIDI phrase.</p>
+  <section class="copy" id="demo-transport">
+    <h2>DAW playback</h2>
+    <div><p>In new projects, starting your DAW won’t start the demo, and short loops won’t cut it off. Both can sound together. Pause the DAW to hear just the demo. Existing projects keep their settings.</p><p>Drag the MIDI into your DAW or choose <strong style="white-space:nowrap">PROJECT</strong> to edit your own notes.</p></div>
+  </section>
+  <section class="copy" id="new-modules">
+    <h2>Two new modules</h2>
+    <div><p>In <strong style="white-space:nowrap">MODULES → Available</strong>, choose Tidefold to see input levels and gain changes across three bands. Choose tide_teeth to open Tide Teeth and compare the input and output spectra.</p><p>Save the DAW project and keep the module folders to recall the rack. Individual presets don’t store it.</p></div>
+  </section>
+  <details id="attack" style="margin-top:clamp(24px,4vw,42px)"><summary>Exercise · Adjust the attack</summary>
+  <h2>One note, two attacks</h2>
   <p class="lead">Listen for the first instant of each note. A starts almost immediately. B takes 120 milliseconds to reach full level. Both use the same oscillator, pitch and velocity.</p>
   <div class="pair">
     <section>
       <h2>A · 0.5 ms</h2>
       <img src="/assets/attack/default.svg" width="400" height="100" alt="Peak amplitude in the first 250 ms">
-      <audio controls preload="metadata" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
+      <audio controls preload="none" aria-label="A · 0.5 ms" src="/assets/attack/default.wav"></audio>
       <a href="/assets/attack/default.errasynth" download>↓ Download preset · default.errasynth</a>
     </section>
     <section>
       <h2>B · 120 ms</h2>
       <img src="/assets/attack/soft.svg" width="400" height="100" alt="Peak amplitude in the first 250 ms">
-      <audio controls preload="metadata" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
+      <audio controls preload="none" aria-label="B · 120 ms" src="/assets/attack/soft.wav"></audio>
       <a href="/assets/attack/soft.errasynth" download>↓ Download preset · soft.errasynth</a>
     </section>
   </div>
@@ -49,6 +60,7 @@
       <p>Select <strong>ENV 1</strong>, raise <strong>ATTACK</strong> to 120 ms and play the same key. Try 400 ms for a more gradual swell. You can play and edit without an AI account.</p>
     </div>
   </section>
+  </details>
   <section class="copy">
     <h2>Ask an Agent</h2>
     <div>

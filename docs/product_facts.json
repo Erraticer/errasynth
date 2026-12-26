@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2026-12-25。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
+  "_comment": "Windows 版本与发布渠道核对于 2026-12-26。其余功能条目保留历史核对日期，发布信息以 site/facts.json 为准。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.21",
+    "version": "0.4.23",
     "development_version": "0.4.23",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
     "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.21"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23"
   },
 
   "platforms": {
@@ -27,6 +27,7 @@
       "versions": "Windows 10 / 11 (x64)",
       "formats": ["Standalone", "VST3", "VST2"],
       "status": "公开下载",
+      "sessions": {"presets": 420, "embedded_midi": true, "instrument_default": true, "fx_included": false, "preserve_existing": true},
       "compatibility_note": "0.4.16 修复了 Windows 10 LTSB 2016 上线程名接口可能导致独立版启动或插件加载失败的问题，尚未在该系统真机验证。"
     },
     "macos": {
@@ -238,6 +239,6 @@
   "links": {
     "site": "https://errasynth.pages.dev",
     "beta_group": "QQ 群（群号以群公告为准）",
-    "source": "公开发布时随 GPLv3 §6 一并提供；目前没有公开仓库地址"
+    "source": "https://github.com/Erraticer/errasynth"
   }
 }
