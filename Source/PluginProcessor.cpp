@@ -3794,16 +3794,14 @@ namespace
         juce::int64 modifiedMs = 0;
     };
 
-    //  Forward slashes, lower case.  The two paths being compared come from
-    //  different places - a root as the settings or the default spelled it, a
-    //  link target as the filesystem resolved it - and on Windows one side is
-    //  '\' while the other may not be.  Comparing without folding them is the
-    //  same mistake that made every '..' climb look like an escape in the
-    //  wavetable resolver, where Python could not see it and the real machine
-    //  could.
+    // Preserve distinct native names on case-sensitive volumes.
     juce::String canonicalPath (const juce::File& f)
     {
+       #if JUCE_MAC || JUCE_LINUX
+        return f.getFullPathName();
+       #else
         return f.getFullPathName().replaceCharacter ('\\', '/').toLowerCase();
+       #endif
     }
 
     //  File::getRelativePathFrom() parses both paths and walks their parent
@@ -3818,7 +3816,11 @@ namespace
         const auto full = file.getFullPathName();
         const auto rootFull = root.getFullPathName();
 
+       #if JUCE_MAC || JUCE_LINUX
+        if (! full.startsWith (rootFull + "/"))
+       #else
         if (! full.startsWithIgnoreCase (rootFull))
+       #endif
             return file.getRelativePathFrom (root);      // not under it: ask properly
 
         auto rest = full.substring (rootFull.length());
@@ -3970,7 +3972,11 @@ namespace
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth")
+                  #if JUCE_MAC || JUCE_LINUX
+                   .getChildFile ("fxp-meta-exact.json");
+                  #else
                    .getChildFile ("fxp-meta.json");
+                  #endif
     }
 
     // Serialize cache-file access across simultaneous library requests.
