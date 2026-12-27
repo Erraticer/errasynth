@@ -123,27 +123,8 @@ def native_intel():
 
     require(query('machdep.cpu.vendor') == 'GenuineIntel' and query('sysctl.proc_translated') != '1'
             and query('hw.optional.arm64') != '1', 'Cannot verify native Intel hardware')
-    for tool in ('git', 'bash', 'curl', 'python3', 'cmake', 'ninja', 'xcrun', 'lipo'):
+    for tool in ('git', 'bash', 'curl', 'python3', 'cmake', 'ninja', 'xcrun', 'lipo', 'codesign'):
         require(shutil.which(tool), 'Missing ' + tool)
-
-
-def check_build(work):
-    report = work / 'report'
-    summary = json.loads((report / 'summary.json').read_bytes())
-    require(summary['result'] == 'passed' and summary['manifest_sha256'] == LOCK
-            and summary['machine'] == 'x86_64' and summary['architectures'] == ['x86_64']
-            and all(summary['stages'][k] == 'passed' for k in ('source', 'simd', 'dependency', 'configure', 'build', 'probes'))
-            and summary['stages']['staging'] == 'not_run', 'Incomplete Intel build')
-    for name, markers in [('build', ['x86_64 SSE2', 'four-lane multiply/add PASS']),
-                          ('live-demo', ['PASS MPE upper master index 15 and independent member bend', 'PASS live demo'])]:
-        lines = (report / (name + '.log')).read_text(encoding='utf8', errors='replace').splitlines()
-        for marker in markers:
-            require(lines.count(marker) == 1, 'Missing or duplicate ' + marker)
-            print(marker)
-    app = work / 'build/ErraSynth_artefacts/Release/Standalone/ErraSynth.app/Contents/MacOS/ErraSynth'
-    require(app.is_file() and not app.is_symlink() and sp.check_output(['lipo', '-archs', app]).split() == [b'x86_64'],
-            'Wrong standalone architecture')
-    print('PASS Intel Standalone SHA256', sha(app.read_bytes()))
 
 
 def main():
@@ -158,22 +139,27 @@ def main():
     if not cache:
         native_intel()
     with tempfile.TemporaryDirectory(prefix='erra-intel-') as tmp:
+        home = Path(tmp) / 'home'
+        home.mkdir()
+        os.environ.update(HOME=str(home), CFFIXED_USER_HOME=str(home), XDG_CACHE_HOME=str(home / 'cache'),
+                          XDG_CONFIG_HOME=str(home / 'config'), TMPDIR=tmp, TMP=tmp, TEMP=tmp)
         kit = prepare(Path(tmp), cache)
-        flags = ['--verify'] if cache else ['--build-only', '--jobs', '2', '--live-demo']
-        print('Running', *flags, flush=True)
-        proc = sp.run(['bash', 'build-macos.sh', *flags], cwd=kit, stdout=sp.DEVNULL, stderr=sp.STDOUT)
-        work, = (kit / 'runs').glob('mac-*')
-        summary = json.loads((work / 'report/summary.json').read_bytes())
-        require(proc.returncode == 0 and summary['result'] == 'passed',
-                'Mac step failed at ' + str(summary.get('failed_stage', 'bootstrap')))
         if cache:
+            proc = sp.run(['bash', 'build-macos.sh', '--verify'], cwd=kit, stdout=sp.DEVNULL, stderr=sp.STDOUT)
+            reports = list((kit / 'runs').glob('mac-*/report/summary.json'))
+            require(proc.returncode == 0 and len(reports) == 1
+                    and json.loads(reports[0].read_bytes())['result'] == 'passed', 'Offline source check failed')
             print('PASS offline source verification')
-        else:
-            check_build(work)
+            return
+
+        sys.path.insert(0, str(SOURCE / 'scripts/mac_intel_host'))
+        import acceptance
+        acceptance.run(kit, LOCK)
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, sp.SubprocessError, ValueError, KeyError, tarfile.TarError) as exc:
-        raise SystemExit('Intel preparation failed: ' + type(exc).__name__) from None
+    except Exception as exc:
+        # Never echo commands, tool output, credentials or paths in a traceback.
+        raise SystemExit('Intel check failed: ' + type(exc).__name__) from None

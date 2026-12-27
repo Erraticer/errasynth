@@ -30,7 +30,7 @@ jobs:
             !/third_party/onnxruntime/lib/
             !/resources/models/
             !/resources/fonts/MiSans*
-      - name: Check inputs and run native Intel Standalone and live demo smoke
+      - name: Verify six native Intel bundles and render both VST3s offline
         shell: bash
         run: |
           set -euo pipefail
@@ -39,5 +39,7 @@ jobs:
           test "$GITHUB_REPOSITORY" = Erraticer/errasynth
           test "$GITHUB_REF" = refs/heads/ci/macos-0425-intel
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = X64
           test "$(uname -sm)" = 'Darwin x86_64'
           python3 -I -B -u scripts/mac_intel_ci.py --build-only
