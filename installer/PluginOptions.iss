@@ -37,8 +37,8 @@ english.NeedFormat=Select the standalone app or VST3.
 chinesesimplified.NeedFormat=请至少选择独立版或 VST3。
 english.LegacyOverlap=The destination overlaps a previous VST2 folder. Choose a separate folder.
 chinesesimplified.LegacyOverlap=目标与原有 VST2 目录重叠，请选择独立目录。
-english.LegacyNotice=This installer does not include VST2. Keep the old folder for existing projects. Earlier files may remain after uninstall.
-chinesesimplified.LegacyNotice=本安装包不含 VST2。请为旧工程保留原目录。卸载后旧版文件可能保留。
+english.LegacyNotice=This installer does not include VST2. Keep the old folder for existing projects. Earlier files may remain after uninstall.%nKeep its scan path. To uninstall, use the current entry in Windows Settings > Apps. Do not run old unins*.exe files in the installation folder. They may remove existing plug-ins.
+chinesesimplified.LegacyNotice=本安装包不含 VST2。请为旧工程保留原目录。卸载后旧版文件可能保留。%n请保留宿主扫描路径。卸载请从 Windows 设置中的“应用”选择当前版本。请勿运行安装目录遗留的 unins*.exe，以免误删插件。
 #endif
 english.Vst3Caution=Some hosts may miss per-user VST3 plug-ins. For FL Studio, use all-users setup (/ALLUSERS).
 chinesesimplified.Vst3Caution=部分宿主可能找不到当前用户的 VST3。使用 FL Studio 时建议为所有用户安装（/ALLUSERS）。

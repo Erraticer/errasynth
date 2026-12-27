@@ -69,6 +69,11 @@ ErraSynth FX — 已安装
 
 卸载
 ----
+请在 Windows 设置的“应用”中选择 ErraSynth FX 的当前版本。
+请勿运行安装根目录遗留的 unins*.exe。旧卸载记录可能包含仍在使用的
+独立程序、VST3 和旧 VST2。请保留旧 VST2 的完整目录及宿主扫描路径。
+若找不到对应版本或有多个安装范围，请先核对产品、版本和安装范围。
+
 "卸载 ErraSynth FX" 会删除程序和它装的插件，不会碰 Documents\ErraSynth、
 %APPDATA%\ErraSynth，也不会碰合成器。
 

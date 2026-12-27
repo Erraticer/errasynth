@@ -117,6 +117,12 @@ presets, skins or skills. Back up your library and settings before upgrading.
 
 Uninstalling
 ------------
+Use Windows Settings > Apps and select the current version of ErraSynth.
+Do not run old unins*.exe files left in the installation root. Their logs may
+include the current standalone app, VST3 and legacy VST2. Keep the entire VST2
+folder and host scan path. If the entry is missing or duplicated, check the
+product, version and installation scope before proceeding.
+
 Uninstalling removes the app and the plug-ins, and deliberately leaves
 Documents\ErraSynth and %APPDATA%\ErraSynth alone - those two hold your
 material, not ours. Delete them yourself if you really want them gone.

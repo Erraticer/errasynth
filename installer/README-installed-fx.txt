@@ -78,6 +78,12 @@ currently loaded. Then rescan in the host.
 
 Uninstalling
 ------------
+Use Windows Settings > Apps and select the current version of ErraSynth FX.
+Do not run old unins*.exe files left in the installation root. Their logs may
+include the current standalone app, VST3 and legacy VST2. Keep the entire VST2
+folder and host scan path. If the entry is missing or duplicated, check the
+product, version and installation scope before proceeding.
+
 "Uninstall ErraSynth FX" removes the program and the plug-ins it installed. It
 does not touch Documents\ErraSynth or %APPDATA%\ErraSynth, and it does not touch
 the synth.
