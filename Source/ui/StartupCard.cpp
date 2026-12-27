@@ -340,6 +340,14 @@ void StartupCard::paint (juce::Graphics& g)
                 dot = osui::kBodyText;
                 break;
 
+           #if JUCE_WINDOWS
+            case update::Result::State::localAhead:
+                text = zh_ ? facts::utf8 ("本机版本高于正式版")
+                           : juce::String ("THIS BUILD IS NEWER THAN THE PUBLISHED RELEASE");
+                dot = osui::kBodyText;
+                break;
+           #endif
+
             case update::Result::State::newer:
                 text = zh_ ? "v" + update_.version + facts::utf8 (" 有新版本 - 点击打开发布页")
                            : "v" + update_.version + " IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE";

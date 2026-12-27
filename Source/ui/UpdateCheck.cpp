@@ -1,6 +1,7 @@
 #include "UpdateCheck.h"
 
 #include <juce_events/juce_events.h>
+#include <limits>
 
 namespace osui
 {
@@ -202,15 +203,33 @@ namespace
     ProxyGuess probeWindowsProxy() { return {}; }
 #endif
 
+   #if JUCE_WINDOWS
+    // Stable Windows releases use three numbers, optionally a fourth revision.
+    // Validate before the permissive comparison can discard a channel suffix.
+    bool stableVersion (juce::String v)
+    {
+        v = v.trim();
+        if (v.startsWithIgnoreCase ("v"))
+            v = v.substring (1);
+
+        const auto parts = juce::StringArray::fromTokens (v, ".", "");
+        if (parts.size() != 3 && parts.size() != 4)
+            return false;
+        for (const auto& part : parts)
+            if (part.isEmpty() || part.length() > 10 || ! part.containsOnly ("0123456789")
+                || part.getLargeIntValue() > std::numeric_limits<int>::max())
+                return false;
+        return true;
+    }
+   #endif
+
     juce::Array<int> versionNumbers (juce::String v)
     {
         v = v.trim();
         if (v.startsWithIgnoreCase ("v"))
             v = v.substring (1);
 
-        //  A semver suffix is not part of the ordering this needs: 0.5.0-rc1 is
-        //  still "newer than 0.4.0", and the user's decision is the same either
-        //  way.
+        // Local build suffixes do not take part in numeric ordering.
         v = v.upToFirstOccurrenceOf ("-", false, false);
         v = v.upToFirstOccurrenceOf ("+", false, false);
 
@@ -252,6 +271,10 @@ juce::String releasePageUrl()
 
 bool isNewerVersion (const juce::String& candidate, const juce::String& current)
 {
+   #if JUCE_WINDOWS
+    if (! stableVersion (candidate))
+        return false;
+   #endif
     const auto a = versionNumbers (candidate);
     const auto b = versionNumbers (current);
 
@@ -295,6 +318,31 @@ Result parsePayload (const juce::String& payload, const juce::String& current)
         return r;
     }
 
+   #if JUCE_WINDOWS
+    // A rejected answer must leave no download target and let fetch try its fallback.
+    for (const auto* key : { "draft", "prerelease" })
+    {
+        const auto& flag = obj->getProperty (key);
+        if (obj->hasProperty (key) && (! flag.isBool() || static_cast<bool> (flag)))
+        {
+            r.state = Result::State::failed;
+            r.detail = "not a published stable release";
+            return r;
+        }
+    }
+    const auto tag = obj->getProperty ("tag_name").toString().trim();
+    if (! stableVersion (version)
+        || (obj->hasProperty ("version") && ! obj->getProperty ("version").isString())
+        || (obj->hasProperty ("tag_name") && (! obj->getProperty ("tag_name").isString()
+                                              || ! stableVersion (tag)
+                                              || versionNumbers (tag) != versionNumbers (version))))
+    {
+        r.state = Result::State::failed;
+        r.detail = "no valid stable release version";
+        return r;
+    }
+   #endif
+
     //  A tag is written `v0.4.1`; the `version` field of version.json is written
     //  `0.4.1`. One shape for the button, whichever source answered - without
     //  this the same build says "GET v0.4.1" when the API replies and
@@ -322,6 +370,13 @@ Result parsePayload (const juce::String& payload, const juce::String& current)
     {
         r.state = Result::State::upToDate;
         r.detail = "v" + current + " is the latest";
+       #if JUCE_WINDOWS
+        if (isNewerVersion (current, version))
+        {
+            r.state = Result::State::localAhead;
+            r.detail = "Installed v" + current + " is newer than published v" + version;
+        }
+       #endif
     }
 
     return r;

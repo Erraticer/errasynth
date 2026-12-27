@@ -70,6 +70,7 @@ case "$PACK_VST2" in
 esac
 DIR="$ROOT/releases/ErraSynth_v${VERSION}_${HASH}_${DATE}${UI_TAG}${FORMAT_TAG}${DIRTY}"
 
+"${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$SRC_TREE/tools/windows_delivery.py" inputs
 if [ -e "$DIR" ]; then
   echo "REFUSING to overwrite existing release folder:"
   echo "  $DIR"
@@ -699,6 +700,7 @@ fi
 if [ "$PACK_VST2" = 0 ]; then
   "${ERRA_BRIDGE_PYTHON:-python}" -B "$ROOT/tools/check_no_vst2.py" "$DIR"
 fi
+"${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$SRC_TREE/tools/windows_delivery.py" assemble "$DIR"
 echo "Packed: $DIR"
 ls -lR "$DIR"
 

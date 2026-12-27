@@ -70,19 +70,27 @@ def bundle_dependencies(faust, cache):
     lock_path.write_text(json.dumps(lock, indent=2) + '\n', encoding='utf-8')
 
 
-def pack(dest, archive=False, offline_cache=None):
+def pack(dest, archive=False, offline_cache=None, kit_dir=None):
     dest = Path(dest).resolve()
     if dest.exists():
         raise FileExistsError(f'Choose a new output path: {dest}')
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
         folder = Path(stage) / 'ModuleKit'
-        for source, name in files():
-            out = folder / name
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / source, out)
-        if offline_cache:
-            bundle_dependencies(folder / 'faust', offline_cache)
+        if kit_dir:
+            from windows_delivery import kit_files
+            if offline_cache:
+                raise ValueError('Choose offline kit OR npm cache')
+            inputs = kit_files(Path(kit_dir), source_input=True)
+            for source, name in files():
+                if name != 'faust/package-lock.json' and inputs[name] != (ROOT / source).read_bytes():
+                    raise ValueError(f'Offline kit differs from checkout: {name}')
+            for name, data in inputs.items():
+                out = folder / name
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(data)
+        else:
+            export_checkout(folder, offline_cache)
         if archive:
             with ZipFile(dest, 'x', compression=ZIP_DEFLATED) as bundle:
                 for item in sorted(folder.rglob('*')):
@@ -92,11 +100,22 @@ def pack(dest, archive=False, offline_cache=None):
             folder.rename(dest)
 
 
+def export_checkout(folder, offline_cache):
+    for source, name in files():
+        out = folder / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / source, out)
+    if offline_cache:
+        bundle_dependencies(folder / 'faust', offline_cache)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, help='New kit directory, or ZIP path with --zip')
     parser.add_argument('--zip', action='store_true')
     parser.add_argument('--offline-cache', type=Path, default=os.environ.get('ERRA_MODULE_KIT_NPM_CACHE'),
                         help='Bundle verified compiler archives from the directory printed by npm config get cache')
+    parser.add_argument('--kit-dir', type=Path, default=os.environ.get('ERRA_MODULE_KIT_DIR'),
+                        help='Use the complete reviewed offline kit instead of npm cache')
     args = parser.parse_args()
-    pack(args.output, args.zip, args.offline_cache)
+    pack(args.output, args.zip, args.offline_cache, args.kit_dir)

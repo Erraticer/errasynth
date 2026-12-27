@@ -281,8 +281,13 @@ chinesesimplified.ReadyLabel2b=点击「安装」继续此安装程序。%n%n如
 
 [CustomMessages]
 #ifdef SessionsDir
+#if Int(SessionsCount) > 420
+english.SessionsTask=Add all {#SessionsCount} MIDI presets, including new previews (optional, keep existing files)
+chinesesimplified.SessionsTask=添加全部 {#SessionsCount} 份含 MIDI 的预设（含新增预览音色，可取消，保留同名文件）
+#else
 english.SessionsTask=Add {#SessionsCount} Sessions presets with MIDI to my library (keep existing files)
 chinesesimplified.SessionsTask=添加 {#SessionsCount} 份含 MIDI 的 Sessions 预设到我的内容库，保留同名文件
+#endif
 english.SessionsFailed=Sessions import incomplete. Run Sessions\AddSessions.exe in the installation folder as the intended user without elevation.
 chinesesimplified.SessionsFailed=预设导入未完成。请用目标账户普通权限运行安装目录内的 Sessions\AddSessions.exe。
 #endif

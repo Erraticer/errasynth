@@ -106,4 +106,4 @@ Faust 的 wasm 后端把**一部分数学函数留给宿主实现**，以 `env._
 
 ## 许可
 
-`src/*.dsp` 与本仓库同许可。`out/<name>/<name>.wasm` 是这些源的编译结果 —— **模块是可执行内容**，独立分发时许可要单独声明，这也是 factory 模块不编进二进制、而是随包发文件的原因之一。
+color_machine、duck_shape、glitch_crush、lofi_tape 的 DSP 明示 MIT。Tidefold 和 tide_teeth 的原创 DSP 按项目 GPLv3 提供。随附标准库及素材保留各自声明。`out/<name>/<name>.wasm` 是这些源的编译结果 —— **模块是可执行内容**，独立分发时许可要单独声明，这也是 factory 模块不编进二进制、而是随包发文件的原因之一。
