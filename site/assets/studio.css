@@ -66,8 +66,8 @@ figcaption{text-align:center;margin-top:17px}
 #fx{background:radial-gradient(ellipse at 80% 50%,#194444,transparent 60%),#10171c;border-top:1px solid var(--line)}
 #fx .eyebrow,#fx .more{color:var(--mint)}
 #fx .more:hover{color:white}
-#platform-tabs{display:inline-flex;align-items:center;gap:18px;font-size:clamp(11px,3vw,13px)}
-#platform-tabs a{padding:9px 0;border-bottom:2px solid var(--line)}
+#platform-tabs{display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 clamp(12px,1.25vw,18px);font-size:clamp(11px,3vw,13px)}
+#platform-tabs a{white-space:nowrap;padding:9px 0;border-bottom:2px solid var(--line)}
 #platform-tabs a:hover,#platform-tabs [aria-selected=true]{color:var(--accent);border-color:currentColor}
 #platform-tabs .mac-link{color:var(--mint)}
 .mac-guide,#download noscript a{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
@@ -119,6 +119,47 @@ dialog::backdrop{background:#07060bed}
 dialog img{max-height:84vh;max-width:96vw;border-radius:7px;object-fit:contain}
 .close{position:absolute;right:0;bottom:calc(100% + 6px);background:#15151d}
 body:has(dialog[open]){overflow:hidden}
+html[lang=en] .localized[lang=zh-Hans],html[lang=zh-Hans] .localized[lang=en]{display:none}
+.download-title{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:baseline}
+.download-title a,#linux a:not(.primary){font-size:15px;color:var(--accent);text-underline-offset:4px}
+.download-title a:hover,#linux a:not(.primary):hover{color:var(--text);text-decoration:underline}
+#linux{margin-top:30px}
+#linux-pilot{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:clamp(28px,4vw,64px);padding:clamp(24px,3vw,44px);margin-bottom:26px;border:1px solid #9ccfff40;border-radius:18px;background:radial-gradient(ellipse at right top,#1c3045,transparent 72%),#15151e}
+#linux .eyebrow,#platform-tabs .linux-link{color:#9ccfff}
+#linux-title{font-size:clamp(25px,3vw,36px);margin:14px 0}
+#linux-title span{font-size:.72em;white-space:nowrap}
+#linux-pilot p{font-size:16px;line-height:1.65;color:#d7d3e1}
+#linux #linux-risk{margin:14px 0 24px;color:#fff}
+#linux-pilot aside{border-left:1px solid var(--line);padding-left:clamp(24px,3vw,44px)}
+#linux-pilot h4{font-size:19px;margin:0 0 12px}
+#linux-pilot aside p{font-size:15px;margin-bottom:14px}
+.linux-actions{display:flex;align-items:center;gap:14px 24px;flex-wrap:wrap}
+#linux-download{background:#9ccfff;font-size:15px;text-align:center;padding-inline:20px}
+#linux-download:hover{background:#fff}
+#linux .linux-guide,#linux #linux-feedback{font-weight:600;color:#9ccfff}
+#linux .sources{padding-bottom:10px}
+#linux code{color:#dfdfef;overflow-wrap:anywhere}
+#linux-checks p{max-width:80ch}
+#linux-pilot #linux-files{font-size:14px;color:var(--muted);margin:14px 0}
+#linux-files a{white-space:nowrap}
+#linux-checks pre{padding:12px 16px;margin:0 0 18px;white-space:pre-wrap;background:#191724;border-radius:8px;overflow-wrap:anywhere}
+#linux-checks code{user-select:all}
+.linux-actions{min-width:0}
+@media(max-width:960px){
+ #linux-pilot{grid-template-columns:1fr;gap:22px}
+ #linux-pilot aside{border:none;border-top:1px solid var(--line);padding:20px 0 0}
+ #linux-pilot p{font-size:15px}
+}
+@media(max-width:560px){
+ #linux{margin-top:22px}
+ #linux-pilot{padding:22px 18px}
+ #linux-download{width:100%;padding-inline:8px}
+ #linux-title span{font-size:.66em}
+ #linux .linux-actions:has(.primary){justify-content:center}
+ #linux .eyebrow{letter-spacing:0}
+ .download-title{width:100%;justify-content:space-between}
+}
+
 @media(max-width:1120px){
 .wrap{width:91%}
 .tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:0}

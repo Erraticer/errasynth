@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{PRODUCT}} · Open-source wavetable synthesizer</title>
-<meta name="description" content="Shape wavetables, build an effects chain and control {{CONTROLS}} parameters from scripts or AI. For Windows and Apple Silicon Macs (beta)." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 {{CONTROLS}} 个参数。">
+<meta name="description" content="Shape wavetables, build an effects chain and control {{CONTROLS}} parameters from scripts or AI. For Windows, with experimental Mac and Linux builds." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 {{CONTROLS}} 个参数。另有 Mac 和 Linux 实验版。">
 <link rel="canonical" href="{{SITE_URL}}/">
 <link rel="icon" href="assets/favicon.ico">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -16,8 +16,8 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=home1">
-<script defer src="assets/studio.js?v=home1"></script>
+<link rel="stylesheet" href="assets/studio.css?v=pilot1">
+<script defer src="assets/studio.js?v=pilot1"></script>
 <script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
 <script defer src="assets/showcase/01/player.js?v=home1"></script>
 <style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
@@ -30,6 +30,8 @@
     <a href="#fx">ErraSynth FX</a>
     <a href="#source" data-zh="源码">Source</a>
     <a id="guide-link" href="/guide/" data-zh="快速入门">Guide</a>
+    <a class="localized" lang="en" href="/changelog/">Release notes</a>
+    <a class="localized" lang="zh-Hans" href="/zh/changelog/">更新日志</a>
     <a href="{{REPO_URL}}">GitHub ↗</a>
   </nav>
   <div class="lang"><button data-lang="zh">中文</button><button data-lang="en">EN</button></div>
@@ -48,6 +50,7 @@
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
         <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v{{VERSION}}</a>
         <a class="mac-link" href="#macos" id="tab-macos" aria-controls="macos" data-zh="macOS 实验版 ↘">macOS beta ↘</a>
+        <a class="linux-link" href="#linux" id="tab-linux" aria-controls="linux" data-zh="Linux 实验版 ↘">Linux pilot ↘</a>
       </div>
     </div>
     <figure>
@@ -156,7 +159,7 @@
     <div><div class="eyebrow"><i></i><span data-zh="独立效果器">Standalone effect</span></div>
       <h2>{{PRODUCT}} FX</h2>
       <p data-zh="把合成器的十种效果和模块机架，用在你的吉他、人声或鼓组上。">Bring the synth’s ten effects and module rack to your guitars, vocals and drums.</p>
-      <a class="more" href="#download" data-zh="下载效果器 ↓">Download FX ↓</a>
+      <a class="more" href="#download"><span data-zh="下载效果器 ↓">Download FX ↓</span><span id="fx-platform" hidden> · Windows x64</span></a>
     </div>
     <figure><button class="zoom"><img src="assets/shot-fx-product.webp?v=ui415a" width="2488" height="1467" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
       <figcaption data-zh="{{PRODUCT}} FX · {{VERSION}}">{{PRODUCT}} FX · {{VERSION}}</figcaption>
@@ -165,16 +168,21 @@
 </section>
 <section id="download" class="wrap">
   <div class="heading">
-    <h2 data-zh="免费下载">Free download</h2>
+    <div class="download-title">
+      <h2 data-zh="免费下载">Free download</h2>
+      <a class="localized" lang="en" href="/changelog/">Release notes →</a>
+      <a class="localized" lang="zh-Hans" href="/zh/changelog/">更新日志 →</a>
+    </div>
     <div class="platform" hidden>
       <label for="platform" data-zh="选择平台">Platform</label>
-      <select id="platform" aria-controls="windows macos">
+      <select id="platform" aria-controls="windows macos linux">
         <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
         <option value="macos" data-zh="macOS · Apple Silicon 实验版">macOS · Apple Silicon Beta</option>
+        <option value="linux" data-zh="Linux · Ubuntu 24.04 实验版">Linux · Ubuntu 24.04 Pilot</option>
       </select>
     </div>
   </div>
-  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a></p></noscript>
+  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a> · <a href="#linux">Linux · Ubuntu 24.04 Pilot</a></p></noscript>
   <section id="windows" aria-labelledby="win-version">
     <div class="win-tools">
       <span class="eyebrow" id="win-version">v{{VERSION}} · Windows x64</span>
@@ -267,6 +275,50 @@
         </div>
       </details>
     </div>
+  </section>
+  <section id="linux" aria-labelledby="linux-title">
+    <div id="linux-pilot">
+      <div class="linux-intro">
+        <div class="eyebrow" data-zh="Linux 实验版 · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}">Linux · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}</div>
+        <h3 id="linux-title">Ubuntu 24.04 <span>x86_64</span></h3>
+        <p data-zh="独立版和 VST3 乐器。不含 ErraSynth FX、VST2、音频转 MIDI 或额外音色库。">Standalone synth and VST3 instrument. No ErraSynth FX, VST2, audio-to-MIDI transcription or extra presets.</p>
+        <p id="linux-risk" data-zh="未签名，无安装器或自动更新。请用新目录和空白工程试用。">Unsigned. No installer or auto-update. Use a fresh folder and a blank project.</p>
+        <div class="linux-actions">
+          <!-- pilot:published --><a class="primary" id="linux-download" aria-describedby="linux-risk linux-files" href="{{LINUX_FILES}}{{LINUX_NAME}}" data-zh="下载乐器实验版 · {{LINUX_SIZE}} ↓">Download synth pilot · {{LINUX_SIZE}} ↓</a>
+          <a href="{{LINUX_FILES}}SHA256SUMS" id="linux-sums">SHA256SUMS ↓</a>
+        </div>
+        <p id="linux-files"><span data-zh="试用只需乐器包（tar.gz）和校验清单。">For playback, get only the tar.gz instrument archive and checksums.</span> <a href="{{LINUX_RELEASE}}" data-zh="预发布说明 ↗">Pre-release notes ↗</a></p>
+        <div class="linux-actions"><!-- pilot:end -->
+          <a class="linux-guide" href="{{REPO_URL}}/blob/main/docs/LINUX.md" data-zh="构建与试用指南 ↗">Build and test guide ↗</a>
+          <a href="{{REPO_URL}}/tree/{{LINUX_REV}}" data-zh="源码 · {{LINUX_SHORT}} ↗">Source · {{LINUX_SHORT}} ↗</a>
+        </div>
+      </div>
+      <aside aria-labelledby="linux-test-title">
+        <h4 id="linux-test-title" data-zh="在你的设备上试一试">Try it on your setup</h4>
+        <p data-zh="自动测试使用虚拟 X11 和空音频设备。X11 或 XWayland 桌面、实体声卡、MIDI 和 DAW 仍待实测。">Automated tests used virtual X11 and a dummy audio device. Real X11 or XWayland desktops, audio interfaces, MIDI and DAWs still need testing.</p>
+        <p data-zh="请注明桌面会话、声卡、宿主版本和复现步骤。分享日志前请删去个人信息。">Include your desktop session, audio device, DAW version and steps to reproduce. Remove personal details from logs.</p>
+        <a href="{{REPO_URL}}/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1 ↗">Share feedback on GitHub Issue #1 ↗</a>
+      </aside>
+    </div>
+    <!-- pilot:published --><details id="linux-checks">
+      <summary data-zh="校验乐器包与首次试听">Verify the archive and play your first note</summary>
+      <p data-zh="将乐器包和 SHA256SUMS 放在同一个新目录，在此打开终端。下面的命令只核对乐器包。看到 OK 再解压。">Save the instrument and SHA256SUMS in the same new folder. Open a terminal there. This command checks only the instrument. Extract it only if you see OK.</p>
+      <pre><code id="linux-verify">grep -F '  {{LINUX_NAME}}' SHA256SUMS | sha256sum -c -</code></pre>
+      <p>SHA-256<br><code id="linux-digest">{{LINUX_SHA256}}</code></p>
+      <p data-zh="进入解压后的乐器目录，用包内清单再校验一次。两次都通过后，启动独立版。">In the extracted instrument folder, verify its contents with the included manifest. Launch the standalone app only if both checks pass.</p>
+      <pre><code>sha256sum -c SHA256SUMS &amp;&amp; ./Standalone/ErraSynth</code></pre>
+      <p data-zh="调低音量，选择 ALSA 输出并按键试听。关闭独立版后，让宿主扫描整个 VST3 目录，保留插件包和旁边的资源。">Lower the volume, select an ALSA output and play a note. Close the app, then point your DAW at the VST3 folder. Keep the whole plug-in bundle and its resources together.</p>
+    </details>
+    <details id="linux-archive">
+      <summary data-zh="配套源码与构建说明">Matching source archives and build instructions</summary>
+      <p data-zh="校验清单共列四份归档。除乐器包外，以下三份供源码构建使用。">The manifest covers the instrument and these three source archives.</p>
+      <div class="sources">
+        <a href="{{LINUX_FILES}}{{LINUX_STEM}}-project-source.tar.gz" data-zh="项目源码">Project source</a>
+        <a href="{{LINUX_FILES}}{{LINUX_STEM}}-patched-source.tar.gz" data-zh="已打补丁的依赖">Patched dependencies</a>
+        <a href="{{LINUX_FILES}}{{LINUX_WASMTIME}}">Wasmtime</a>
+        <a href="{{REPO_URL}}/blob/{{LINUX_REV}}/docs/LINUX_NOTICES.md" data-zh="许可说明 ↗">Licences ↗</a>
+      </div>
+    </details><!-- pilot:end -->
   </section>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>

@@ -33,8 +33,9 @@ class InstallerTests(unittest.TestCase):
         self.manifest.write_text("".join(self.entries), encoding="utf8")
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
-        for route in ("showcase/index.html", "zh/showcase/index.html"):
-            (self.root / route).parent.mkdir(parents=True)
+        for route in ("showcase/index.html", "zh/showcase/index.html",
+                      "release-history.json", "_releases.template.html"):
+            (self.root / route).parent.mkdir(parents=True, exist_ok=True)
             (self.root / route).write_bytes((site / route).read_bytes())
 
     def render(self):
@@ -140,6 +141,68 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.render(), 1)
 
 
+class LinuxAndChangelogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.site = Path(build.SITE)
+        cls.facts = json.loads((cls.site / "facts.json").read_text("utf8"))
+        cls.rows = json.loads((cls.site / "release-history.json").read_text("utf8"))
+        cls.pin = cls.facts["linux_pilot"]
+        cls.html = (cls.site / "index.html").read_text("utf8")
+
+    def test_linux_is_separate_from_windows_and_mac(self):
+        import release_pages
+        self.assertNotIn("linux", self.facts["platforms_unavailable"].lower())
+        self.assertTrue(release_pages.validate(self.rows, self.facts))
+        panel = self.html.split('<section id="linux"', 1)[1].split('</section>', 1)[0]
+        before, after = panel.split('id="linux-download"')
+        for label in ("Ubuntu 24.04", "x86_64", "未签名", "Unsigned", "VST3", "无安装器", "No installer"):
+            self.assertIn(label, before)
+        files = self.facts["repo_url"] + "/releases/download/" + self.pin["tag"] + "/"
+        stem = self.pin["name"].removesuffix(".tar.gz")
+        for name in (self.pin["name"], "SHA256SUMS", self.pin["wasmtime"],
+                     stem + "-project-source.tar.gz", stem + "-patched-source.tar.gz"):
+            self.assertEqual(panel.count('href="' + files + name + '"'), 1)
+        for item in ("/blob/main/docs/LINUX.md", "/issues/1", "/tree/" + self.pin["commit"],
+                     "XWayland", "ALSA", "DAW", self.pin["sha256"], "sha256sum -c -"):
+            self.assertIn(item, after)
+        self.assertNotRegex(panel, r"(?i)actions/runs|[.]exe|[.]zip|data-href-zh|SHA256SUMS[.]txt")
+        self.assertEqual(self.html.count('data-href-zh='), 4)
+        self.assertIn('aria-controls="windows macos linux"', self.html)
+
+    def test_rendered_history_matches_public_records(self):
+        import release_pages
+        _, live, pages = release_pages.prepare(self.site, self.facts)
+        self.assertTrue(live)
+        for path, html in pages.items():
+            self.assertEqual((self.site / path).read_text("utf8"), html)
+            self.assertEqual(html.count('data-os="'), len(self.rows))
+            self.assertIn('hreflang="en"', html)
+            self.assertIn('hreflang="zh-Hans"', html)
+            self.assertIn('href="/' + path.removesuffix("index.html") + '"', self.html)
+            for row in self.rows:
+                self.assertEqual(html.count('href="' + row["url"] + '"'), 1)
+
+    def test_invalid_pilot_and_history(self):
+        import release_pages
+        for k, v in (("name", "setup.exe"), ("sha256", "bad"), ("commit", "main"),
+                     ("tag", self.facts["release_tag"]), ("wasmtime", "../other"), ("bytes", 0)):
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                release_pages.linux_fields(dict(self.pin, **{k: v}), self.facts["repo_url"])
+        pilot = next(r for r in self.rows if r["tag"] == self.pin["tag"])
+        without = [r for r in self.rows if r != pilot]
+        self.assertFalse(release_pages.validate(without, self.facts))
+        unpublished = release_pages.linux_links((self.site / "index.template.html").read_text("utf8"), False)
+        self.assertNotIn('id="linux-download"', unpublished)
+        self.assertNotIn("{{LINUX_FILES}}", unpublished)
+        for change in ({"draft": True}, {"url": "https://invalid.example"}, {"prerelease": False},
+                       {"platform": "Windows x64"}, {"tag": "v99.0.0"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release_pages.validate([dict(r, **change) if r == pilot else r for r in self.rows], self.facts)
+        with self.assertRaises(ValueError):
+            release_pages.validate([pilot] + self.rows, self.facts)
+
+
 class GuideTests(unittest.TestCase):
     def stage(self, mode):
         import deploy
@@ -157,7 +220,7 @@ class GuideTests(unittest.TestCase):
         origin = json.loads((Path(build.SITE) / "facts.json").read_text("utf8"))["site_url"].rstrip("/")
         self.assertIn(f"Sitemap: {origin}/sitemap.xml", (dist / "robots.txt").read_text("utf8"))
         locations = [x.text for x in ET.parse(dist / "sitemap.xml").iterfind(".//{*}loc")]
-        self.assertEqual(locations, [origin + path for path in ("/", "/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/")])
+        self.assertEqual(locations, [origin + path for path in ("/", "/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/", "/changelog/", "/zh/changelog/")])
         for route in ("guide", "zh/guide"):
             page = (dist / route / "index.html").read_text("utf8")
             self.assertIn(f'rel="canonical" href="{origin}/{route}/"', page)
@@ -218,5 +281,5 @@ class GuideTests(unittest.TestCase):
     def test_private_stage_excludes_guides(self):
         dist = self.stage("beta")
         self.assertIn("Disallow: /", (dist / "robots.txt").read_text("utf8"))
-        for path in ("guide", "zh", "assets/attack", "showcase", "assets/showcase", "sitemap.xml"):
+        for path in ("guide", "zh", "assets/attack", "showcase", "assets/showcase", "changelog", "assets/releases.js", "assets/releases.css", "sitemap.xml"):
             self.assertFalse((dist / path).exists())

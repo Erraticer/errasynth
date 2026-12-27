@@ -39,6 +39,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import release_pages
+
 SITE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SITE)
 ACCEPTANCE = os.path.join(ROOT, "scripts", "_acceptance.py")
@@ -485,7 +487,13 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return die(f"mac_prerelease: {exc}")
 
+    try:
+        linux_values, linux_public, history_pages = release_pages.prepare(SITE, facts)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        return die(f"release history: {exc}")
+
     vals = {
+        **linux_values,
         **mac_values,
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,
@@ -553,9 +561,14 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         print("FAIL: no *.template.html found in " + SITE, file=sys.stderr)
         return 1
 
-    pages = {}
+    pages = history_pages
     for name in tpls:
         raw = open(os.path.join(SITE, name), encoding="utf-8").read()
+        if name == "index.template.html":
+            try:
+                raw = release_pages.linux_links(raw, linux_public)
+            except ValueError as exc:
+                return die(str(exc))
         unresolved = sorted(set(re.findall(r"\{\{([A-Z0-9_]+)\}\}", raw)) - set(vals))
         if unresolved:
             print(f"FAIL: {name} asks for facts we do not have: "
@@ -583,6 +596,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     print()
     for out_name in sorted(pages):
         out = os.path.join(SITE, out_name)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
         open(out, "w", encoding="utf-8", newline="\n").write(pages[out_name])
         print(f"wrote {out}  ({len(pages[out_name].encode('utf-8')):,} B)")
 

@@ -152,7 +152,8 @@ def stage(root):
 
     # --- 3. assets, referenced ones only ------------------------------------
     refs = set(REF_RE.findall(html))
-    guides = ("/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/")
+    guides = ("/guide/", "/zh/guide/", "/showcase/", "/zh/showcase/",
+              "/changelog/", "/zh/changelog/")
     if root == "release":
         for route in guides:
             if route not in refs:

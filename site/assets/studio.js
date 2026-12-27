@@ -97,41 +97,45 @@ for (const button of document.querySelectorAll('.zoom,.enlarge')) {
 }
 dialog.onclick = e => { if (e.target !== full) dialog.close() }
 const platform = document.getElementById('platform')
-const winPanel = document.getElementById('windows')
-const macPanel = document.getElementById('macos')
 const platformTabs = document.getElementById('platform-tabs')
-const choices = [...platformTabs.querySelectorAll('a')]
+const choices = [...platformTabs.querySelectorAll('a[aria-controls]')]
+const downloads = choices.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
+const fxLink = document.querySelector('#fx a.more')
+const fxLabel = document.getElementById('fx-platform')
 platformTabs.setAttribute('role', 'tablist')
-for (const choice of choices) {
-  const panel = document.getElementById(choice.getAttribute('aria-controls'))
+choices.forEach((choice, i) => {
+  const panel = downloads[i]
   choice.setAttribute('role', 'tab')
   panel.setAttribute('role', 'tabpanel')
   panel.setAttribute('aria-labelledby', choice.id)
   choice.onkeydown = e => {
-    const direction = {ArrowLeft:0, ArrowRight:1, Home:0, End:1}
+    const length = choices.length
+    const move = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:length-1}
     if (e.key === ' ') {
       e.preventDefault()
       choice.click()
-    } else if (e.key in direction) {
+    } else if (Object.hasOwn(move, e.key)) {
       e.preventDefault()
-      const index = e.key.startsWith('Arrow') ? 1 - choices.indexOf(choice) : direction[e.key]
-      choices[index].focus()
+      choices[(move[e.key] + length) % length].focus()
     }
   }
-}
+})
 let preference = 'windows'
 try {
-  if (localStorage.getItem('errasynth.platform') === 'macos') preference = 'macos'
+  const saved = localStorage.getItem('errasynth.platform')
+  if (downloads.some(panel => panel.id === saved)) preference = saved
 } catch {}
 function selectPlatform(name) {
-  for (const choice of choices) {
-    const selected = choice.hash === '#' + name
+  choices.forEach((choice, i) => {
+    const selected = downloads[i].id === name
     choice.setAttribute('aria-selected', selected)
     choice.tabIndex = selected ? 0 : -1
-  }
+    downloads[i].hidden = !selected
+  })
   platform.value = name
-  winPanel.hidden = name !== 'windows'
-  macPanel.hidden = name !== 'macos'
+  // Linux only has an instrument. Identify the Windows FX link before a click.
+  fxLabel.hidden = name !== 'linux'
+  fxLink.href = name === 'linux' ? '#windows' : '#download'
 }
 platform.parentElement.hidden = false
 function rememberPlatform(name) {
@@ -150,14 +154,13 @@ platform.onchange = () => {
 }
 function reveal() {
   const target = document.getElementById(location.hash.slice(1))
-  const onMac = macPanel.contains(target)
-  const onWin = winPanel.contains(target)
-  selectPlatform(onMac ? 'macos' : onWin ? 'windows' : preference)
+  const owner = downloads.find(panel => panel.contains(target))
+  selectPlatform(owner?.id || preference)
   const detail = target?.closest('details')
   if (detail) detail.open = true
-  if (target === macPanel || target === winPanel || target?.id === 'mac-beta' || target?.id === 'mac-download') {
+  if (owner && (target === owner || ['mac-beta', 'mac-download', 'linux-pilot', 'linux-download'].includes(target.id))) {
     document.getElementById('download').scrollIntoView()
-  } else if (onMac || onWin) {
+  } else if (owner) {
     target.scrollIntoView()
   }
 }

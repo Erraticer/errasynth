@@ -1,0 +1,200 @@
+[
+  {
+    "tag": "v0.4.23-linux-pilot.1",
+    "date": "2026-12-26",
+    "platform": "Ubuntu 24.04 x86_64",
+    "prerelease": true,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1",
+    "zh": "首个 Linux 实验版，包含独立乐器和 VST3 乐器。已通过虚拟设备测试，真实 DAW、声卡和 XWayland 仍待验证。",
+    "en": "First Linux pilot with the standalone and VST3 instruments. Virtual device tests passed. Tests with real DAWs, audio hardware and XWayland are still needed."
+  },
+  {
+    "tag": "v0.4.23",
+    "date": "2026-12-26",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23",
+    "zh": "随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。",
+    "en": "The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain."
+  },
+  {
+    "tag": "v0.4.21",
+    "date": "2026-12-25",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.21",
+    "zh": "多个实例可共用相同采样的播放缓冲，各自保留音区、裁切和调制设置。",
+    "en": "Instances can share playback buffers for identical samples while keeping independent zones, trims and modulation."
+  },
+  {
+    "tag": "v0.4.20",
+    "date": "2026-12-24",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.20",
+    "zh": "Agent 可以对比参数和调制深度修改，Bridge 支持离线草稿和多步波表编辑。",
+    "en": "Compare parameter and modulation edits, draft sounds offline with the Bridge and edit wavetables in multiple steps."
+  },
+  {
+    "tag": "v0.4.19",
+    "date": "2026-12-23",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.19",
+    "zh": "调整首次安装的默认选项，安装前后均可核对实际插件路径。",
+    "en": "Updated installer defaults and added plugin path checks before and after installation."
+  },
+  {
+    "tag": "v0.4.18",
+    "date": "2026-12-23",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.18",
+    "zh": "内置 AI 可以预览和编辑 LFO 曲线。改进波表、滤波和效果器调制的设计指引。",
+    "en": "Preview and edit LFO curves with the built-in AI. Updated guidance on wavetable, filter and effects modulation."
+  },
+  {
+    "tag": "v0.4.17",
+    "date": "2026-12-22",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.17",
+    "zh": "从 MODULES 打开 Faust 制作指南。外部 Agent 可以管理模块顺序和参数。",
+    "en": "Open the Faust guide from MODULES. External agents can manage module order and parameters."
+  },
+  {
+    "tag": "v0.4.16",
+    "date": "2026-12-21",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.16",
+    "zh": "修复旧版 Windows 线程接口依赖，改进内置 AI 对调制连接的撤销。",
+    "en": "Removed a startup dependency on a newer Windows thread API and improved undo for AI modulation edits."
+  },
+  {
+    "tag": "v0.4.15",
+    "date": "2026-12-20",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15",
+    "zh": "更新十种效果器的交互和图形，优化波表计算和采样加载，修复调制槽位重载。",
+    "en": "Updated ten effect displays and controls, reduced wavetable and sample loading work and fixed modulation slot recall."
+  },
+  {
+    "tag": "v0.4.15-macos-beta.1",
+    "date": "2026-12-20",
+    "platform": "macOS arm64",
+    "prerelease": true,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1",
+    "zh": "首个 Apple Silicon 实验版，尚未通过 Apple 公证。请先用空白工程试用。",
+    "en": "Experimental build for Apple Silicon. This build is not notarized by Apple. Test in a blank project first."
+  },
+  {
+    "tag": "v0.4.13",
+    "date": "2026-12-19",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.13",
+    "zh": "从 OSC 直接进入波表编辑器，更新音高量化、调制深度显示和键盘操作。",
+    "en": "Open the wavetable editor from OSC. Revised pitch quantization, modulation depth display and keyboard controls."
+  },
+  {
+    "tag": "v0.4.12",
+    "date": "2026-12-19",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.12",
+    "zh": "在波表编辑器里管理源组、调整处理器顺序，单独或批量编辑关键帧。",
+    "en": "Manage wavetable source groups, reorder processors and edit individual or multiple keyframes."
+  },
+  {
+    "tag": "v0.4.11",
+    "date": "2026-12-18",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.11",
+    "zh": "各振荡器可单独开启 Frame Blend，改进高音区谐波和波表位置显示。",
+    "en": "Enable Frame Blend per oscillator. Improved high-register harmonics and the wavetable position display."
+  },
+  {
+    "tag": "v0.4.9",
+    "date": "2026-12-18",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.9",
+    "zh": "可以对照音色修改前后的参数、波表和调制槽。改进多实例识别。",
+    "en": "Compare parameter, wavetable and modulation slot changes. Improved instance selection."
+  },
+  {
+    "tag": "v0.4.8",
+    "date": "2026-12-18",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.8",
+    "zh": "工程重开时保留缺失模块的信息。Agent 支持严格批量写入和测量对比。",
+    "en": "Retain missing module details across project reloads. Added strict batch edits and measurement comparisons."
+  },
+  {
+    "tag": "v0.4.7",
+    "date": "2026-12-18",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.7",
+    "zh": "外部 Agent 可以独立分析当前音色，改进同一宿主内的多实例发现。",
+    "en": "Added isolated analysis of the current preset and improved discovery of instances in a single host."
+  },
+  {
+    "tag": "v0.4.6",
+    "date": "2026-12-17",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.6",
+    "zh": "Windows 乐器安装器加入 Agent Bridge。支持波表关键帧预览、编辑和失败回滚。",
+    "en": "Added Agent Bridge to the Windows instrument installer with wavetable keyframe previews, editing and rollback on failure."
+  },
+  {
+    "tag": "v0.4.4",
+    "date": "2026-12-16",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.4",
+    "zh": "钢琴窗扩展到 64 小节、2,048 个音符，写入乐句时可以自动延长。",
+    "en": "The piano roll supports 64 bars and 2,048 notes and can grow to fit incoming patterns."
+  },
+  {
+    "tag": "v0.4.3",
+    "date": "2026-12-15",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.3",
+    "zh": "外部 Agent 可实时监听合成器输出。改进鼠标指针与悬停反馈。",
+    "en": "External agents can monitor live synth output. Improved cursor and hover feedback."
+  },
+  {
+    "tag": "v0.4.2",
+    "date": "2026-12-13",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.2",
+    "zh": "改进多连接下的控制响应、工具链和预设入口。",
+    "en": "Improved control responsiveness with multiple clients, external tools and preset access."
+  },
+  {
+    "tag": "v0.4.1",
+    "date": "2026-12-12",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.1",
+    "zh": "安装器在写入前检查目标文件是否被占用。",
+    "en": "The installer checks for busy files before writing."
+  },
+  {
+    "tag": "v0.4.0",
+    "date": "2026-12-08",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.0",
+    "zh": "合成器与 ErraSynth FX 分包发布，修复 FX 调制链。",
+    "en": "Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX."
+  }
+]

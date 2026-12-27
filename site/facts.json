@@ -4,7 +4,7 @@
   "product": "ErraSynth",
   "version": "0.4.23",
   "platforms": "Windows 10 / 11 x64",
-  "platforms_unavailable": "Linux",
+  "platforms_unavailable": "",
   "formats": ["Standalone", "VST3", "VST2"],
   "formats_macos": ["Standalone", "VST3", "AU"],
   "mac_prerelease": {
@@ -13,6 +13,14 @@
     "source": "ErraSynth-0.4.15-macOS-source-beta.1.tar.gz",
     "bytes": 107084605,
     "sha256": "02fb83b346fca6d3d010e099b3a7018f94407413763faaf8e3cdde38687d48b9"
+  },
+  "linux_pilot": {
+    "tag": "v0.4.23-linux-pilot.1",
+    "commit": "24093852b2d6fb8189a110cdb196af1d1257956f",
+    "name": "ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz",
+    "bytes": 44579514,
+    "wasmtime": "wasmtime-v49.0.1-src.tar.gz",
+    "sha256": "d547c8c7d4d7771e4490798ca03b155ccd15173d471f8e7dce9f101cce18c127"
   },
   "licence": "GPLv3",
 
