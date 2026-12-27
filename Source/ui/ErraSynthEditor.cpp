@@ -3880,20 +3880,32 @@ namespace osui
         checkUpdates_.setEnabled (true);
         checkUpdates_.setTooltip (r.detail);
 
+       #if JUCE_WINDOWS
+        const bool zh = osui::UiSettings::get().factLanguage() == "zh";
+       #else
+        constexpr bool zh = false;
+       #endif
         switch (r.state)
         {
             case osui::update::Result::State::newer:
-                setUpdateFace ("GET " + r.version, osui::kAccentVoice.base, true);
+                setUpdateFace ((zh ? juce::String::fromUTF8 ("获取 ") : juce::String ("GET ")) + r.version,
+                               osui::kAccentVoice.base, true);
                 return;   // stays until it is clicked, then goes back to asking
 
             case osui::update::Result::State::upToDate:
-                setUpdateFace ("UP TO DATE", osui::kBodyText);
+                setUpdateFace (zh ? juce::String::fromUTF8 ("已是最新版本") : "UP TO DATE", osui::kBodyText);
                 break;
+
+           #if JUCE_WINDOWS
+            case osui::update::Result::State::localAhead:
+                setUpdateFace (zh ? juce::String::fromUTF8 ("本机版本高于正式版") : "LOCAL IS NEWER", osui::kBodyText);
+                break;
+           #endif
 
             default:
                 //  Said plainly here, unlike on the card: this row was asked for,
                 //  so a failure is an answer and not an ambush.
-                setUpdateFace ("CHECK FAILED", osui::kDanger);
+                setUpdateFace (zh ? juce::String::fromUTF8 ("检查失败") : "CHECK FAILED", osui::kDanger);
                 break;
         }
 

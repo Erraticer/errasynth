@@ -1591,6 +1591,7 @@ if(MSVC)
 endif()
 if(WIN32)
     erra_processor_probe(ErraSkinSaveProbe tools/skin_save_probe.cpp)
+    erra_processor_probe(ErraUpdateCheckProbe tools/update_check_probe.cpp)
 endif()
 
 # JUCE 8.0.6 tracks the icon but not the version metadata read by rcfile.

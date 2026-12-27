@@ -68,9 +68,12 @@ namespace update
         {
             never,      // nobody has asked yet
             checking,   // a request is in flight
-            upToDate,   // answered, and this build is the newest
+            upToDate,   // answered, no newer release was found
             newer,      // answered, and `version` is newer than this build
-            failed      // no answer, or an answer that could not be read
+            failed,     // no answer, or an answer that could not be read
+           #if JUCE_WINDOWS
+            localAhead  // installed build is ahead of the public release
+           #endif
         };
 
         State        state   = State::never;
@@ -88,15 +91,13 @@ namespace update
 
     /** Whether `candidate` is a later version than `current`.
 
-        Dotted integers, `v` prefix and `-suffix` tolerated on both sides. A
-        non-numeric part reads as 0, so a malformed answer lands on "not newer"
-        rather than on a false "update available" - the failure that costs a user
-        a pointless download is the one worth designing against.
+        Windows accepts stable candidates only (optional v, three or four
+        numeric components). Local build suffixes do not affect ordering.
     */
     bool isNewerVersion (const juce::String& candidate, const juce::String& current);
 
-    /** Turns a payload (either source) into a Result. `failed` if it holds no
-        version at all. */
+    /** An unusable payload, including a non-stable Windows offer, returns
+        `failed` so the next configured source can be tried. */
     Result parsePayload (const juce::String& payload, const juce::String& current);
 
     /** The whole check, synchronously. Blocks on the network - background only. */
