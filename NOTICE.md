@@ -80,7 +80,7 @@ the upstream path, the size, the sha256 and the measured graph I/O.
 **Nothing from the retired MATCH engine ships any more.** `crepe_model.onnx`
 (85 MB, MIT) and `wtsv2_tail.onnx` (17 KB, Apache-2.0, derived from Syntheon's
 `WTSv2` checkpoint) were its two models; MATCH was torn down on 2026-10-24 (tag
-`match-final-20261024`, archive `D:/errasynth-archive/match-feature-20261024`)
+`match-final-20261024`)
 and those files are no longer built, packed or installed. If a release folder
 from before that date is opened, expect them there.
 

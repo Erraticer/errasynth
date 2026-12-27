@@ -92,6 +92,7 @@ if [ "$WANT_SYNTH" = 1 ]; then
     *) echo "ERRA_PACK_SESSIONS must be 0 or 1" >&2; exit 1 ;;
   esac
 fi
+"${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$ROOT/tools/windows_delivery.py" verify "$REL"
 CHECK_ARGS=(--package "$REL")
 if [ "$WANT_SYNTH" = 0 ]; then CHECK_ARGS+=(--fx-only); fi
 "${ERRA_BRIDGE_PYTHON:-python}" -B -X utf8 "$ROOT/tools/check_release.py" "${CHECK_ARGS[@]}"
