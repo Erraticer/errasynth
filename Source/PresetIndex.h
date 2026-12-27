@@ -10,8 +10,7 @@ namespace erraindex
         //  Kept after the scanner started pruning links (collectPresets in
         //  PluginProcessor.cpp): that fix removes the one overlap this machine
         //  had, but a root pair can still overlap in ways the scan cannot see -
-        //  two SETTINGS paths beneath one another, a copy made by hand.  This is
-        //  the net under that, and it now costs nothing because it finds nothing.
+        //  two SETTINGS paths beneath one another, a copy made by hand.
         //
         //  What it was built for: Serum 2 Presets\Presets\S1 Presets is a
         //  junction onto the Serum tree, so the walk (findChildFiles follows it
@@ -30,6 +29,13 @@ namespace erraindex
         dupOf_.assign (all_.size(), -1);
         dupCount_ = 0;
 
+        // Equal keys below require identical filenames, including the extension.
+        // Avoid opening a folder to resolve links unless a name occurs twice.
+        std::map<juce::String, int> nameCounts;
+        for (const auto& entry : all_)
+            ++nameCounts[entry.file.getFileName()];
+        if (nameCounts.size() == all_.size()) return;
+
         const auto sep = juce::String (juce::File::getSeparatorChar());
         std::map<juce::String, juce::String> folderCanon;
         std::map<juce::String, int> keeper;
@@ -40,6 +46,7 @@ namespace erraindex
             const int slash = full.lastIndexOfChar (juce::File::getSeparatorChar());
             const auto dir  = slash < 0 ? juce::String() : full.substring (0, slash);
             const auto leaf = slash < 0 ? full : full.substring (slash + 1);
+            if (nameCounts[leaf] == 1) continue;
 
             auto it = folderCanon.find (dir);
             if (it == folderCanon.end())
