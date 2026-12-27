@@ -16,7 +16,7 @@ namespace osui
 
         void toggle (Data data)
         {
-            if (proc_.demoPreviewActive()) { stop(); return; }
+            if (proc_.demoPreviewActive()) { stop (true); return; }
             if (! data || data != proc_.presetDemo()) return;
             stopTimer();
             data_ = std::move (data);
@@ -29,14 +29,14 @@ namespace osui
 
         bool requestedHere() const { return requested_; }
 
-        void stop()
+        void stop (bool manual = false)
         {
             stopTimer();
             ticket_.reset();
             requested_ = false;
             data_.reset();
             error_.clear();
-            if (proc_.demoPreviewActive()) proc_.stopDemoPreview();
+            if (proc_.demoPreviewActive()) proc_.stopDemoPreview (manual);
         }
 
         juce::String status() const

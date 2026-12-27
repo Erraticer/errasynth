@@ -465,6 +465,45 @@ void stoppedWithoutCallbacks()
     }
     std::puts ("PASS stop without further callbacks and immediate restart");
 }
+void manualStop()
+{
+    for (int mode = 0; mode < 6; ++mode)
+    {
+        Run r (16);
+        r.load();
+        r.play();
+        r.many (23);
+        const float last = r.audio.getSample (0, 15);
+        REQUIRE (std::abs (last) > .01f);
+        r.p.stopDemoPreview (mode != 1);
+        REQUIRE (! r.p.demoPreviewActive() && ! r.held());
+        if (mode == 2) r.p.setNonRealtime (true);
+        if (mode == 3) r.add (M::controllerEvent (1, 64, 127));
+        if (mode >= 1 && mode <= 3)
+        {
+            REQUIRE (r.many (4) < 1.e-6f);
+            continue;
+        }
+        r.block();
+        REQUIRE (std::abs (r.audio.getSample (0, 0) - last) < .002f);
+        if (mode == 4)
+        {
+            r.p.setNonRealtime (true);
+            REQUIRE (r.many (4) < 1.e-6f);
+        }
+        else if (mode == 5)
+        {
+            r.add (M::noteOn (1, 60, .62f));
+            REQUIRE (r.many (16) > .001f && r.held() == 1);
+        }
+        else
+        {
+            r.many (2);
+            REQUIRE (r.audio.getSample (0, 15) == 0.f && r.block() < 1.e-6f);
+        }
+    }
+    std::puts ("PASS manual stop across blocks, hard stop, pedal, input and bounce");
+}
 void lifecycle()
 {
     Run r (511,44100);r.load();
@@ -580,6 +619,7 @@ int main()
     revised &= vst2Restart();
     REQUIRE(revised);
     stoppedWithoutCallbacks();
+    manualStop();
     competingStop();
     multi();hostTail("delay_on");hostTail("reverb_on");tempo();
     for(int wet=0;wet<4;++wet) edge(wet);

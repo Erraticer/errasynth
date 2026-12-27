@@ -2989,9 +2989,9 @@ bool ErraSynthAudioProcessor::startDemoPreview (juce::String& error)
     return result == DemoStart::started;
 }
 
-void ErraSynthAudioProcessor::stopDemoPreview()
+void ErraSynthAudioProcessor::stopDemoPreview (bool manual)
 {
-    demoPlayer_->stop();
+    demoPlayer_->stop (manual);
    #if ! ERRA_FX_ONLY
     demoPlayer_->retireStopped (*this);
    #endif
@@ -7429,8 +7429,12 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         offset += numSamples;
     }
    #if ! ERRA_FX_ONLY
-    if (demoFrames == totalSamples && totalSamples > 0) demoPlayer_->endLive (*this);
-    if (demoFrames < totalSamples) demoPlayer_->observeUser (*this, buffer);
+    if (demoFrames == totalSamples && totalSamples > 0) demoPlayer_->endLive (*this, buffer);
+    if (demoFrames < totalSamples)
+    {
+        demoPlayer_->observeUser (*this, buffer);
+        demoPlayer_->finishStop (buffer, events, isNonRealtime());
+    }
    #endif
 
     // ---- the SAMPLE page's audition ----

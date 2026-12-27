@@ -1792,7 +1792,7 @@ namespace osui
         report_.onClick = [this] { if (onReport != nullptr) onReport(); };
         addAndMakeVisible (report_);
         addChildComponent (demoStop_);
-        demoStop_.onClick = [this] { demo_->stop(); refresh(); };
+        demoStop_.onClick = [this] { demo_->stop (true); refresh(); };
 
         // The faces last, once, for every button on the bar: they are the one
         // colour here that no slot can record (see barButtonFace), so they are
@@ -8370,7 +8370,7 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
        #else
         if (! proc_.demoPreviewActive()) return false;
        #endif
-        bar_.demoTransport()->stop();
+        bar_.demoTransport()->stop (true);
         bar_.refresh();
         return true;
     }

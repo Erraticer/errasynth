@@ -184,7 +184,7 @@ class Player
         int rate = 0;
         unsigned id = 0;
     };
-    enum Phase { idle, waiting, preparing, ready, failed, interrupted, live, inputTaken };
+    enum Phase { idle, waiting, preparing, ready, failed, interrupted, live, inputTaken, stopping };
    #if ! ERRA_FX_ONLY
     Live performance;
     // Only UI/worker own or destroy this storage (under mutex). The audio
@@ -197,6 +197,10 @@ class Player
     std::atomic<ErraSynthAudioProcessor*> parked { nullptr };
     juce::uint32 parkedAt = 0;
     int liveBlock = 0, liveChannels = 0;
+    // Callback lock only. Keep the last DEMO sample before any other audition
+    // is mixed. Neither the engine nor its borrowed FX buffers need to persist.
+    float endpoint[2] {};
+    int fadeLeft = 0;
     static constexpr juce::uint32 restartMs = 100;
    #endif
     std::atomic<Phase> phase { idle };
@@ -412,6 +416,7 @@ public:
                 if (*ticket != generation.load()) return Start::cancelled;
                 stock.swap (clean);
                 liveBlock = p.getBlockSize();
+                fadeLeft = 0;
                 liveChannels = p.getTotalNumOutputChannels();
                 performance.access.spare = stock.get();
                 leaseOwner.store (&p, std::memory_order_release);
@@ -510,6 +515,7 @@ public:
     }
     int beginLive (ErraSynthAudioProcessor& p, const juce::MidiBuffer& events, bool bounce, int frames)
     {
+        if (bounce) fadeLeft = 0;
         if (phase.load() != live)
         {
             retire (p);
@@ -552,8 +558,11 @@ public:
         const double bpm = p.uiBpm() > 0.0 ? p.uiBpm() : p.internalBpm();
         return performance.render (p.engine(), out, channels, offset, frames, p.getUserModuleChain(), bpm);
     }
-    void endLive (ErraSynthAudioProcessor& p)
+    void endLive (ErraSynthAudioProcessor& p, const Buffer& out)
     {
+        for (int ch = 0; ch < std::min (2, out.getNumChannels()); ++ch)
+            endpoint[ch] = out.getSample (ch, out.getNumSamples() - 1);
+        fadeLeft = performance.rate / 1000;
         cursor.store (performance.position);
         lastBlock.store (juce::Time::getMillisecondCounter());
         if (performance.ended() || phase.load() != live)
@@ -563,12 +572,41 @@ public:
             phase.compare_exchange_strong (expected, idle);
         }
     }
+    void finishStop (Buffer& out, const juce::MidiBuffer& events, bool bounce)
+    {
+        if (phase.load() != stopping) return;
+        // No lookahead. Ease the held endpoint to zero for at most 1 ms.
+        // Never replay a stale edge or change existing engine output.
+        const int count = std::min (fadeLeft, out.getNumSamples());
+        if (count > 0 && ! bounce && events.isEmpty() && liveChannels == out.getNumChannels()
+            && juce::Time::getMillisecondCounter() - lastBlock.load() <= 50
+            && out.getMagnitude (0, count) == 0.f)
+        {
+            const float inv = 1.f / float (performance.rate / 1000);
+            for (int ch = 0; ch < std::min (2, liveChannels); ++ch)
+            {
+                if (! std::isfinite (endpoint[ch])) continue;
+                auto* dst = out.getWritePointer (ch);
+                for (int i = 0; i < count; ++i)
+                {
+                    const float t = float (fadeLeft - 1 - i) * inv;
+                    dst[i] = endpoint[ch] * t * t * (3.f - 2.f * t);
+                }
+            }
+            fadeLeft -= count;
+            if (fadeLeft > 0) return;
+        }
+        Phase expected = stopping;
+        phase.compare_exchange_strong (expected, idle);
+    }
    #endif
 
-    void stop()
+    void stop (bool manual = false)
     {
         const juce::SpinLock::ScopedLockType lock (gate);
         ++generation;
+        Phase expected = live;
+        if (manual && phase.compare_exchange_strong (expected, stopping)) return;
         phase.store (idle);
     }
     bool active() const

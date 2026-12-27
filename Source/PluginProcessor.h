@@ -154,7 +154,7 @@ public:
                                    juce::String& error);
     DemoStart tryStartLiveDemoPreview (std::shared_ptr<const PresetDemo>, std::optional<unsigned>& ticket,
                                        juce::String& error);
-    void stopDemoPreview();
+    void stopDemoPreview (bool manual = false);
     bool demoPreviewActive() const;
     double demoPreviewPpq() const;
     juce::String demoPreviewStatus() const;
