@@ -11,6 +11,9 @@
  }
  #define ERRA_REAPER_HOST3 1
 #endif
+#if JUCE_MAC
+ #include "MacContentPaths.h"
+#endif
 #include "Audio/AudioAnalyzer.h"
 #include "DemoPlayback.h"
 #include "ErraTrace.h"
@@ -894,6 +897,58 @@ ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
     ERRA_TRACE ("~processor exit");
 }
 
+#if ! ERRA_FX_ONLY
+namespace
+{
+// The host sees the live gesture. The stored control never contains a mouse bend.
+struct PitchBridge final : ValueBridge
+{
+    PitchBridge (vital::Value* value, VitalEngine& e)
+        : ValueBridge ("pitch_wheel", value), engine (e) {}
+    float getValue() const override
+    {
+        const auto held = engine.mousePitch.load();
+        return held >= 0 ? held : ValueBridge::getValue();
+    }
+    VitalEngine& engine;
+};
+}
+
+void VitalEngine::pitchWheelMidiChanged (float raw)
+{
+    // MidiManager calls this after applying ordinary / master bends only.
+    // When hardware takes over a global drag, release the other channels,
+    // never the newly bent zone or any per-note MPE bend.
+    if (mousePitch.exchange (-1.f) >= 0)
+    {
+        int lo = bendChannel, hi = bendChannel;
+        if (wheelMpe && lo == midi_manager_->lowerMasterChannel()) hi = midi_manager_->lowerZoneEndChannel();
+        else if (wheelMpe && bendChannel == midi_manager_->upperMasterChannel())
+            lo = midi_manager_->upperZoneStartChannel();
+        if (lo > 0) getEngine()->setZonedPitchWheel (0, 0, lo - 1);
+        if (hi < 15) getEngine()->setZonedPitchWheel (0, hi + 1, 15);
+    }
+    bend.external (raw);
+    SynthBase::pitchWheelMidiChanged (raw);
+}
+
+void VitalEngine::modWheelMidiChanged (float raw)
+{
+    modulation.external (raw);
+    SynthBase::modWheelMidiChanged (raw);
+}
+
+unsigned VitalEngine::wheelWrite (const std::string& name, float raw)
+{
+    auto* lane = wheelFor (name);
+    if (! lane) return 0;
+    if (lane == &bend) mousePitch.store (-1.f);
+    ++lane->parameterWrites;
+    lane->external (raw);
+    return ++lane->notifyEpoch;
+}
+#endif
+
 void ErraSynthAudioProcessor::setUpHostParameters()
 {
     if (vital == nullptr)
@@ -910,7 +965,11 @@ void ErraSynthAudioProcessor::setUpHostParameters()
         if (control == controls.end())
             continue;                      // engine has no such control in this build
 
-        auto* bridge = new ValueBridge (details->name, control->second);
+        ValueBridge* bridge =
+           #if ! ERRA_FX_ONLY
+            control->first == "pitch_wheel" ? new PitchBridge (control->second, *vital) :
+           #endif
+            new ValueBridge (details->name, control->second);
         bridge->setListener (this);
         bridgeLookup[details->name] = bridge;
         addParameter (bridge);
@@ -965,7 +1024,19 @@ void ErraSynthAudioProcessor::syncMpeFromControls()
 
     auto it = controls.find ("mpe_enabled");
     if (it != controls.end() && it->second != nullptr)
+    {
+       #if ! ERRA_FX_ONLY
+        const bool mpe = it->second->value() > 0.5f;
+        if (mpe != vital->wheelMpe)
+        {
+            vital->wheelMpe = mpe;
+            vital->mousePitch.store (-1.f);
+            vital->bend.external (0.f);
+            ++vital->bend.notifyEpoch;
+        }
+       #endif
         vital->setMpeEnabled (it->second->value() > 0.5f);
+    }
 
     auto range = controls.find ("mpe_bend_range");
     if (range != controls.end() && range->second != nullptr)
@@ -1008,12 +1079,16 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     armUndoCommit();
 
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
+    unsigned epoch = 0;
+   #if ! ERRA_FX_ONLY
+    epoch = vital->wheelWrite (name, value);
+   #endif
     recordModuleWrite (userChain.get(), name);
     //  The editor, the control server and the AI all write through here, so
     //  this is one of the two places the MPE flag crosses into MidiManager.
     if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
-    queueHostNotification (name, value);         // the host, on the message thread
+    queueHostNotification (name, value, epoch); // the host, on the message thread
     return true;
 }
 
@@ -2600,7 +2675,7 @@ int ErraSynthAudioProcessor::getControlPort() const
 // A control was written by the external interface. The host has to be told, but
 // setValueNotifyingHost is a message-thread operation, so park the change and let
 // handleAsyncUpdate() flush it.
-void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value)
+void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value, unsigned epoch)
 {
    #if ERRA_FX_ONLY
     // Finish the host edit before acknowledging a Bridge bypass change.
@@ -2618,7 +2693,7 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
    #endif
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
-        pendingHostNotifications[name] = value;
+        pendingHostNotifications[name] = { value, epoch };
     }
     triggerAsyncUpdate();
 }
@@ -2626,7 +2701,7 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
 void ErraSynthAudioProcessor::handleAsyncUpdate()
 {
     finishBankTrial();
-    std::map<std::string, float> pending;
+    decltype (pendingHostNotifications) pending;
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
         pending.swap (pendingHostNotifications);
@@ -2634,7 +2709,19 @@ void ErraSynthAudioProcessor::handleAsyncUpdate()
 
     for (auto& change : pending)
         if (auto* bridge = findBridge (change.first))
-            bridge->setValueNotifyHost (bridge->convertToPluginValue (change.second));
+        {
+            const auto value = bridge->convertToPluginValue (change.second.value);
+           #if ! ERRA_FX_ONLY
+            if (auto* lane = vital->wheelFor (change.first))
+            {
+                // The previous listener can start another gesture after swap.
+                if (lane->notifyEpoch == change.second.epoch)
+                    bridge->sendValueChangedMessageToListeners (value);
+                continue;
+            }
+           #endif
+            bridge->setValueNotifyHost (value);
+        }
 }
 
 // The host wrote a parameter (automation or a preset it restored). Route it into
@@ -2644,6 +2731,9 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     if (vital == nullptr || inPresetLoad)
         return;
     vital->valueChangedExternal (name, value);
+   #if ! ERRA_FX_ONLY
+    vital->wheelWrite (name, value);
+   #endif
     recordModuleWrite (userChain.get(), name);
 
     //  The host wrote the switch - automation, a project being restored, or a
@@ -2948,6 +3038,24 @@ bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 
 void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
 {
+   #if ! ERRA_FX_ONLY
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+        // Shared successful preset / project replacement. Invalidate older
+        // gestures but leave existing hardware and host bends alone.
+        if (vital->mousePitch.exchange (-1.f) >= 0.f)
+        {
+            vital->pitchWheelGuiChanged (0.f);
+            vital->bend.external (0.f);
+        }
+        else ++vital->bend.revision;
+        ++vital->bend.notifyEpoch;
+        ++vital->modulation.notifyEpoch;
+        if (vital->getControls().at ("pitch_wheel")->value() != 0.f)
+            ++vital->bend.parameterWrites;
+        vital->modulation.external (vital->getControls().at ("mod_wheel")->value());
+    }
+   #endif
     stopDemoPreview();
     auto current = presetDemo();
     if (current && demo && current->smf == demo->smf) return;
@@ -3058,6 +3166,9 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
     static juce::String resolved;
     for (const auto& c : candidates)
     {
+#if JUCE_MAC
+        if (! erraMac::absolute (c)) continue;
+#endif
         const juce::File f(c);
         if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
         {
@@ -3091,6 +3202,9 @@ const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
     static juce::String resolved;
     for (const auto& c : candidates)
     {
+#if JUCE_MAC
+        if (! erraMac::absolute (c)) continue;
+#endif
         const juce::File f(c);
         if (f.getChildFile("Tables").isDirectory())
         {
@@ -3119,6 +3233,9 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
     juce::String want = osui::UiSettings::get().vitalDir();
     if (want.isEmpty())
         want = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_VITAL_DIR", {});
+#if JUCE_MAC
+    if (! erraMac::absolute (want)) want.clear();
+#endif
     if (want.isEmpty())
         want = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                    .getChildFile("Vital").getFullPathName();
@@ -3170,6 +3287,10 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
     // plugin with a broken content root is a plugin whose wavetable browser is
     // empty, and "your typo is not in force" is a better answer than that. SETTINGS
     // reports which of the two is in use.
+#if JUCE_MAC
+    if (! erraMac::absolute (want) || ! erraMac::accepts (juce::File (want)))
+        want = fallback;
+#endif
     juce::File candidate (want);
     if (! candidate.isDirectory() && ! candidate.getParentDirectory().isDirectory())
         candidate = juce::File (fallback);
@@ -3185,7 +3306,11 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         // A sandboxed host can refuse even a folder whose parent exists, and
         // letting the sub-folders' createDirectory() run would rebuild the chain
         // this guard just declined to build.
-        if (dir.isDirectory())
+        if (dir.isDirectory()
+#if JUCE_MAC
+            && dir.hasWriteAccess()
+#endif
+           )
         {
             for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
             {
@@ -3237,6 +3362,8 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
 
+    // Mac reads factory skins from BinaryData without upgrading user files.
+   #if ! JUCE_MAC
     // Every skin path comes through here - the editor's bootstrap asks for the
     // folder, and so does the SKIN menu - which makes it the one place that can
     // guarantee the shipped example has had its chance to exist before anything
@@ -3247,6 +3374,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     // once-only flag before it asks for this folder, so the inner call returns
     // immediately and the outer call then finds `dir` already resolved.
     ensureFactorySkin();
+   #endif
 
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
@@ -3341,15 +3469,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
         // address used as on Windows - this function's own.
         //
         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
-        // Modules folder resolves to Contents/MacOS/Modules: the binary's
-        // neighbour, which is exactly what the Windows branch above finds and
-        // what pack-release.sh has to copy the factory modules into.
+        // factory data belongs in Contents/Resources/Modules across formats.
         Dl_info info {};
         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
             && info.dli_fname != nullptr)
-            return juce::File (juce::String (info.dli_fname))
-                       .getParentDirectory()
-                       .getChildFile ("Modules");
+            return juce::File (juce::String::fromUTF8 (info.dli_fname))
+                       .getParentDirectory().getParentDirectory()
+                       .getChildFile ("Resources").getChildFile ("Modules");
 #endif
         return juce::File();
     }();
@@ -3392,14 +3518,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
         }
 #elif JUCE_MAC
         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
-        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
-        // what the Windows branch finds and what pack-release.sh copies into.
+        // resolves to Contents/Resources/mascots across formats.
         Dl_info info {};
         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
             && info.dli_fname != nullptr)
-            return juce::File (juce::String (info.dli_fname))
-                       .getParentDirectory()
-                       .getChildFile ("mascots");
+            return juce::File (juce::String::fromUTF8 (info.dli_fname))
+                       .getParentDirectory().getParentDirectory()
+                       .getChildFile ("Resources").getChildFile ("mascots");
 #endif
         return juce::File();
     }();
@@ -4511,7 +4636,11 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
 
     juce::File want;
     const juce::String typed = osui::UiSettings::get().generatedDir().trim();
-    if (typed.isNotEmpty())
+    if (typed.isNotEmpty()
+#if JUCE_MAC
+        && erraMac::absolute (typed) && erraMac::accepts (juce::File (typed))
+#endif
+       )
     {
         const juce::File candidate (typed);
         if (candidate.isDirectory() || candidate.getParentDirectory().isDirectory())

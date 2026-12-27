@@ -1,5 +1,8 @@
 #include "ErraSynthEditor.h"
-#if JUCE_WINDOWS
+#if JUCE_MAC
+#include "../MacContentPaths.h"
+#endif
+#if JUCE_WINDOWS || JUCE_MAC
 #include "AgentPanel.h"
 #endif
 #include "../ErraTrace.h"           // which teardown step froze the host
@@ -1773,8 +1776,16 @@ namespace osui
         //  20 Hz, so the buttons settle within a frame either way.
         undo_.onClick = [this] { proc_.undoFromEditor(); };
         redo_.onClick = [this] { proc_.redoFromEditor(); };
+#if JUCE_MAC
+        undo_.setTooltip ("Undo (Cmd+Z)");
+#else
         undo_.setTooltip ("Undo (Ctrl+Z)");
+#endif
+#if JUCE_MAC
+        redo_.setTooltip ("Redo (Cmd+Shift+Z)");
+#else
         redo_.setTooltip ("Redo (Ctrl+Shift+Z or Ctrl+Y)");
+#endif
         addAndMakeVisible (undo_);
         addAndMakeVisible (redo_);
 
@@ -3207,11 +3218,13 @@ namespace osui
         serum2Dir_.setText (osui::UiSettings::get().serum2Dir(), juce::dontSendNotification);
         contentDir_.setText (osui::UiSettings::get().contentDir(), juce::dontSendNotification);
         generatedDir_.setText (osui::UiSettings::get().generatedDir(), juce::dontSendNotification);
+#if ! JUCE_MAC
         vitalDir_.onTextChange = [this] { osui::UiSettings::get().setVitalDir (vitalDir_.getText().trim()); };
         serumDir_.onTextChange = [this] { osui::UiSettings::get().setSerumDir (serumDir_.getText().trim()); };
         serum2Dir_.onTextChange = [this] { osui::UiSettings::get().setSerum2Dir (serum2Dir_.getText().trim()); };
         contentDir_.onTextChange = [this] { osui::UiSettings::get().setContentDir (contentDir_.getText().trim()); };
         generatedDir_.onTextChange = [this] { osui::UiSettings::get().setGeneratedDir (generatedDir_.getText().trim()); };
+#endif
 
         //  The audition switch. On by default, and the default is the point: a
         //  page that can play what it built is the whole difference between this
@@ -3268,7 +3281,19 @@ namespace osui
                                   juce::dontSendNotification);
         addAndMakeVisible (aiDeepThinkNote_);
 
-        for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_ })
+       #if JUCE_MAC
+        addAndMakeVisible (pickContent_);
+        addAndMakeVisible (pickGenerated_);
+        pickContent_.onClick = [this] { chooseMacFolder (false); };
+        pickGenerated_.onClick = [this] { chooseMacFolder (true); };
+        contentDir_.setTooltip ("Choose a writable folder outside the application or plug-in. Clear to restore the default.");
+        generatedDir_.setTooltip ("Choose a writable folder for rendered audio. Clear to use the content folder.");
+       #endif
+        for (auto* st : { &vitalState_, &serumState_, &serum2State_, &contentState_
+                        #if JUCE_MAC
+                          , &generatedState_
+                        #endif
+                        })
         {
             st->setFont (osui::labelFont (10.5f));
             st->setJustificationType (juce::Justification::centredLeft);
@@ -3281,8 +3306,35 @@ namespace osui
         auto wireVerdict = [this] (juce::TextEditor& ed)
         {
             if (&ed != &generatedDir_) ed.setComponentID ("presetLibraryPath");
+           #if JUCE_MAC
+            auto commit = [this, field = &ed] {
+                auto& settings = osui::UiSettings::get();
+                const auto text = field->getText().trim();
+                if (field == &contentDir_ || field == &generatedDir_)
+                {
+                    if (text.isNotEmpty() && (! erraMac::absolute (text)
+                        || ! erraMac::selectable (juce::File (text), true)))
+                    {
+                        updateLibraryState();
+                        return;
+                    }
+                    if (field == &contentDir_) settings.setContentDir (text);
+                    else settings.setGeneratedDir (text);
+                }
+                else if (text.isEmpty() || erraMac::absolute (text))
+                {
+                    if (field == &vitalDir_) settings.setVitalDir (text);
+                    if (field == &serumDir_) settings.setSerumDir (text);
+                    if (field == &serum2Dir_) settings.setSerum2Dir (text);
+                }
+                updateLibraryState();
+            };
+            ed.onReturnKey = commit;
+            ed.onFocusLost = commit;
+           #else
             ed.onReturnKey = [this] { updateLibraryState(); };
             ed.onFocusLost = [this] { updateLibraryState(); };
+           #endif
         };
         wireVerdict (vitalDir_);
         wireVerdict (serumDir_);
@@ -3323,7 +3375,11 @@ namespace osui
         // Read-only rather than a Label so the path can be selected and copied;
         // it is what a user needs when the button below somehow does not do it
         // for them.
+#if JUCE_MAC
+        logDir_.setTooltip ("Shutdown logs. Settings are stored separately in Library/ErraSynth.");
+#else
         logDir_.setTooltip ("where the traces and the settings live - selectable, so it can be copied");
+#endif
         addAndMakeVisible (logDir_);
 
         diagState_.setFont (osui::labelFont (10.0f));
@@ -3384,7 +3440,11 @@ namespace osui
         //  out of the row, SAVE BUNDLE is what the row is for. Three identical
         //  grey slabs said neither. The weight is resolved in refreshSkinColours().
         saveDiag_.getProperties().set ("primary", true);
+#if JUCE_MAC
+        openLogs_.setTooltip ("Show the log folder in Finder");
+#else
         openLogs_.setTooltip ("open the log folder in Explorer / Finder");
+#endif
         saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
 
         openLogs_.onClick = [this]
@@ -3405,7 +3465,7 @@ namespace osui
         // SAVE BUNDLE opens the preview rather than a file chooser: what would go
         // into the archive is the thing that has to be agreed to before the file
         // naming, not after it.
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         agentButton_.onClick = [this] {
             agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer());
             agentPanel_->setBounds (card_.reduced (2));
@@ -3468,7 +3528,12 @@ namespace osui
         importTrace_.setToggleState (true, juce::dontSendNotification);
         importTrace_.setTooltip ("the preset/wavetable import breadcrumb, last 512 KB");
         instanceCards_.setToggleState (false, juce::dontSendNotification);
+#if JUCE_MAC
+        instanceCards_.setEnabled (false);
+        instanceCards_.setTooltip ("Instance files contain local credentials and are excluded on macOS.");
+#else
         instanceCards_.setTooltip ("one small json per running instance: port, preset, control count");
+#endif
 
         for (auto* t : { &redact_, &importTrace_, &instanceCards_ })
         {
@@ -3548,6 +3613,7 @@ namespace osui
         //  colour that has to be re-recorded on every skin change for no behaviour
         //  at all.
         //
+       #if ! JUCE_MAC
         //  The button is the opposite - it is the one control on this card that
         //  leaves the machine - so it is a real button, and it reports its own
         //  state by changing its own label, the same trick the import badge uses.
@@ -3584,6 +3650,7 @@ namespace osui
                 if (safe != nullptr)
                     safe->checkForUpdates();
             });
+       #endif
     }
 
     //  Which page each panel belongs to, in the order they were added: the
@@ -3918,6 +3985,35 @@ namespace osui
         });
     }
 
+   #if JUCE_MAC
+    void SettingsOverlay::chooseMacFolder (bool generated)
+    {
+        const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+        folderChooser_ = std::make_unique<juce::FileChooser> (
+            generated ? "Choose a folder for rendered audio" : "Choose an ErraSynth content folder",
+            home, juce::String(), true);
+        folderChooser_->launchAsync (juce::FileBrowserComponent::openMode
+                                    | juce::FileBrowserComponent::canSelectDirectories,
+            [safe = juce::Component::SafePointer<SettingsOverlay> (this), generated] (const juce::FileChooser& fc)
+            {
+                if (safe == nullptr) return;
+                const auto folder = fc.getResult();
+                if (folder == juce::File()) return;
+                auto& field = generated ? safe->generatedDir_ : safe->contentDir_;
+                if (! erraMac::selectable (folder, false))
+                {
+                    auto& state = generated ? safe->generatedState_ : safe->contentState_;
+                    state.setText ("no access", juce::dontSendNotification);
+                    state.setTooltip ("Choose a writable folder outside an app or plug-in. The previous location is unchanged.");
+                    ostheme::skinColour (state, juce::Label::textColourId, osui::kDanger);
+                    return;
+                }
+                field.setText (folder.getFullPathName(), juce::dontSendNotification);
+                field.onReturnKey();
+            });
+    }
+   #endif
+
     void SettingsOverlay::updateLibraryState()
     {
         const auto roots = ErraSynthAudioProcessor::presetRoots();
@@ -3927,11 +4023,19 @@ namespace osui
                                            const juce::File& resolved,
                                            juce::Label& label)
         {
+#if JUCE_MAC
+            if (typed.isNotEmpty() && ! erraMac::matches (typed, resolved))
+#else
             if (typed.isNotEmpty() && juce::File (typed) != resolved)
+#endif
             {
                 label.setText ("not found", juce::dontSendNotification);
                 ostheme::skinColour (label, juce::Label::textColourId, osui::kDanger);
+#if JUCE_MAC
+                label.setTooltip ("Enter an absolute path to an accessible library folder.");
+#else
                 label.setTooltip ("this path did not resolve, so the default folder is in use");
+#endif
                 return;
             }
 
@@ -3982,7 +4086,11 @@ namespace osui
             const juce::String typed = contentDir_.getText().trim();
             const juce::File root = ErraSynthAudioProcessor::erraSynthContentDir();
 
+#if JUCE_MAC
+            if (typed.isNotEmpty() && ! erraMac::matches (typed, root))
+#else
             if (typed.isNotEmpty() && juce::File (typed) != root)
+#endif
             {
                 // Typed, and not the one in force: the resolver fell back to the
                 // default rather than build a chain that does not exist.  A count
@@ -3990,14 +4098,30 @@ namespace osui
                 // mistake the three rows above exist to catch.
                 contentState_.setText ("not resolved", juce::dontSendNotification);
                 ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+#if JUCE_MAC
+                contentState_.setTooltip ("Use Choose for a writable folder outside the app or plug-in. Current folder: " + root.getFullPathName());
+#else
                 contentState_.setTooltip ("this path could not be created; in use: "
                                               + root.getFullPathName());
+#endif
             }
+           #if JUCE_MAC
+            else if (root.isDirectory() && ! root.hasWriteAccess())
+            {
+                contentState_.setText ("read only", juce::dontSendNotification);
+                contentState_.setTooltip ("Choose a writable folder. A host may limit access to this location.");
+                ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+            }
+           #endif
             else if (! root.isDirectory())
             {
                 contentState_.setText ("no access", juce::dontSendNotification);
                 ostheme::skinColour (contentState_, juce::Label::textColourId, osui::kDanger);
+#if JUCE_MAC
+                contentState_.setTooltip ("The host could not open this folder. Use Choose to select an accessible location.");
+#else
                 contentState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type the real path");
+#endif
             }
             else
             {
@@ -4025,18 +4149,38 @@ namespace osui
             const juce::String typed = generatedDir_.getText().trim();
             const juce::File inUse = ErraSynthAudioProcessor::generatedAudioDir();
 
+#if JUCE_MAC
+            if (typed.isNotEmpty() && ! erraMac::matches (typed, inUse))
+#else
             if (typed.isNotEmpty() && juce::File (typed) != inUse)
+#endif
             {
                 generatedState_.setText ("not resolved", juce::dontSendNotification);
                 ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+#if JUCE_MAC
+                generatedState_.setTooltip ("Use Choose for a writable folder outside the app or plug-in. Current folder: " + inUse.getFullPathName());
+#else
                 generatedState_.setTooltip ("this path could not be created; takes are going to: "
                                                 + inUse.getFullPathName());
+#endif
             }
+           #if JUCE_MAC
+            else if (inUse.isDirectory() && ! inUse.hasWriteAccess())
+            {
+                generatedState_.setText ("read only", juce::dontSendNotification);
+                generatedState_.setTooltip ("Choose a writable folder. A host may limit access to this location.");
+                ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+            }
+           #endif
             else if (! inUse.isDirectory())
             {
                 generatedState_.setText ("no access", juce::dontSendNotification);
                 ostheme::skinColour (generatedState_, juce::Label::textColourId, osui::kDanger);
+#if JUCE_MAC
+                generatedState_.setTooltip ("The host could not open this folder. Use Choose to select an accessible location.");
+#else
                 generatedState_.setTooltip ("this folder could not be created - a sandboxed host can refuse it; type a path that exists");
+#endif
             }
             else if (typed.isEmpty())
             {
@@ -4123,6 +4267,12 @@ namespace osui
             g.setColour (osui::kOffText);
             g.drawText (osui::StartupCard::versionLine(), versionArea_,
                         juce::Justification::centredRight, false);
+           #if JUCE_MAC
+            // Reuse the update slot without mounting a clickable control.
+            g.setColour (osui::kBodyText);
+            g.drawFittedText ("Check for Mac betas manually", checkUpdates_.getBounds(),
+                              juce::Justification::centred, 1);
+           #endif
         }
 
         if (bundleMode_)
@@ -4321,7 +4471,7 @@ namespace osui
             portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
             controlPort_.setBounds (portRow.removeFromLeft (120));
             portRow.removeFromLeft (Layout::blockGap);
-           #if JUCE_WINDOWS
+           #if JUCE_WINDOWS || JUCE_MAC
             agentButton_.setBounds (portRow.removeFromRight (110));
            #endif
             controlPortNote_.setBounds (portRow);
@@ -4357,6 +4507,15 @@ namespace osui
         {
             tag.setBounds (row.removeFromLeft (Layout::gutter));
             row.removeFromLeft (Layout::blockGap);
+           #if JUCE_MAC
+            if (&ed == &contentDir_ || &ed == &generatedDir_)
+            {
+                auto box = row.removeFromLeft (w);
+                (&ed == &contentDir_ ? pickContent_ : pickGenerated_).setBounds (box.removeFromRight (62));
+                ed.setBounds (box.withTrimmedRight (4));
+            }
+            else
+           #endif
             ed.setBounds (row.removeFromLeft (w));
             row.removeFromLeft (Layout::blockGap);
             state.setBounds (row.removeFromLeft (Layout::verdict));
@@ -4458,6 +4617,10 @@ namespace osui
     void SettingsOverlay::setBundleMode (bool on)
     {
         bundleMode_ = on;
+       #if JUCE_MAC
+        pickContent_.setVisible (! on);
+        pickGenerated_.setVisible (! on);
+       #endif
 
         for (auto* c : { (juce::Component*) &page_,        (juce::Component*) &libTitle_,
                          (juce::Component*) &vitalTag_,    (juce::Component*) &serumTag_,
@@ -8913,7 +9076,7 @@ void ErraSynthEditor::openStartupCard()
     {
         startupCard_ = std::make_unique<osui::StartupCard>();
         startupCard_->onClose = [this] { closeStartupCard(); };
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         if (aiPage_ != nullptr)
             startupCard_->onAgent = [this] {
                 closeStartupCard();

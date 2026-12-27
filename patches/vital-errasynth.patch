@@ -351,6 +351,15 @@
 +    }
 +  }
  }
+@@ -185,7 +215,7 @@
+     listener_->pitchWheelMidiChanged(value);
+   }
+   else if (isMpeChannelMasterUpperZone(channel)) {
+-    engine_->setZonedPitchWheel(value, upperMasterChannel(), upperMasterChannel() + 1);
++    engine_->setZonedPitchWheel(value, upperMasterChannel(), upperMasterChannel());
+     engine_->setZonedPitchWheel(value, upperZoneStartChannel(), upperZoneEndChannel());
+     listener_->pitchWheelMidiChanged(value);
+   }
 --- a/src/common/midi_manager.h
 +++ b/src/common/midi_manager.h
 @@ -119,7 +119,9 @@

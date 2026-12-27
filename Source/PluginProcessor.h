@@ -26,6 +26,7 @@
 #endif
 
 class ErraSynthAudioProcessor;
+namespace osui { class KeyboardWheel; }
 
 class ControlServer;
 
@@ -62,9 +63,35 @@ public:
     using SynthBase::processAudioWithInput;
 #endif
     using SynthBase::processMidi;
+   #if ! ERRA_FX_ONLY
+    struct Wheel
+    {
+        std::atomic<unsigned> revision { 0 };
+        // Physical MIDI moves the display without owning a DAW automation
+        // write. Keep the two invalidation boundaries independent.
+        std::atomic<unsigned> parameterWrites { 0 }, notifyEpoch { 0 };
+        std::atomic<float> display { 0 };
+        void external (float raw) { display.store (raw); ++revision; }
+    };
+    Wheel bend, modulation;
+    std::atomic<float> mousePitch { -1.f }; // host units, negative when not held
+    int bendChannel = 0;
+    std::atomic<bool> wheelMpe { false };
+    void pitchWheelMidiChanged (float) override;
+    void modWheelMidiChanged (float) override;
+    Wheel* wheelFor (const std::string& name)
+    {
+        return name == "pitch_wheel" ? &bend : name == "mod_wheel" ? &modulation : nullptr;
+    }
+    unsigned wheelWrite (const std::string&, float);
+   #endif
     void processMidiChunk (errasynth::MidiChunkCursor& cursor, int offset, int count)
     {
         cursor.dispatch (offset, count, [this] (const juce::MidiMessageMetadata& event, int position) {
+           #if ! ERRA_FX_ONLY
+            if (event.numBytes == 3 && (event.data[0] & 0xf0) == 0xe0)
+                bendChannel = event.data[0] & 15;
+           #endif
             midi_manager_->processMidiMessage (event.getMessage(), position);
         });
     }
@@ -1119,7 +1146,7 @@ public:
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because
     // setValueNotifyingHost is not safe from an arbitrary thread.
-    void queueHostNotification (const std::string& name, float value);
+    void queueHostNotification (const std::string& name, float value, unsigned epoch);
     int getControlPort() const;                // 0 when the server is off
     ControlServer* getControlServer() const { return controlServer.get(); }
 
@@ -1419,6 +1446,7 @@ public:
 
 private:
     friend class VitalEngine; // retire the live demo before replacing the sound
+    friend class osui::KeyboardWheel; // supersede a queued write to the same wheel
     friend class errasynth::demo::Player; // finish a deferred VST2 rack detach
     void setUpHostParameters();                // one ValueBridge per engine control
     void ensureVitalReady (double sampleRate = 0.0);
@@ -1633,7 +1661,8 @@ private:
     vital::output_map modulationReadouts;
     vital::output_map polyModulationReadouts;
     bool modulationReadoutsFetched = false;
-    std::map<std::string, float> pendingHostNotifications;
+    struct PendingHostValue { float value; unsigned epoch; };
+    std::map<std::string, PendingHostValue> pendingHostNotifications;
 
     std::shared_ptr<const PresetDemo> demo_;
     std::unique_ptr<errasynth::demo::Player> demoPlayer_;

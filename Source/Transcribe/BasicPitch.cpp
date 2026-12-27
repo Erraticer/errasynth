@@ -47,6 +47,12 @@ int frameCountFor (size_t numSamples)
 
 bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::string& error)
 {
+#if defined(ERRA_NO_BASIC_PITCH)
+    (void) audio;
+    out = {};
+    error = "Audio-to-MIDI transcription is unavailable. This macOS build does not include the ONNX runtime or Basic Pitch model.";
+    return false;
+#else
     OrtSession& session = basicPitchSession();
 
     if (! session.isOpen())
@@ -131,6 +137,7 @@ bool runBasicPitch (const std::vector<float>& audio, Posteriorgram& out, std::st
     }
 
     return true;
+#endif
 }
 
 } // namespace ostr

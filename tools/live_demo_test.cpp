@@ -577,6 +577,45 @@ void mpe()
     REQUIRE (!r.p.engine().getEngine()->getNumActiveVoices());
     std::puts ("PASS MPE master pedal, equal-pitch members");
 }
+void mpeUpperBend()
+{
+    // MIDI channel 16 must not write past the final inclusive index (15)
+    // into the member bend range next to the zone array.
+    static_assert (vital::kNumMidiChannels - 1 == 15);
+    Run r; r.load();
+    r.set ("mpe_enabled", 1); r.set ("mpe_bend_range", 12); r.set ("pitch_bend_range", 2);
+    r.add (M::controllerEvent (16, 101, 0));
+    r.add (M::controllerEvent (16, 100, 6));
+    r.add (M::controllerEvent (16, 6, 3));
+    r.block();
+    auto check = [&] (int channel, int bend, double hz) {
+        r.add (M::pitchWheel (channel, bend));
+        r.many (50);
+        int first = -1, last = 0, count = 0;
+        float previous = 0;
+        for (int b = 0; b < 140; ++b)
+        {
+            r.block();
+            for (int i = 0; i < r.n; ++i)
+            {
+                const auto x = r.audio.getSample (0, i);
+                if (previous < 0 && x >= 0)
+                {
+                    last = b * r.n + i;
+                    if (count++ == 0) first = last;
+                }
+                previous = x;
+            }
+        }
+        REQUIRE (count > 1 && std::abs ((count - 1) * 48000. / (last - first) - hz) < .15);
+    };
+    r.add (M::noteOn (15, 69, .8f));
+    check (15, 16383, 880.);
+    check (16, 16383, 987.767);
+    check (16, 8192, 880.);
+    check (15, 8192, 440.);
+    std::puts ("PASS MPE upper master index 15 and independent member bend");
+}
 void rack (bool demo, bool noise)
 {
     Run r;r.load();
@@ -629,7 +668,7 @@ int main()
     for(int wet=0;wet<4;++wet) ok &= bounce (wet,127);
     clockAndEdit();input(); REQUIRE (ok);
     rack(false,true);rack(true,true);rack(false,false);rack(true,false);
-    project();mpe();lifecycle();
+    project();mpe();mpeUpperBend();lifecycle();
     REQUIRE (clean);
     reclaimed(0);
     std::puts ("PASS live demo");

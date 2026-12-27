@@ -1,0 +1,43 @@
+name: ErraSynth Intel Mac source smoke
+"on":
+  push:
+    branches: [ci/macos-0425-intel]
+permissions:
+  contents: read
+concurrency:
+  group: erra-macos-0425-intel
+  cancel-in-progress: false
+jobs:
+  intel:
+    if: >-
+      github.event_name == 'push' && github.repository_owner == 'Erraticer' &&
+      github.repository == 'Erraticer/errasynth' && github.event.repository.full_name == github.repository &&
+      github.event.repository.private == false && github.event.repository.fork == false &&
+      github.ref == 'refs/heads/ci/macos-0425-intel' && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Check out this public branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/site/
+            !/third_party/vst2sdk/
+            !/third_party/onnxruntime/lib/
+            !/resources/models/
+            !/resources/fonts/MiSans*
+      - name: Check inputs and run native Intel Standalone and live demo smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = Erraticer/errasynth
+          test "$GITHUB_REF" = refs/heads/ci/macos-0425-intel
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -sm)" = 'Darwin x86_64'
+          python3 -I -B -u scripts/mac_intel_ci.py --build-only

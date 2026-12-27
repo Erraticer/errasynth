@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#if JUCE_MAC
+ #include "MacPresetFiles.h"
+#endif
 
 namespace preset_assets
 {
@@ -109,16 +112,21 @@ private:
     static bool writeNew (const juce::File& file, const void* data, size_t size)
     {
         const auto path = file.getFullPathName();
-       #if JUCE_WINDOWS
+       #if JUCE_MAC
+        if (! erraMac::preset::writeNew (path.toRawUTF8(), data, size)) return false;
+        if (matches (file, data, size)) return true;
+       #else
+        #if JUCE_WINDOWS
         std::FILE* stream = nullptr;
         if (_wfopen_s (&stream, path.toWideCharPointer(), L"wbx") != 0) return false;
-       #else
+        #else
         auto* stream = std::fopen (path.toRawUTF8(), "wbx");
-       #endif
+        #endif
         if (! stream) return false;
         const bool complete = std::fwrite (data, 1, size, stream) == size;
         const bool closed = std::fclose (stream) == 0;
         if (complete && closed && matches (file, data, size)) return true;
+       #endif
         file.deleteFile();
         return false;
     }

@@ -1,361 +1,77 @@
-# macOS 端构建与打包 —— 操作指导
+# ErraSynth 0.4.24 · Mac 内部源码验证
 
-> **适用坐标**：`060610c`（2026-10-15），外加本轮 `build-macos.sh` 的**树根修复**
-> （见第 6 节第 1 条：脚本 441 → 449 行，本文件已按新行号重算）。
-> 行号会漂，改动源码或脚本后请重跑文末的引用校验。
->
-> **一句话状态**：本机（Windows）**产不出 Mac 二进制**。这条链路交付的不是一个 Mac 二进制，
-> 而是「让别人的 Mac 替你产出」的两件东西 —— 一个**构建环境包** + 一个**一键构建脚本**。
-> ⚠️ **这套东西从未在真 Mac 上编译过一次。** 预期要 2–4 轮才过，这是内测包的意义。
+这份工程包含未合入的 Mac 修改，只供授权开发和测试。没有可安装的 Mac 程序。请解压到新的本地目录，不要覆盖旧树。下列命令均从解压出的 ErraSynth-Mac 目录运行，使用原生终端和原生 Python。建议在单独的测试用户中验证，避免影响已有插件、内容和工程。
 
----
+## 第一次只构建乐器
 
-## 0 速览
+准备好 Xcode 或含 macOS SDK、clang++、git、vtool、dsymutil 的开发工具，另需 CMake 3.22+、Ninja、Python 3.9+（建议 3.11+）。不自动安装工具或写入插件目录。Apple Silicon 优先。13.0 是本轮试用的部署目标，最低兼容版本还需验证。
 
-| 你要做的事 | 在哪做 | 关键文件 | 怎么证明没坏 |
-|---|---|---|---|
-| 打「构建环境包」发给有 Mac 的人 | 本机（Git Bash） | `pack-macos-source.sh:1-440` | 脚本自带的**两项回读自检**（必需 9 条 / 禁止 8 条） |
-| 第 2–4 轮：只把改过的源码发过去 | 本机（Git Bash） | `pack-macos-source.sh:229-307` | 自检 + 454 条可读条目，**2.7 MB** 而不是 68 MB（见 2.4） |
-| 在 Mac 上一键构建 | 对方的 Mac | `build-macos.sh:1-449` | 第 7 段产出 `out/ErraSynth-macOS-<arch>.zip` |
-| 让 Mac 认出插件 | 装插件的 Mac | 包内 `README.txt`（由 `build-macos.sh:310-404` 生成） | 三条 `xattr` 命令 |
-| 环境变量：wasmtime 走镜像 | 对方的 Mac | `build-macos.sh:46` | GitHub 被墙时的唯一开关 |
+进入新解压的 ErraSynth-Mac。默认只读取本地缓存。从本轮单独提供的离线依赖目录或获准使用的上游取得对应归档，原样放进包根的 deps/。Apple Silicon 只需第一行，Intel 只需第二行，Universal 需要两份。
 
-**什么不能动**：
-
-- `patches/vital-errasynth.patch` —— `build-macos.sh:179-184` 靠它生成引擎树，删了包直接废。
-- 环境包里的 `JUCE/` —— **不是上游 JUCE**，是 8.0.6 加 `patches/juce-errasynth.patch`（3 文件）。`build-macos.sh` 只在目录缺失时才拦，**装的是上游版不会拦，会静默编过去**：三笔行为（VST3 MIDI CC 白名单、非 ASCII 名称的 UTF-8 解码、teardown 修复）全丢，而编译不报错。
-- 别往包里塞 `vst3sdk/` —— 零引用、498 MB 死重量，见 `build-macos.sh:17-19`。
-
----
-
-## 1 现状与约束
-
-### 1.1 本机为何产不出（三条硬阻塞，实测）
-
-| 阻塞 | 实测结果 | 能否绕过 |
+| [Wasmtime 49.0.1 官方资产](https://github.com/bytecodealliance/wasmtime/releases/expanded_assets/v49.0.1) | 字节 | SHA256 |
 |---|---|---|
-| 无 Apple 工具链 | `clang` / `xcrun` / `xcodebuild` / `osxcross` 全空，无 Xcode | ✗ |
-| macOS SDK 不可再分发 | Apple 许可禁止，且本机根本没有 | ✗ |
-| wasmtime 静态库只有 Windows 版 | `third_party/wasmtime/lib/` 只有 x86_64-windows 的 `.lib` | ✓ 见下 |
+| wasmtime-v49.0.1-aarch64-macos-c-api.tar.xz | 13008128 | 5dd2eb69091572ff7d6cda38810dc63abd779e7de00025978541578931056de3 |
+| wasmtime-v49.0.1-x86_64-macos-c-api.tar.xz | 15038140 | 749f3137b3e07a78a9ed0d07142ddc102825ed2eb6c03c343905e98be9a2c111 |
 
-第 3 条可绕：`build-macos.sh:125-147` 会自己从 GitHub 下载对应架构的 macOS 静态库，
-版本 pinned 在 `build-macos.sh:46`。前两条绕不过。
+两个摘要均已对照 [GitHub Releases API](https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/v49.0.1)。这两个入口属于同一发布方。脚本强制核验大小和内置摘要。旁边如有同名追加 .sha256 的文件，首字段也必须匹配。摘要用于检查内容一致性，未作独立签名认证。
 
-### 1.2 两条路线
+    bash build-macos.sh
 
-| 路线 | 成本 | 何时选 |
+这条命令默认离线，只构建本机架构的乐器 Standalone Release。若没有本地依赖，且允许从上游 GitHub 下载，可改用下列命令。仅在显式允许时从 GitHub 获取缺失的文件。下载暂存于本轮目录，校验摘要、版本和 lipo 切片后才写入缓存。已有错误文件会被拒绝并原样保留。失败后请保留日志，使用全新目录和正确归档再试。
+
+    bash build-macos.sh --fetch
+
+没有二进制依赖时，也可先单独运行 bash build-macos.sh --verify，离线核验源码、引擎和 Agent 文档。每次都创建全新的 runs/mac-XXXXXXXX。默认并行度 3，内存不足时加 --jobs 1。切勿把不同运行目录里的文件混用。
+
+## 验收顺序
+
+先执行 `bash build-macos.sh --build-only --jobs 2` 检查独立版编译。需要六个产物和自动探针时执行 `bash build-macos.sh --fx --probes --jobs 2`，仅在测试账户使用。该命令在本地暂存副本上使用临时签名，保留 ModuleKit 源文件、六个工厂模块（含 Tidefold 和 tide_teeth）和吉祥物，不含离线 npm 缓存。默认共享、禁用共享与扩展采样库三个独立进程的结果分别写入 report/reliability-{default,off,expand}.log。扩展模式仍需带真实多分区素材验证。
+
+| 步骤 | 命令 | 检查 |
 |---|---|---|
-| **朋友的 Mac**（当前） | 对方一次 20–40 分钟 | 内测、一次性、要快 |
-| 云端 macOS CI | **公开仓库**标准 runner 免费；私有仓库 macOS 按 10 倍扣免费额度 | 要反复构建、要可复现 |
+| 1 | bash build-macos.sh | 验证快照、重建 Vital、运行四通道 SIMD、构建乐器应用 |
+| 2 | bash build-macos.sh --config RelWithDebInfo --probes | 调试符号及 UUID、54 组模块处理、预设资源保护、离线渲染 A/B/A 和状态恢复 |
+| 3 | bash build-macos.sh --all-formats | 乐器三格式，检查 AU 元数据与 VST3 实际类 ID |
+| 4 | bash build-macos.sh --fx | 乐器和 FX 各三格式 Release，缺少任意一个都失败 |
+| 5 | bash build-macos.sh --fx --config RelWithDebInfo --probes | 两产品、六套符号、预设、离线合成及 FX 信号链测试 |
+| 6 | bash build-macos.sh --fx --universal | 备齐两种架构静态库。检查所有可执行文件两种切片，随后在两种 CPU 上各自试音 |
 
-两条路跑的是**同一个** `build-macos.sh`，所以本机侧的准备工作是共用的。
+使用 --probes 时会从整理后的乐器应用加载 6 个工厂模块，在 44.1、48、96 kHz 下分别处理 64、256、1024 帧的双声道测试信号。检查非有限值和整体静音。--build-only 模式改为读包内 faust/out。
 
-### 1.3 数据流
+需要无优化调试时加 --config Debug。--build-only 仅编译，跳过资源整理、签名、符号提取和压缩。--probes 会运行独立测试进程，可能建立应用数据、日志和本地控制端口，限定在测试用户中执行。构建本身不会启动独立应用或 DAW。JUCE 的 VST3 清单生成器会在构建期载入插件。
 
-```
-本机（Windows）                           对方的 Mac
-pack-macos-source.sh                      解压
-  ├─ opensynth/   ← git archive HEAD      build-macos.sh 七段
-  ├─ JUCE/        ← 工作树（含 fork 补丁）    0 平台检查   → 1 工具链
-  ├─ vital-src/   ← 工作树                  2 目录检查   → 3 下载 wasmtime 静态库
-  ├─ build-macos.sh                         4 setup-vital.sh 生成引擎树
-  ├─ BUILD-ON-MAC.txt                       5 cmake configure
-  └─ .revision.txt                          6 编译（20–40 min）
-        ↓                                   7 打包 → out/
-  errasynth-macbuild-<hash>-<date>.tar.gz
-```
+## 交回哪些信息
 
----
+先看 report/summary.json 的 result、failed_stage、target、error_type 和 au_results，再看 report/build.log 首个错误。bootstrap 和 manifest 对应启动与清单，toolchain 对应工具链，source 对应源码，simd 对应指令集，dependency 对应 Wasmtime，configure 和 build 对应配置和编译，staging 对应资源和本机测试签名，probes 对应离线测试，installed_plugins 对应插件副本，auval 对应系统 AU 验证。not_run 表示未执行。host_scan 始终标为 manual_pending，真实 DAW 扫描另填 report/host-scan.txt 并单独附上，已压缩的报告不会自动更新。强制中断时以 status.txt 和 build.log 为准。
 
-## 2 本机侧：打环境包
 
-```bash
-./pack-macos-source.sh                       # 落到 ${HOME}/Desktop
-./pack-macos-source.sh --opensynth-only      # 只打源码增量包（第 2 轮起，见 2.4）
-./pack-macos-source.sh --out=/d/somewhere    # 换目标目录
-./pack-macos-source.sh --from-worktree       # 打包工作树（不推荐，见 2.1）
-```
+- 每次脚本结束都会打印本轮 runs/mac-XXXXXXXX/report.tar.gz 的位置。包括失败返回码、完整命令、构建日志，配置成功后还包括版本头。若进程被强制结束，请取 report/build.log。先检查日志中的用户名和本机路径。没有自动上传。
+- 成功时 internal/ 放带资源的本机测试副本，internal.zip 是本机留档。签名仅对副本使用 ad hoc，无开发者证书、无公证。禁止外发。build/ 中的原始文件没有完成资源整理。
+- 崩溃时保存相同运行目录的 symbols/、internal/ 和 build/。附上触发操作、系统和宿主版本、采样率、块长、运行架构、匹配的 .ips 或 .crash 中 Binary Images 和崩溃线程。宿主崩溃请按宿主进程名查找。用 dwarfdump --uuid 分别核对二进制、dSYM 和报告，UUID 不匹配时重新定位原始产物。
+- 卡死时记录时间和最后操作，在活动监视器对相关进程采样，检查 ~/Library/Logs/ErraSynth/shutdown_trace_*.log。确认可分享后只提供相应片段。不要发送 instances 文件、令牌、密钥或客户工程。
+- 编译失败先看 build.log 第一处 error 和相邻命令。用 build/compile_commands.json 定位编译参数。调试独立版可用 lldb "runs/本轮目录/internal/ErraSynth.app/Contents/MacOS/ErraSynth" 再执行 run，异常时 thread backtrace all。若系统拒绝调试或加载，保留原始提示并停止该步骤。
 
-**期望值**（`ac8d393` 实测）：约 **67 MB** 的 tar.gz、**8000+** 条可读条目，
-最后一行是 `Send that one file. Nothing else is needed.`，退出码 `0`。
+## 安装与宿主回归
 
-### 2.1 关键设计：从**提交**导出，不是从磁盘
+仅在获准的专用测试账户使用本机生成的 internal/。先直接启动两个 .app。测试插入前关闭宿主，检查用户级及系统级目录是否已有同名产品。不要覆盖已有安装。仅在空白测试环境中，把两个完整 .vst3 放入 ~/Library/Audio/Plug-Ins/VST3/，把两个完整 .component 放入 ~/Library/Audio/Plug-Ins/Components/。保持资源和文件结构不变。遇到系统保护提示即停止并记录。测试后只移走本轮明确新增的副本。
 
-`pack-macos-source.sh:169-170` 用 `git archive HEAD`，这是刻意的，不是细节：
+将示例中的 mac-XXXXXXXX 换成生成六个产物的实际目录。下面的命令先比对用户级四个插件与本轮测试副本，再检查签名和 AU。仅运行 --auval 时会测试系统当前注册的版本，不能单独证明扫描了新副本。
 
-- 这棵树是**多会话共享**的。走磁盘会把别的会话的半成品一起发给对方 ——
-  本次实践中真的撞到过（一个 +398 行的未提交头文件差点被带进包），
-  而 `.revision.txt` 却写着某个 commit ⇒ **版本号会撒谎**。
-- 从提交导出顺带把 `.git` 和所有 gitignore 路径（`build/`、`releases/`、`_ws/`、
-  `third_party/wasmtime/lib/`）免费排除掉。
+    bash build-macos.sh --installed runs/mac-XXXXXXXX/internal --auval
 
-`--from-worktree`（`pack-macos-source.sh:133-157`）是逃生口，会在 `.revision.txt` 里
-注明 `working tree (NOT a clean commit)`，包名也多带 `-worktree` 后缀（`pack-macos-source.sh:93-101`）。
+| 产品 | Bundle ID | AU 验证 | VST3 | 音频 |
+|---|---|---|---|---|
+| ErraSynth | com.erraticer.errasynth | auval -v aumu Opsn Erra | Instrument、Synth | MIDI 输入、立体声输出 |
+| ErraSynth FX | com.erraticer.errasynthfx | auval -v aufx Opfx Erra | Fx | 立体声输入输出，验证旁路和输入授权 |
 
-### 2.2 排除项
+1. 核对用户级安装路径、版本、插件类别、VST3 CID。用 Logic 或 GarageBand 验 AU，用已有的 REAPER 或 Live 验 VST3，正常扫描和重开，不清缓存。记录插件管理器实际路径、扫描失败原因和宿主架构。FX 沿用 aufx，宿主能否路由 MIDI 需逐个验证。
+2. 测 44.1/48/96 kHz，64/256/1024 帧。乐器测音符、弯音、延音、停止后静音和重复开关窗口。FX 用已知立体声信号测旁路、左右声道、电平、尾音、离线导出和重开。记录无声、削波、爆音、非有限值、CPU 和崩溃。
+3. 验证默认预设、字体、皮肤、调律、6 个工厂模块和 Bobo、Pip。实际加载模块并试音，以便识别宿主对 Wasmtime JIT 的限制。拒绝时保留错误，不调整宿主安全设置。检查编辑器缩放、高分屏、波表编辑和多实例关闭。
+4. 复制一份测试预设，覆盖单区、多区 WAV、同名不同音频、中文及空格路径、移动后重开、缺样本报错和旧文件保护。宿主工程保存后退出重开。只用测试素材。应用默认在 ~/Documents/ErraSynth，Vital 另有 ~/Music/ErraSynth 数据目录，分别核对实际读写。
+5. 本轮 Mac 关闭 Basic Pitch 转录，Windows SAPI 和打包版 ErraSynthBridge.exe 不可用。控制服务仅监听回环。测试账户启动一个实例后运行 python3 -B opensynth/tools/errasynth.py instances，核实进程和端口后再按 CLI 帮助只读查询。多实例、插件沙盒、MCP stdio 与重启后发现需实测。外部面板显示端口及 Python 连接说明。离线草稿暂不可用。Mac 源码测试可用 python3 -B opensynth/tools/errasynth_mcp.py --version 检查版本，去掉 --version 即为 stdio 入口。只在测试用户中使用，避免把实例卡或凭据打进日志。
 
-| 排除 | 原因 | 依据 |
-|---|---|---|
-| `vst3sdk/` 498 MB | 零引用；JUCE 8 自带 VST3 SDK | `build-macos.sh:17-19` |
-| `site/` | 网站，已跟踪但不是插件的一部分 | `pack-macos-source.sh:159-170`（pathspec） |
-| `third_party/vst2sdk/` | 已跟踪的两个文件；Mac 永不问 VST2 | `pack-macos-source.sh:163-167` |
-| `build*` / `_ws` / `releases` / `_zt_scratch` | 6.6 GB 本地残渣（`build-ninja` 单独 633 MB） | `pack-macos-source.sh:139-156` |
-| wasmtime 的 `.lib` / `.dll` | Mac 端自取 `.a` | `pack-macos-source.sh:155-156` |
+## 维护与分发
 
-### 2.3 ⚠️ 两处已知限制
+包内 manifest.json 保存源码和重建后引擎的 SHA256。运行标识由源码基线和清单摘要组成，Mac 修改以 dirty 记录。修改源码后在含 Git 的开发副本重新打完整包，使用 bash pack-macos-source.sh 新路径.tar.gz。旧版覆盖式增量包和 --clean 不适用于本流程。
 
-1. **包内仍带作者路径。** 头部注释已改成如实描述（`pack-macos-source.sh:48-54`）：
-   `CMakeLists.txt`、`docs/`、`patches/README.md` 里有本机路径与用户名，
-   而 `patches/` 是 `setup-vital.sh` 的必需输入、删不得。
-   本机路径最密集的 `guides/` 与 `WS_E_*` 工作文档已于 2026-12-06 归档进不入库的
-   `_notes/`；残留的这些多是运行期真值（短路径、探针 exe、安装路径），见
-   `_notes/docs/OPEN_SOURCE_AUTHORING.md:88`。
-   **对内测无妨，但不等于把树清干净了** —— 公开分发前这条债要还。
-
-2. **自校验失败会直接退出。** `pack-macos-source.sh:411-438` 两项检查任一不过就 `die`。
-   这是有意为之：上一版脚本的 `--exclude` 模式**全是空操作** —— 写的是
-   `--exclude='./opensynth/build'`，而 tar 存的成员名是 `opensynth/build`（无 `./` 前缀），
-   匹配不上 ⇒ `releases/`（5.9 GB）和 `build-ninja/`（633 MB）全进了包，
-   产出 1.09 GB 的 tar。**列排除项要真的量，别照抄。**
-
-### 2.4 增量包：第 2 轮之后走这条路
-
-```bash
-./pack-macos-source.sh --opensynth-only      # 约 2.7 MB
-```
-
-同一棵树，但只装 `opensynth/` + `build-macos.sh` + `.revision.txt`：实测 **2.7 MB / 454 条条目**。
-全量包仍是 68 MB —— 这个模式解决的是**次数**，不是体积。
-
-**为什么必须要有它。** 本文开头那句「预期要 2–4 轮才过」是这条链路的正常成本，而
-`JUCE/`（包内 85 MB）和 `vital-src/`（包内 185 MB）在这几轮里**一个字节都不会变**。
-每轮重发那 68 MB，是在反复寄同一份不变的 287 MB —— 聊天软件里 2.7 MB 是秒传，68 MB 不是。
-
-**对方怎么用**（包内 `UPDATE-ON-MAC.txt` 已写全）：
-
-```bash
-cd errasynth-macbuild
-rm -rf opensynth          # 不能省
-tar -xzf ~/Downloads/errasynth-src-<hash>-<date>.tar.gz
-./build-macos.sh
-```
-
-`rm -rf opensynth` 不省的理由：新提交若删过文件，解压覆盖会把旧文件留在原地，
-编出来的是**两个版本的混合体**，而且没有任何迹象。删了它**不会**丢 `build-macos/`
-（编译树在上一层 `errasynth-macbuild/build-macos`），所以重编仍是**增量**，
-不是再来一次 20–40 分钟。
-
-**代价是包不完整**，只能覆盖进一棵已解压的全量树。所以它的命名是
-`errasynth-src-…` 而不是 `errasynth-macbuild-…`，包里没有 `BUILD-ON-MAC.txt`，
-自检会**明令禁止**出现 `JUCE/`、`vital-src/`、`BUILD-ON-MAC.txt`
-（`pack-macos-source.sh:288-302`）—— 发错包时当场炸，而不是让对方在 Mac 上
-编译到一半才发现源码树是拼的。
-
-**两个模式共用同一份排除规则**（`stage_opensynth()`，`pack-macos-source.sh:131-172`）。
-这是有意抽出来的：排除项是这条链路里**唯一悄悄出过错**的地方（`--exclude` 带 `./` 前缀
-匹配不到任何东西，6.5 GB 就这么混进包），两份拷贝就是两次出错机会。
-
----
-
-## 3 Mac 侧：一键构建
-
-```bash
-cd errasynth-macbuild
-./build-macos.sh
-```
-
-`./build-macos.sh` 在**解压出来的那一层**跑；进 `opensynth/` 里跑同样有效 ——
-包根那份是副本，它会自己 `exec` 进 `opensynth/`（见第 6 节第 1 条）。
-走 GitHub 仓库同步（`_notes/docs/MACOS_HANDOFF_FRIEND.md` 第 7 节）时，就在 `opensynth/` 里跑。
-
-| 参数 | 作用 | 依据 |
-|---|---|---|
-| （无） | 按本机架构构建并打包 | `build-macos.sh:42-46` |
-| `--universal` | arm64 + x86_64 通用包（下载两份 wasmtime 并 `lipo` 合并） | `build-macos.sh:149-170` |
-| `--build-only` | 编译完就停，不打包 | `build-macos.sh:225-229` |
-| `--clean` | 先删构建树 | `build-macos.sh:189-192` |
-| `--help` | 打印头部注释 | `build-macos.sh:53-56` |
-
-环境变量：`ERRA_WASMTIME_MIRROR=https://ghfast.top/`（GitHub 被墙时用，
-读取点 `build-macos.sh:46`，使用点 `build-macos.sh:134-139`）。
-
-### 3.1 七段流程与期望值
-
-| 段 | 行 | 期望输出 |
-|---|---|---|
-| 0 平台 | `build-macos.sh:68-73` | 非 Darwin 直接 `die`（提示 Windows 用 `pack-release.sh`） |
-| 1 工具链 | `build-macos.sh:75-100` | 缺 `cmake`/`ninja` 时给 `brew install cmake ninja` |
-| 2 源码树 | `build-macos.sh:102-117` | 打印 JUCE 与 vital-src 路径、工厂模块数（正常为 `4`） |
-| 3 wasmtime | `build-macos.sh:119-172` | 落到 `third_party/wasmtime/lib/libwasmtime.a`（约 80 MB） |
-| 4 引擎树 | `build-macos.sh:174-186` | 跑 `scripts/setup-vital.sh`；失败时回显日志末 30 行 |
-| 5 configure | `build-macos.sh:188-211` | `-DCMAKE_OSX_ARCHITECTURES` + `-DVITAL_SRC=<生成的引擎树>` |
-| 6 编译 | `build-macos.sh:213-223` | **首次 20–40 分钟**（JUCE + vital + 插件全量编译） |
-| 7 打包 | `build-macos.sh:231-439` | `out/ErraSynth-macOS-<arch>.zip` |
-
-### 3.2 产物
-
-```
-out/ErraSynth-macOS-<arch>/
-    ErraSynth.vst3           VST3  —— Ableton / Reaper / FL / Studio One / Cubase / Bitwig
-    ErraSynth.component      AU    —— Logic / GarageBand（只读 AU）
-    ErraSynth.app            独立版 —— 不需要 DAW
-    licences/                8 份   —— build-macos.sh:268-280
-    VERSION.txt              —— build-macos.sh:298-308
-    README.txt               安装说明，含 xattr 三条命令 —— build-macos.sh:310-404
-    SOURCE.md                GPLv3 源码指向 —— build-macos.sh:406-432
-```
-
-工厂模块被塞进**每个 bundle 的 `Contents/MacOS/Modules/`**（`build-macos.sh:249-263`），
-不是包根目录。原因：插件靠 `dladdr` 问「我是从哪个文件加载的」再找旁边的 `Modules/`
-（`Source/PluginProcessor.cpp:1348-1362`）。
-
----
-
-## 4 平台适配清单
-
-本次 macOS 移植 = **CMakeLists.txt 9 处** + **5 个源文件里的分支**。
-
-### 4.1 CMakeLists.txt（9 处）
-
-| # | 位置 | 改了什么 | 为什么 |
-|---|---|---|---|
-| 1 | `CMakeLists.txt:18-26` | `VITAL_SRC` 可覆盖（环境变量 → Windows 默认 → 其他平台默认兄弟目录） | Windows 必须写死绝对路径（深层路径会撞 obj 文件名上限） |
-| 2 | `CMakeLists.txt:36-47` | 格式集按平台分化；`juce_set_vst2_sdk_path` 只在非 APPLE 时调用 | VST2 头是 Steinberg 私有，Mac 侧不需要也不能带 |
-| 3 | `CMakeLists.txt:63-66` | `FORMATS ${ERRA_PLUGIN_FORMATS}` + 新增 `AU_MAIN_TYPE` | 不设 `AU_MAIN_TYPE` 时 JUCE 把 AU 注册成**效果器**，Logic 永远不列出 |
-| 4 | `CMakeLists.txt:523-527` | `__SSE2__=1` 加 `if(MSVC)` 守卫（层定义） | Apple clang 在 x86_64 自己定义；**arm64 定义了会走 CPU 没有的 SSE 路径** |
-| 5 | `CMakeLists.txt:756-761` | 同上，改成 target 级 | 同 4 |
-| 6 | `CMakeLists.txt:820-824` | wasmtime 库名按平台（Windows `.lib` / 其他 `libwasmtime.a`） | 文件名不同，写进错误信息能省一轮猜 |
-| 7 | `CMakeLists.txt:856-860` | 8 个 Windows 系统库（`ws2_32`…`sapi`）包进 `if(WIN32)` | macOS 无这些库 |
-| 8 | `CMakeLists.txt:872-880` | `/MAP` 循环包进 `if(MSVC)` | `/MAP` 是 MSVC 链接器选项；`WavetableFaultTrap.cpp` 同理降级 |
-| 9 | `CMakeLists.txt:456-468` | `ErraSynthAgentTests` 自定义 target 包进 `if(WIN32)` | 它靠 PowerShell，Mac 上跑不了；宁可不存在，也别留个跑不了的 target |
-
-### 4.2 源文件（5 个）
-
-| 文件 | 位置 | 改了什么 |
-|---|---|---|
-| `Source/ErraTrace.cpp` | `Source/ErraTrace.cpp:393`（macOS 分支起点，注释原文 *"the narration, without the thread table"*）/ `Source/ErraTrace.cpp:517-527`（日志目录）/ `Source/ErraTrace.cpp:429-432`（`currentThreadId`） | 保留 Windows 全部（含线程表、看门狗）；新增 macOS 分支：**保留逐行叙事**（「卡在哪一步」的关键），**去掉线程表**（`CreateToolhelp32Snapshot`/`GetThreadTimes` 无对等物，理由见 `Source/ErraTrace.cpp:16-17`）。日志目录改 `~/Library/Logs/ErraSynth/`，其他平台 `~/.local/state/ErraSynth/`；`currentThreadId()` 改用 `std::hash<std::thread::id>`（不需要 pthread） |
-| `Source/ControlServer.cpp` | `Source/ControlServer.cpp:29`（含 include 分支）/ `Source/ControlServer.cpp:44-47`（函数分支） | 非 Windows 的 `currentProcessId()` 从 `return 0` 改成 `::getpid()`。**返回 0 会让多实例共用 discovery 文件** —— 独立版与 DAW 里的插件会互答对方的查询 |
-| `Source/PluginProcessor.cpp` | `Source/PluginProcessor.cpp:47`（include）/ `Source/PluginProcessor.cpp:1348-1362`（`dladdr` 分支） | 工厂模块目录：Windows 用 `GetModuleHandleEx`，macOS 用 `dladdr`。两者都拿「本函数自己的地址」去问「这个地址在哪个文件里」，落到 `Contents/MacOS/Modules` |
-| `Source/ui/ModDrag.h` | `Source/ui/ModDrag.h:10-12`（include）/ `Source/ui/ModDrag.h:87-91`（函数分支） | 非 Windows 分支 `#include <unistd.h>`（**必须在命名空间外**，因为 `currentProcessId()` 在 `namespace osui::moddrag` 内部）+ `::getpid()`。pid 进了文件名，常量会让两个实例把各自的矩形混进同一个文件 |
-| `Source/ui/WavetableFaultTrap.cpp` | `Source/ui/WavetableFaultTrap.cpp:13` | SEH 是 MSVC 专有 ⇒ 整体包进 `#if defined(_WIN32)`，`#else` 降级为「直接调用、无从捕获」。`#include "WavetableFaultTrap.h"` 移到 `#if` **之前**（头本身平台无关） |
-
----
-
-## 5 安装与分发
-
-### 5.1 三种格式落到哪
-
-| 格式 | 目标目录 | 给谁用 |
-|---|---|---|
-| `ErraSynth.vst3` | `~/Library/Audio/Plug-Ins/VST3/` 或 `/Library/Audio/Plug-Ins/VST3/` | 绝大多数宿主 |
-| `ErraSynth.component` | `~/Library/Audio/Plug-Ins/Components/` 或 `/Library/…/Components/` | Logic / GarageBand |
-| `ErraSynth.app` | 任意位置 | 独立运行 |
-
-**必须整个文件夹拷贝**（bundle 不是文件）。拷错目录 = 永远不出现：
-`.vst3` 放 Components 里看不到，`.component` 放 VST3 里也看不到。
-
-### 5.2 拦路的不是「没签名」，是 quarantine
-
-| 机制 | 是什么 | 怎么解 |
-|---|---|---|
-| 没签名 / 未公证 | 没买 $99/年开发者账号 | 本身不阻止加载（多数宿主照常） |
-| `com.apple.quarantine` 扩展属性 | macOS 给**下载来的**文件打的标记 | `xattr -dr` 删掉即可 |
-
-```bash
-# 装在 /Library（所有用户）
-sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
-sudo xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/ErraSynth.component
-
-# 装在 ~/Library（只有自己，不需要 sudo）
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/ErraSynth.vst3
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/ErraSynth.component
-```
-
-**每种格式各有自己的 quarantine 属性，要各跑一次。**
-这些命令已写进包内 `README.txt`（`build-macos.sh:351-370`），对方不需要来问你。
-
-⚠️ **系统设置里的「仍要打开」对插件不可靠** —— 那个按钮是给 Finder 里双击的 app 用的，
-不是给宿主加载的插件用的（`build-macos.sh:324-326` 已注明）。
-
-$99/年买的不是「能不能用」，而是「用户要不要动手」。
-
----
-
-## 6 失败排查表
-
-| 现象 | 真因 | 处置 |
-|---|---|---|
-| `ERROR: This script builds the macOS plugin and only runs on macOS` | 在非 Mac 上跑了 | 正常拦截，见 `build-macos.sh:70-73` |
-| `JUCE is missing from <root>/JUCE` | 用的是上游 JUCE 或没解压全 | 要带 fork 补丁的那份（`patches/juce-errasynth.patch`，3 文件 6 笔） |
-| configure 阶段报找不到 `libwasmtime.a` | 第 3 段下载失败/被截断 | 加 `ERRA_WASMTIME_MIRROR` 重跑；检查 `$ROOT/.wasmtime-dl/` |
-| 编译报 `algorithm: No such file or directory` 且**全项目同时挂** | 工具链/环境问题，**不是代码问题** | 先确认 `xcode-select -p` 有输出 |
-| 链接报 SSE 相关符号 | ARM64 上误定义了 `__SSE2__` | 检查 `CMakeLists.txt:523-527` 的 `if(MSVC)` 守卫是否还在 |
-| Logic 里找不到插件 | AU 被注册成效果器 | 检查 `CMakeLists.txt:63-66` 的 `AU_MAIN_TYPE` |
-| 宿主里没有插件，但文件确实拷进去了 | `quarantine` 没清 | 见 5.2，**每种格式各跑一次** |
-| 插件起来了但模块列表是空的 | `Modules/` 没跟着 bundle 走 | 工厂模块必须在 `Contents/MacOS/Modules/`，见 3.2 |
-| `VERSION.txt` 里 `git commit: unknown` | 包里没有 `.git` | `build-macos.sh:285-289` 会回退读 `.revision.txt`；确认包里有它 |
-| 环境包体积异常大（>500 MB） | 排除项没生效 | 对照 2.2 逐条量；`git archive` 无 `--exclude`，要用 pathspec，见 `pack-macos-source.sh:159-170` |
-
-### 脚本里已修掉的五类坑（改脚本时别改回去）
-
-| 坑 | 症状 | 修法 |
-|---|---|---|
-| **脚本副本被放到树根**：`pack-macos-source.sh` 会把 `build-macos.sh` 复制到**包根**一份，而脚本用 `ROOT="$HERE/.."` 定位树根 | 从包根跑 ⇒ `no CMakeLists.txt in <包根>` —— **报错把「少 `cd` 一层」说成「包坏了」**，而 `BUILD-ON-MAC.txt` 教读者的正是这个位置。实测：从包根跑死在 `build-macos.sh:104`；进 `opensynth/` 跑则 `JUCE` / `vital-src` 全部找到 | 脚本自己识别位置：`$HERE` 无 `CMakeLists.txt` 而 `$HERE/opensynth/` 有 ⇒ `exec` 进去，见 `build-macos.sh:32-38` |
-| 命令替换里做失败判定：`$( [ x ] && echo y )` | 在 `set -e` 下**脚本直接被杀**，且没有报错 | 改成 `if`，见 `pack-macos-source.sh:89-96` |
-| 赋值里带管道：`$(sed … \| head -1)` | `pipefail` 下 `head` 提前关管道会带走整个脚本 | 改用 `awk`，见 `build-macos.sh:291-296` |
-| `tar --exclude` 模式带着 `./` 前缀 | **全是空操作**（成员名没有 `./`），悄悄把 `releases/` 打进包 | 量实际成员名，见 `pack-macos-source.sh:135-138` |
-| 数组用 `-f` 判定：`[ ! -f "$ARR" ]` | 对数组无意义，恒真/恒假 | 用 `${#ARR[@]}`，见 `build-macos.sh:164` |
-
----
-
-## 7 已知未决 / 风险
-
-| # | 项 | 状态 |
-|---|---|---|
-| 1 | **9 处适配从未在真 Mac 编译过** | 全部为**推断**，未经编译器验证 |
-| 2 | `AU_MAIN_TYPE kAudioUnitType_MusicDevice` | 推断；若 Logic 仍不列，查这里 |
-| 3 | `dladdr` 分支（`Source/PluginProcessor.cpp:1348-1362`） | 推断；未验证 bundle 内路径解析 |
-| 4 | wasmtime macOS 库名 `libwasmtime.a` | 推断（按上游 release 命名），首次下载即可证伪 |
-| 5 | `ErraTrace.cpp` 的 macOS 分支 | 去掉了线程表 ⇒ **Mac 上拿不到线程级停顿信息**，只有逐行叙事 |
-| 6 | 环境包带作者路径 | 见 2.3 第 1 条，公开分发前必须闭合 |
-| 7 | `SOURCE.md` 的公开下载地址 | 内部测试指向「问给你的人要」；公开发布须补 URL |
-| 8 | `AU` 与 `VST3` 的 `Modules/` 落点 | 由 `dladdr` 决定，未实机验证；若模块列表空，先查这里 |
-| 9 | **未设 `CMAKE_OSX_DEPLOYMENT_TARGET`** | 建议显式给 `11.0`。arm64 的绝对下限就是 11.0；不设时最低系统版本由 SDK 默认值决定，而那个值随 Xcode 版本漂，你无法预知产物能装在哪些 Mac 上。零成本保险，不是已证的 bug |
-| 10 | `JUCE/` 走的是**工作树 tar**，不是 `git archive` | 本仓 `.gitattributes` 的 `* text=auto eol=lf` 因此对它不生效 ⇒ **约 3900 个文件带 CRLF 进包**（实测 2587 个 `i/crlf` + 1326 个 `i/lf w/crlf`）。**已验证不影响构建**：JUCE 里只有 2 个 `.py`（`docs/doxygen/process_source_files.py`、LV2 SDK 的生成脚本），都不在 VST3/AU/Standalone 的构建路径上；`vital-src` 抽查 300 个文件 0 个 CR。属"不干净但不致命"——要清得先 renormalize JUCE fork |
-| 11 | 这棵树是**多会话共享**的：`CMakeLists.txt` 与 `Source/ErraTrace.cpp` 在 2026-10-15 被别的会话大改并已提交（前者 +54 行的 git revision 戳，后者 +236 行的 `logDirectory()` / `rotateLogs()` 重构） | **已按内容复核，mac 分支全部无恙**：`logDirectory()`（`Source/ErraTrace.h:118`）与 `rotateLogs()`（`Source/ErraTrace.h:145`）都在头里声明，mac 分支（`Source/ErraTrace.cpp:393-555`）在定义之前调用它们不会报"未声明"；`configure_file` 落在 `${CMAKE_CURRENT_BINARY_DIR}/generated/`（`CMakeLists.txt:334-338`）⇒ 无 `.git` 的包里只是得到 `ERRA_GIT_COMMIT=unknown`（`CMakeLists.txt:315-316` 有兜底），**不硬失败**；全仓已跟踪的 `Source/**.cpp\|h` 里没有未加 `_WIN32` / `JUCE_WINDOWS` 守卫的 Windows-only 文件（唯四命中是 `Source/third_party/zstd/*`，它们用 `_MSC_VER`，误报）。⚠️ 代价：`CMakeLists.txt` 的 **6 条引用因此漂了（已按内容重算）** —— 这正是本文件开头"改动源码后重跑校验"存在的理由 |
-
----
-
-## 8 速查
-
-```bash
-# —— 本机：打环境包（约 68 MB，落 ~/Desktop）。只做一次 ——
-./pack-macos-source.sh
-
-# —— 本机：第 2 轮起只发源码增量（约 2.7 MB）——
-./pack-macos-source.sh --opensynth-only
-
-# —— 本机：只有这些文件被 mac 改动，改了要重打 ——
-# 把 <base> 换成你上次打环境包时的提交（本库就是开发库，sha 直接解析）
-git diff --stat <base>..HEAD
-
-# —— 对方 Mac：构建 ——
-cd errasynth-macbuild && ./build-macos.sh
-ERRA_WASMTIME_MIRROR=https://ghfast.top/ ./build-macos.sh   # GitHub 被墙
-
-# —— 对方 Mac：只想编译不要包 ——
-./build-macos.sh --build-only
-
-# —— 验证环境包完整性（自带的，不用另写）——
-./pack-macos-source.sh    # 末段 "Verifying" 两项不过会 die
-```
-
-### 文档自身的校验
-
-本文所有 `文件:行` 引用可用 `agent-context-doc` 技能自带的 `verify_citations.py` 机器校验：
-
-```bash
-python <skill>/scripts/verify_citations.py docs/MACOS_BUILD.md .
-```
-
-期望：`引用 N 条，异常 0 条`，且无「裸缩写」告警。**改动源码后重跑一次**，行号漂了它会指出来。
+内部构建未满足分发条件。正式分发前先完成两产品宿主矩阵、ARM 和 Intel 运行验证、依赖摘要及最低系统核验、第三方许可和相应源码审查。单独授权后再准备 Developer ID 身份、时间戳、Hardened Runtime 和最小权限评审，特别验证插件宿主中的 JIT。资源定稿后按内到外签名并验证，选择签名安装包或磁盘映像，按当时平台要求完成公证、装订、系统评估和干净账户安装卸载测试。本包不执行这些分发操作。
