@@ -5427,14 +5427,10 @@ void ErraSynthAudioProcessor::ensureFactoryPreset()
     // Recursive, because the library itself is scanned recursively: a user who
     // files everything under Bass/ and Leads/ has a full library and an empty
     // top level, and a top-level-only check would drop a Default into it.
-    {
-        juce::Array<juce::File> existing;
-        dir.findChildFiles (existing, juce::File::findFiles, true);
-
-        for (const auto& f : existing)
-            if (hasPresetExtension (f.getFileName()))
-                return;
-    }
+    // Editor startup only needs the first match. Leave the full walk to the index.
+    for (const auto& entry : juce::RangedDirectoryIterator (dir, true, "*", juce::File::findFiles))
+        if (hasPresetExtension (entry.getFile().getFileName()))
+            return;
 
     if (! dir.isDirectory() && dir.createDirectory().failed())
         return;
