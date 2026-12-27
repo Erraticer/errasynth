@@ -420,6 +420,51 @@ void competingStop()
     }
     std::puts ("PASS concurrent project restore and UI stop x12");
 }
+void stoppedWithoutCallbacks()
+{
+    Run r;
+    r.load();
+    for (bool restart : { false, true })
+    {
+        r.play();
+        REQUIRE (r.many (24) > .001f && r.held() == 1);
+        {
+            // The last host block still owns the lock when the UI stops.
+            // No more audio callbacks until the next bounce or audition.
+            const juce::ScopedLock lastBlock (r.p.getCallbackLock());
+            std::thread ui ([&] { r.p.stopDemoPreview(); });
+            ui.join();
+            REQUIRE (! r.p.demoPreviewActive());
+        }
+        if (restart)
+        {
+            r.play();
+            REQUIRE (r.many (24) > .001f);
+            juce::Thread::sleep (360);
+            const juce::ScopedLock read (r.p.getCallbackLock());
+            REQUIRE (r.p.demoPreviewActive() && r.held() == 1);
+            r.p.stopDemoPreview();
+        }
+        else
+        {
+            for (int i = 0; i < 160; ++i)
+            {
+                juce::Thread::sleep (10);
+                const juce::ScopedLock read (r.p.getCallbackLock());
+                if (! r.held()) break;
+            }
+        }
+        {
+            const juce::ScopedLock read (r.p.getCallbackLock());
+            REQUIRE (! r.held());
+        }
+        reclaimed (0);
+        r.p.setNonRealtime (true);
+        REQUIRE (r.block() < 1.e-6f);
+        r.p.setNonRealtime (false);
+    }
+    std::puts ("PASS stop without further callbacks and immediate restart");
+}
 void lifecycle()
 {
     Run r (511,44100);r.load();
@@ -534,6 +579,7 @@ int main()
     revised &= takeOverAt(1000,true);
     revised &= vst2Restart();
     REQUIRE(revised);
+    stoppedWithoutCallbacks();
     competingStop();
     multi();hostTail("delay_on");hostTail("reverb_on");tempo();
     for(int wet=0;wet<4;++wet) edge(wet);

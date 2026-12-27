@@ -190,7 +190,7 @@ class Player
     // Only UI/worker own or destroy this storage (under mutex). The audio
     // callback releases its borrow with one atomic store, even on bounce.
     std::unique_ptr<vital::LiveDemoAccess::Spare> stock;
-    std::atomic<bool> leased { false };
+    std::atomic<ErraSynthAudioProcessor*> leaseOwner { nullptr };
     // The processor joins this worker before tearing down the engine.
     // All mutable performance state, including the deferred release,
     // is serialized by the JUCE callback lock. Only poll the flag unlocked.
@@ -289,7 +289,13 @@ class Player
                             juce::Time::getMillisecondCounter() - parkedAt >= restartMs)
                             retireForEngineChange (*p);
                     }
-                    if (stock && ! leased.load (std::memory_order_acquire))
+                    // UI Stop may miss the callback lock on the host's last
+                    // block. Retry here without waiting for another block.
+                    // The mutex excludes a new lease and retireStopped checks
+                    // the phase again under the callback lock.
+                    if (auto* p = leaseOwner.load (std::memory_order_acquire); p && phase.load() != live)
+                        retireStopped (*p);
+                    if (stock && ! leaseOwner.load (std::memory_order_acquire))
                     {
                         auto old = std::move (stock);
                         lock.unlock();
@@ -408,7 +414,7 @@ public:
                 liveBlock = p.getBlockSize();
                 liveChannels = p.getTotalNumOutputChannels();
                 performance.access.spare = stock.get();
-                leased.store (true, std::memory_order_release);
+                leaseOwner.store (&p, std::memory_order_release);
                 wake.notify_one();
                 cursor.store (0);
                 clipRate.store (rate);
@@ -481,7 +487,7 @@ public:
         if (performance.access.owned) performance.finish (p, *p.engine().getEngine());
         performance.access.spare = nullptr;
         if (detach) p.detachUserModuleChain();
-        leased.store (false, std::memory_order_release);
+        leaseOwner.store (nullptr, std::memory_order_release);
     }
     void observeUser (ErraSynthAudioProcessor& p, const Buffer& out)
     {
@@ -491,7 +497,7 @@ public:
     }
     void retireStopped (ErraSynthAudioProcessor& p)
     {
-        if (! leased.load (std::memory_order_acquire)) return;
+        if (leaseOwner.load (std::memory_order_acquire) != &p) return;
         const juce::ScopedTryLock callback (p.getCallbackLock());
         if (callback.isLocked() && phase.load() != live) retire (p);
     }
