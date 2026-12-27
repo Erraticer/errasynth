@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 from string import Template
 
+import note_archive as archive
+
 PLATFORMS = {"Windows x64": "windows", "macOS arm64": "macos",
              "Ubuntu 24.04 x86_64": "linux"}
 TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-(macos-beta|linux-pilot)\.([1-9][0-9]*))?")
@@ -43,7 +45,7 @@ def validate(rows, facts):
     prev = date.max
     current = tuple(map(int, facts["version"].split(".")))
     for row in rows:
-        if set(row) - {"details"} != {"tag", "date", "url", "platform", "prerelease", "zh", "en"}:
+        if set(row) - {"details", "build", "files"} != {"tag", "date", "url", "platform", "prerelease", "zh", "en"}:
             raise ValueError("Release archive only accepts published summaries")
         tag = row["tag"]
         match = TAG.fullmatch(tag)
@@ -55,14 +57,10 @@ def validate(rows, facts):
                 or tuple(map(int, match[1].split("."))) > current
                 or not all(isinstance(row[l], str) and row[l].strip() for l in LANGUAGES)):
             raise ValueError(f"Invalid release archive entry {tag!r}")
-        notes = row.get("details", [])
-        if not isinstance(notes, list):
-            raise ValueError("Details must be a list")
-        for note in notes:
-            if (not isinstance(note, dict) or set(note) - {"image"} != set(LANGUAGES)
-                    or not all(isinstance(note[l], str) and note[l].strip() for l in LANGUAGES)
-                    or not re.fullmatch(r"[a-z0-9-]+", note.get("image", "none"))):
-                raise ValueError(f"Invalid release detail in {tag}")
+        notes = row.get("details")
+        if not isinstance(notes, list) or not notes or not all(map(archive.valid_detail, notes)):
+            raise ValueError(f"Missing or invalid release details in {tag}")
+        archive.check_downloads(row, match, facts)
         prev = published
         seen.add(tag)
     if not {facts["release_tag"], facts["mac_prerelease"]["tag"]} <= seen:
@@ -70,7 +68,9 @@ def validate(rows, facts):
     return facts["linux_pilot"]["tag"] in seen
 
 
-def render(template, rows, origin, language):
+def render(template, rows, facts, language, milestones):
+    origin = facts["site_url"].rstrip("/")
+    zh = language == "zh"
     lang, route, title, other, download, all_label, utc = LANGUAGES[language]
     alt, alt_route = LANGUAGES["zh" if language == "en" else "en"][:2]
     filters = {"all": all_label, "windows": "Windows", "macos": "macOS", "linux": "Linux"}
@@ -92,12 +92,12 @@ def render(template, rows, origin, language):
         for note in row.get("details", []):
             more.append(f'<p>{escape(note[language])}</p>')
             if "image" in note:
-                src = f'/assets/notes/{tag}/{note["image"]}.png'
-                caption = escape(note[language])
-                more.append(f'<a class="screen" href="{src}"><img loading="lazy" '
-                            f'src="{src}" alt="{caption}"></a>')
-        label = "更新详情" if language == "zh" else "Details"
-        body = f'<details><summary>{label}</summary>{"".join(more)}</details>' if more else ""
+                more.append(archive.figure(tag, note, language))
+        more.append(archive.file_list(row, kind, language, tag == facts["release_tag"]))
+        label = "更新详情" if zh else "Details"
+        url_label = "本版链接" if zh else "Link to this release"
+        body = (f'<details class="note"><summary>{label}</summary>{"".join(more)}</details>'
+                f'<a class="perma" href="#{tag}" aria-label="{url_label} · {version}">{url_label}</a>')
         entries.append(
             f'<li id="{tag}" data-os="{kind}"><time datetime="{stamp}">{stamp}</time>'
             f'<div><h2><a href="{escape(row["url"])}">{version} <span>{platform}</span>'
@@ -105,7 +105,12 @@ def render(template, rows, origin, language):
     return Template(template).substitute(
         lang=lang, title=title, switch=other, alt=alt, alt_route=alt_route,
         origin=origin, route=route, download=download, filters=controls,
-        utc=utc, entries="\n".join(entries))
+        utc=utc, entries="\n".join(entries), timeline=archive.development(milestones, language),
+        early="0.4.0 发布前" if zh else "Before 0.4.0", between="版本之间" if zh else "Between releases",
+        search="搜索版本、功能或提交号" if zh else "Search versions, features or commits",
+        zoom="切换原图大小" if zh else "Toggle original size",
+        close="关闭图片" if zh else "Close image", top="回到顶部" if zh else "Back to top",
+        empty="没找到相关记录" if zh else "No matches", reset="清除搜索" if zh else "Clear search")
 
 
 def prepare(site, facts):
@@ -113,12 +118,14 @@ def prepare(site, facts):
     rows = json.loads((path / "release-history.json").read_text(encoding="utf8"))
     fields = linux_fields(facts["linux_pilot"], facts["repo_url"])
     live = validate(rows, facts)
+    milestones = json.loads((path / "development-history.json").read_text(encoding="utf8"))
+    archive.check_development(milestones, rows)
     latest = next(row for row in rows if row["tag"] == facts["release_tag"])
     for lang in LANGUAGES:
         fields["HISTORY_" + lang.upper()] = escape(latest[lang])
     template = (path / "_releases.template.html").read_text(encoding="utf8")
     pages = {data[1].strip("/") + "/index.html":
-             render(template, rows, facts["site_url"].rstrip("/"), language)
+             render(template, rows, facts, language, milestones)
              for language, data in LANGUAGES.items()}
     return fields, live, pages
 

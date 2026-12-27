@@ -1,5 +1,66 @@
 [
   {
+    "tag": "v0.4.26",
+    "date": "2026-12-27",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.26",
+    "build": "378738c1eddd660688105bcce1acc98fe1cbfae3",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.26_378738c.exe",
+        "bytes": 92431150,
+        "sha256": "9b1428f85bd23f400ab3736c584303e92c418ea559d53fdd1738c5ce8034f503"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.26_378738c.exe",
+        "bytes": 25649890,
+        "sha256": "9768bbca56a1fb11edfd415bb0919e1a6029a8079c8ec3138813f540303495c5"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 519,
+        "sha256": "c6d2bbdc6a4e36377a8d3c5b2c27b5bc954d7e191fed00dfdaf9b0c7227ea091"
+      },
+      {
+        "name": "errasynth-source-0.4.26.tar.gz",
+        "bytes": 7573565,
+        "sha256": "3ecd88339d80cfc1267d015aab5cab95b04c3089acb46d57589ac56d309214da"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.26.tar.gz",
+        "bytes": 29126528,
+        "sha256": "de7e7f825cb226cb53962acabb76f8ff30871b4ead0f2c172c4b110acb5151cf"
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "bytes": 3798691,
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5"
+      }
+    ],
+    "zh": "快速重开 PROJECT 的另存窗口时，只响应当前窗口的操作。",
+    "en": "PROJECT now ignores actions from a previous save window after a quick reopen.",
+    "details": [
+      {
+        "zh": "在 ROLL → PROJECT 点 Save preset + MIDI…，如果很快关闭窗口再打开，之前选文件或取消的操作可能干扰这次另存。现在只有当前窗口的操作会生效。",
+        "en": "In ROLL → PROJECT, quickly closing and reopening Save preset + MIDI… could let a file selection or cancellation from the previous window affect the new save. Only actions from the current window now apply.",
+        "image": "project-save",
+        "caption": {
+          "zh": "PROJECT 的另存确认框。此例中，20 个音符将随预设一起保存。",
+          "en": "The PROJECT save confirmation. In this example, 20 notes will be saved with the preset."
+        }
+      },
+      {
+        "zh": "可选安装的 1,616 个 Sessions 音色与上一版相同，含 1,196 个预览音色。已有完整音色库，可在乐器安装器里取消勾选。FX 不带音色库或 Bridge。",
+        "en": "The same 1,616 optional Sessions presets include 1,196 previews. If the full library is already installed, clear the Sessions checkbox in the instrument installer. FX ships without the library or Bridge."
+      },
+      {
+        "zh": "两个 Windows 安装器均未签名，提供独立版和 VST3。请先核对 SHA-256。旧工程仍需保留原来的 VST2 插件。",
+        "en": "Both Windows installers are unsigned and include the standalone app and VST3. Verify SHA-256 before installing. Keep any VST2 plug-ins needed by existing projects."
+      }
+    ]
+  },
+  {
     "tag": "v0.4.25",
     "date": "2026-12-27",
     "platform": "Windows x64",
@@ -35,6 +96,39 @@
         "zh": "两个 Windows 安装器均未签名，仅提供独立版和 VST3。乐器可选安装 1,616 个 Sessions 音色，默认勾选，含 1,196 个预览音色。FX 不带音色库或 Bridge。旧工程请保留原 VST2 插件。",
         "en": "Both Windows installers are unsigned and include standalone and VST3 builds only. The optional Sessions bank is selected by default for the instrument, with 1,616 presets including 1,196 previews. FX omits the bank and Bridge. Keep your original VST2 plug-in for older projects."
       }
+    ],
+    "build": "031b7a839faa94e7aefbbb4abdac4454ec12d3d8",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.25_031b7a8.exe",
+        "bytes": 92423822,
+        "sha256": "2b6d57775086097069ca12389f2f09f9b9ff9372665aaee708883bf61787e9e5"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.25_031b7a8.exe",
+        "bytes": 25651416,
+        "sha256": "2fc4a67bf03b1795b84bd32c1e20cf275988f7c09fb339b32348b2339b2a2bc7"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 519,
+        "sha256": "2537c89681ed6e0911497f9ae25fe84480b6bbbf8bfefbae40be8095e9d15e2d"
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "bytes": 3798691,
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5"
+      },
+      {
+        "name": "errasynth-source-0.4.25.tar.gz",
+        "bytes": 7569385,
+        "sha256": "4d62dd3d4f4df9e08623e36ac5383d98710aa8f6a719b7397cc4700e76e6e608"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.25.tar.gz",
+        "bytes": 29126489,
+        "sha256": "fbe026b30a3094fafecfdb0950d8f0c8ebd88f36bee6c13daa119a5ef3d6c7fe"
+      }
     ]
   },
   {
@@ -44,7 +138,71 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.24",
     "zh": "乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。",
-    "en": "The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds."
+    "en": "The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds.",
+    "details": [
+      {
+        "zh": "在 PRESETS 选中带乐句的音色，点底部的 DEMO。试听时可以切到 OSC 或 FX 调音，点顶栏的停止按钮结束。",
+        "en": "Select a preset with a MIDI phrase and click DEMO at the bottom of PRESETS. Tweak OSC or FX while it plays, then stop it from the top bar.",
+        "image": "presets-demo",
+        "caption": {
+          "zh": "装入可选的 ErraSynth Sessions 后，PRESETS 列出 1,616 个音色。选中 Acrylic Racket，底部就会显示它的乐句和 DEMO 按钮。",
+          "en": "With the optional ErraSynth Sessions library, PRESETS lists 1,616 sounds. Select Acrylic Racket to see its phrase and the DEMO button below."
+        }
+      },
+      {
+        "zh": "外部修改的音色没有更新时，手动刷新音色库。即使文件大小和修改时间没变，也会重新读取音色信息。",
+        "en": "If an externally edited preset still looks stale, refresh the library manually. It rereads preset information even when file size and modification time are unchanged."
+      },
+      {
+        "zh": "在 REAPER 写入自动化时，可能冲突的预设切换、撤销或重做会被拦下。结束写入后，需要再执行一次。",
+        "en": "When REAPER is writing automation, ErraSynth blocks conflicting preset changes, undo and redo. Repeat the action after automation writing stops."
+      },
+      {
+        "zh": "旧工程用到 VST2 时，请保留原插件和目录。此版不再分发 VST2，安装器也不会把已有工程转换成 VST3。",
+        "en": "Keep the original VST2 plug-in and its folder for projects that depend on it. This release dropped VST2 from the installers. Existing projects do not migrate to VST3 automatically."
+      },
+      {
+        "zh": "乐器默认勾选 Sessions，可取消。原有 420 个音色加上 1,196 个预览音色，都带 MIDI。新增预览尚未逐一听审。已有同名文件会保留，FX 不带音色库。",
+        "en": "Sessions is selected by default for the instrument. The 420 original presets and 1,196 previews all include MIDI. Individual listening reviews of the previews were still in progress. Existing files with the same name are kept. FX ships without this library."
+      },
+      {
+        "zh": "Windows 更新检查会略过实验版。本机版本高于正式版时会单独提示。离线 ModuleKit 改用从源码构建的 Faust 编译器。",
+        "en": "The Windows updater skips prereleases and shows a separate notice when the installed build is newer. The offline ModuleKit uses a Faust compiler rebuilt from source."
+      }
+    ],
+    "build": "b6a649ddae38c6c2b41b98abea3303d0e19649c3",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.24_b6a649d.exe",
+        "bytes": 92352198,
+        "sha256": "c2bc3c4326b34b4ba28fcff0580ca75c8a26a7b27d3e56a74f9f2a2197fb69f6"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.24_b6a649d.exe",
+        "bytes": 25643964,
+        "sha256": "ff63fc2a9752b184eec848eefd0995309e0627fab196ad2a1a13fc4ded99c319"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 519,
+        "sha256": "b65e670e360bd5d1b763f3c222006c00b042183385ec53e9e1dd1c4eb84c6b0d"
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "bytes": 3798691,
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5"
+      },
+      {
+        "name": "errasynth-source-0.4.24.tar.gz",
+        "bytes": 7538941,
+        "sha256": "5f651100335da258fc9463bc1ce73827364f52e4586c26ffed67422cb2daa769"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.24.tar.gz",
+        "bytes": 29123669,
+        "sha256": "833fbd42a6f69dab597a15584ba43f7e0e61d95c8817e65ffa84800a473c6f9b"
+      }
+    ]
   },
   {
     "tag": "v0.4.23-linux-pilot.1",
@@ -53,7 +211,49 @@
     "prerelease": true,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1",
     "zh": "首个 Linux 实验版，包含独立乐器和 VST3 乐器。已通过虚拟设备测试，真实 DAW、声卡和 XWayland 仍待验证。",
-    "en": "First Linux pilot with the standalone and VST3 instruments. Virtual device tests passed. Tests with real DAWs, audio hardware and XWayland are still needed."
+    "en": "First Linux pilot with the standalone and VST3 instruments. Virtual device tests passed. Tests with real DAWs, audio hardware and XWayland are still needed.",
+    "details": [
+      {
+        "zh": "在 Ubuntu 24.04 x86_64 上试用，只需下载乐器压缩包和 SHA256SUMS。核对乐器包后解压到新目录，再用包内清单核对文件。",
+        "en": "To try the instrument on Ubuntu 24.04 x86_64, download its archive and SHA256SUMS. Check the archive, extract it into a new folder, then verify the contents against the enclosed manifest."
+      },
+      {
+        "zh": "打开独立版后先调低音量，选择 ALSA 输出。宿主加载时扫描 VST3 目录，手动复制插件请保留整个 ErraSynth.vst3 文件夹。",
+        "en": "Start the standalone app at low volume and select an ALSA output. Point your host at the VST3 directory. If you copy the plug-in manually, keep the entire ErraSynth.vst3 bundle together."
+      },
+      {
+        "zh": "包内有六个模块、四套主题和可选的 Python 3 控制脚本。此版未签名，没有安装器和自动更新，也不含 FX 插件、VST2、旋律转录或 Sessions 扩展库。",
+        "en": "The unsigned build includes six modules, four themes and optional Python 3 control scripts. It has no installer, automatic updates, FX plug-in, VST2, melody transcription or additional Sessions bank."
+      }
+    ],
+    "build": "24093852b2d6fb8189a110cdb196af1d1257956f",
+    "files": [
+      {
+        "name": "ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz",
+        "bytes": 44579514,
+        "sha256": "d547c8c7d4d7771e4490798ca03b155ccd15173d471f8e7dce9f101cce18c127"
+      },
+      {
+        "name": "SHA256SUMS",
+        "bytes": 484,
+        "sha256": "bc271eb464a1574277b2904d92d3d8d95d19bb4475d384521ac75736bb97f1a0"
+      },
+      {
+        "name": "ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2-patched-source.tar.gz",
+        "bytes": 9951694,
+        "sha256": "e5daf44629ebb3ed36665e06229eebaa60e1f9d4872e889808a0ab172e5e204a"
+      },
+      {
+        "name": "ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2-project-source.tar.gz",
+        "bytes": 4339086,
+        "sha256": "4427a84edeafe6a4190b79506256791d2f7af7316fab352f670df0bf5c3f7137"
+      },
+      {
+        "name": "wasmtime-v49.0.1-src.tar.gz",
+        "bytes": 201445354,
+        "sha256": "147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3"
+      }
+    ]
   },
   {
     "tag": "v0.4.23",
@@ -62,7 +262,62 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23",
     "zh": "随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。",
-    "en": "The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain."
+    "en": "The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain.",
+    "details": [
+      {
+        "zh": "选好音色，在 ROLL 的 DEMO 页点 PREVIEW，可把 MIDI 拖进宿主。新工程里，宿主走带不会自动启动示范，短循环也不会打断手动试听。",
+        "en": "Choose a preset and click PREVIEW in ROLL’s DEMO tab. You can drag the MIDI into your host. In new projects, starting the host transport leaves the demo stopped, and short host loops no longer interrupt manual previews.",
+        "image": "roll-demo",
+        "caption": {
+          "zh": "Blue Parachute 的内嵌乐句。ROLL 中的 DEMO 为只读，速度 94 BPM，时长 10.2 秒。",
+          "en": "The Blue Parachute preset includes a read-only phrase in the DEMO tab of ROLL, at 94 BPM for 10.2 seconds."
+        }
+      },
+      {
+        "zh": "在 TRANSCRIBE 里可按起音、停顿或网格切片，也能手动打点。写入前先试听，微调切点后再确认。",
+        "en": "In TRANSCRIBE, slice at note onsets, pauses or grid lines, or place markers by hand. Preview the slices and adjust the boundaries before writing them."
+      },
+      {
+        "zh": "AI 页的本地对比提供三种 OSC 1 变化，可以先听保守、均衡和激进三种处理的差别。",
+        "en": "Local comparison on the AI page lets you audition three OSC 1 variations ranging from subtle through balanced to bold."
+      },
+      {
+        "zh": "这版的乐器和 FX 安装器仍包含 VST2。只有乐器默认勾选 Sessions，导入时保留已有的同名文件。",
+        "en": "Both Windows installers still included VST2 in this release. Only the instrument preselected Sessions. Importing it kept existing files with matching names."
+      },
+      {
+        "zh": "要保留模块和相关调制，请保存宿主工程并保留模块文件夹。单独的音色预设不包含模块机架。",
+        "en": "To keep modules and their modulation routes, save the host project and retain the module folder. A preset file alone does not include the module rack."
+      }
+    ],
+    "build": "86f403e792ac2f8fc00ab5fc5d4f3e369e0c9d3c",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.23_86f403e.exe",
+        "bytes": 95789334,
+        "sha256": "604c53e202b37eec2240297d8e8e6abc39a7607e3f81b28a2bfe67d74772f42e"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.23_86f403e.exe",
+        "bytes": 50323211,
+        "sha256": "f452906d252e0e00635cd25d3812f7eed41e2aa113ce32effbc8133ffae680cd"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "023e41544b792e8dae96f55982bde7423f860944103f149355013c9b69aa690f"
+      },
+      {
+        "name": "errasynth-source-0.4.23.tar.gz",
+        "bytes": 69743828,
+        "sha256": "afdac3a900e3558055ff4846f6fe39d3518d413c6f7e10262f95abfb6803ad9e"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.23.tar.gz",
+        "bytes": 9749640,
+        "sha256": "8f5cf09df6cee23dfa5279c0e6697917a7b64087a2c2bcf7390aac29054489ae"
+      }
+    ]
   },
   {
     "tag": "v0.4.21",
@@ -71,7 +326,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.21",
     "zh": "多个实例可共用相同采样的播放缓冲，各自保留音区、裁切和调制设置。",
-    "en": "Instances can share playback buffers for identical samples while keeping independent zones, trims and modulation."
+    "en": "Instances can share playback buffers for identical samples while keeping independent zones, trims and modulation.",
+    "details": [
+      {
+        "zh": "在一个 REAPER 7.53 x64 测试工程里，四个音色共用弦乐采样，宿主进程的专用内存从 890 MiB 降至 735 MiB。",
+        "en": "In one REAPER 7.53 x64 test project, four presets shared a set of string samples. The host process’s private memory fell from 890 MiB to 735 MiB."
+      },
+      {
+        "zh": "使用不同素材或把插件分到不同进程时，能节省的内存有限。工程文件仍会内嵌采样。",
+        "en": "Expect less memory savings when instances use different material or run in separate processes. Project files still embed the samples."
+      },
+      {
+        "zh": "Serum 2 的默认导入范围没有扩大。需要大型多采样组时，仍须手动开启扩展导入。",
+        "en": "The default Serum 2 import scope stayed the same. Enable extended import manually for large multisample sets."
+      }
+    ],
+    "build": "02fc15522b7b68136b12472415cdaac8933cfa77",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.21_02fc155.exe",
+        "bytes": 79588158,
+        "sha256": "e31a8d10323298efbbac4875617c3f80ef5479eacdde41277e0187a393a320de"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.21_02fc155.exe",
+        "bytes": 50209558,
+        "sha256": "95031967fbced4896afb280b4ae491dd31ca8f01220d20b45ec872366fe3bb2b"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "ccc5338f70a99e7df57c2077e259528d0412df850b3dffdc029907a4e63f5042"
+      },
+      {
+        "name": "errasynth-source-0.4.21.tar.gz",
+        "bytes": 16997131,
+        "sha256": "94f71d852d727216aa6aa3bd688895df453df1bd2805c21744bfb9ca783651a8"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.21.tar.gz",
+        "bytes": 9752173,
+        "sha256": "c9c2db80bbce2b96e73db0eb1c35b8c5048bb89b6a9a625854aea8d7fd661e1b"
+      }
+    ]
   },
   {
     "tag": "v0.4.20",
@@ -80,7 +377,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.20",
     "zh": "Agent 可以对比参数和调制深度修改，Bridge 支持离线草稿和多步波表编辑。",
-    "en": "Compare parameter and modulation edits, draft sounds offline with the Bridge and edit wavetables in multiple steps."
+    "en": "Compare parameter and modulation edits, draft sounds offline with the Bridge and edit wavetables in multiple steps.",
+    "details": [
+      {
+        "zh": "可先试算失真量和 LFO 深度一起变化时，响度与尾音会怎样变化。对比只覆盖乐器和内置效果，不含宿主总线或用户模块。",
+        "en": "Try a change to distortion and LFO depth together, then compare loudness and tails. The comparison covers the instrument and built-in effects, excluding host buses and user modules."
+      },
+      {
+        "zh": "安装乐器时勾选 Agent Bridge 1.13.0，就能在打开宿主前先准备新音色。升级会沿用上次的组件选择。",
+        "en": "Select Agent Bridge 1.13.0 in the instrument installer to draft a patch before opening the host. Upgrades retain the previous component selection."
+      },
+      {
+        "zh": "修正 Serum 1 的波表位置读取，改进 Serum 2 的采样、音量、Warp 和调制映射。转换仍有差异，切换预设时发声会中断。",
+        "en": "This release corrected Serum 1 wavetable positions and improved Serum 2 sample, level, Warp and modulation mapping. Imports remain approximate, and switching presets interrupts active notes."
+      }
+    ],
+    "build": "13edbeecd92bbfab6a45ce0c6f84f272fb7f59a8",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.20_13edbee.exe",
+        "bytes": 79587096,
+        "sha256": "0e3a830894dc9cdca48dce64407d22c5b606b451e69e2e8943fb8161aaa4834a"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.20_13edbee.exe",
+        "bytes": 50209431,
+        "sha256": "73a6dc5d02eedc7003bc93ae5eaf4a4b2724538a2ba89cce75fa11cc018b7da1"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "2f20f99357c371734e2999f844ea24693f5371fd99f2e129c66035af2276dc61"
+      },
+      {
+        "name": "errasynth-source-0.4.20.tar.gz",
+        "bytes": 16995283,
+        "sha256": "ee9374b07e3e0df3716812cb6d8c94cfcb1a1b7c3cb0ddaa8977460e576b1d5c"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.20.tar.gz",
+        "bytes": 9749305,
+        "sha256": "6e1d9962f36d7b88e2617cb490acc2d491dd473dc40a3685ed24d2aabc4d9924"
+      }
+    ]
   },
   {
     "tag": "v0.4.19",
@@ -89,7 +428,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.19",
     "zh": "调整首次安装的默认选项，安装前后均可核对实际插件路径。",
-    "en": "Updated installer defaults and added plugin path checks before and after installation."
+    "en": "Updated installer defaults and added plugin path checks before and after installation.",
+    "details": [
+      {
+        "zh": "首次安装默认选中独立版、VST3、VST2 和桌面快捷方式。乐器还默认选中 Agent Bridge 和当前用户的 Skill 注册。可调整选项，至少保留一种程序或插件格式。",
+        "en": "A fresh install selected the standalone app, VST3, VST2 and a desktop shortcut. The instrument also selected Agent Bridge and per-user Skill registration. Keep at least one of the three formats selected."
+      },
+      {
+        "zh": "升级会沿用之前的组件选择和 VST2 目录。取消勾选不会删除已有文件。若不同目录里有同名 VST3，重新扫描后请核对宿主实际加载的版本。",
+        "en": "Upgrades retained component choices and the VST2 folder. Deselecting a component left existing files in place. If several folders contain the same VST3, check which version your host loads after rescanning."
+      },
+      {
+        "zh": "内置 AI 和外部 Agent 都能按音色在乐句里的作用来调整。比如只改失真，保留波表和其他声部共用的 LFO。",
+        "en": "Describe the part a patch plays in a phrase when working with the built-in AI or an external agent. For example, ask for a distortion change while keeping the wavetable and shared LFO intact."
+      }
+    ],
+    "build": "94ec0a965aa1a646f1d0a3b22de946a495d0ad98",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.19_94ec0a9.exe",
+        "bytes": 71881597,
+        "sha256": "af69b307fa341c8a7beba1787afbd854ce9d764e4df96489adbd34310595266b"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.19_94ec0a9.exe",
+        "bytes": 50049788,
+        "sha256": "475c6c75995e449305cfd571a2e398f220134c8bcd44e5723fa435c433ecdd54"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "15e89d56a1617d77d414ed3b58901e11188efeb6411226052f471339e2a1cfd9"
+      },
+      {
+        "name": "errasynth-source-0.4.19.tar.gz",
+        "bytes": 16929700,
+        "sha256": "6d1fbf177f44f5502c2e35ef461c257fb6bc9aea4d93b93114620f83c800bba1"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.19.tar.gz",
+        "bytes": 9744005,
+        "sha256": "c0f65abba6ec89114a5967a0a881aae11a515ed627dc375d1df2cc80a9047b03"
+      }
+    ]
   },
   {
     "tag": "v0.4.18",
@@ -98,7 +479,54 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.18",
     "zh": "内置 AI 可以预览和编辑 LFO 曲线。改进波表、滤波和效果器调制的设计指引。",
-    "en": "Preview and edit LFO curves with the built-in AI. Updated guidance on wavetable, filter and effects modulation."
+    "en": "Preview and edit LFO curves with the built-in AI. Updated guidance on wavetable, filter and effects modulation.",
+    "details": [
+      {
+        "zh": "先预览 LFO 1–8 中任意一条曲线，音色不会改变。同一轮对同一条曲线的多次写入可以一起撤销，后续手动修改会保留。",
+        "en": "Preview any curve from LFO 1 to 8 without changing the patch. Undo groups edits to the same curve from one turn and preserves subsequent manual adjustments.",
+        "image": "lfo",
+        "caption": {
+          "zh": "LFO 1 的多点曲线打开了平滑模式。图中控制点由手动编辑。",
+          "en": "LFO 1 shows a manually edited curve with smoothing enabled."
+        }
+      },
+      {
+        "zh": "对照前后效果时，可在乐器的 REC 页选择 OUT，录下相同的演奏。独立 FX 的输出请在宿主里录制。",
+        "en": "To compare two versions, select OUT in the instrument’s REC tab and record the same passage twice. Record the separate FX plug-in through your host."
+      },
+      {
+        "zh": "Agent Bridge 1.11.0 会提示部分效果路由被旁路的情况。支持听取 WAV 的 MCP 客户端可按需启用实时监听。",
+        "en": "Agent Bridge 1.11.0 can flag some bypassed effects routes. MCP clients that can process WAV audio can opt into live monitoring."
+      }
+    ],
+    "build": "349a182fcc270dd81517d138d6aec183fc1bea97",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.18_349a182.exe",
+        "bytes": 71878366,
+        "sha256": "dddce980457cf33eb0efcaf40b73f95f95ceb9288aa480c3520c4d84b2a16a17"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.18_349a182.exe",
+        "bytes": 50048841,
+        "sha256": "7e0734d947f3ac3317374ee08d2ad2aa787b6a6ed118797ab9648cd111cca31e"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "b709d0d62f14556ace19ce25251be0148fe98959620dd807555059c4ea84ccde"
+      },
+      {
+        "name": "errasynth-source-0.4.18.tar.gz",
+        "bytes": 16924330,
+        "sha256": "c29b018d6e0d474e583252b381b7430547a3146e016d55e39f1b29d497b80dab"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.18.tar.gz",
+        "bytes": 9744026,
+        "sha256": "5a3e3f6a6df13ff9f927e194b5e3e6b20764f1e45f127a21fd06fdf6ba534ba4"
+      }
+    ]
   },
   {
     "tag": "v0.4.17",
@@ -107,7 +535,58 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.17",
     "zh": "从 MODULES 打开 Faust 制作指南。外部 Agent 可以管理模块顺序和参数。",
-    "en": "Open the Faust guide from MODULES. External agents can manage module order and parameters."
+    "en": "Open the Faust guide from MODULES. External agents can manage module order and parameters.",
+    "details": [
+      {
+        "zh": "把整个 ModuleKit 复制到可写目录，按 FAUST GUIDE 编译并检查。把同名的 .wasm 和 .json 放在一起，在 MODULES 中选择 .wasm。",
+        "en": "Copy the full ModuleKit to a writable folder. Follow FAUST GUIDE to build and check the effect. Keep the matching .wasm and .json together and select the .wasm in MODULES.",
+        "image": "modules",
+        "caption": {
+          "zh": "MODULES 载入了随包的 Color Machine。工具栏上的 FAUST GUIDE 可打开模块制作指南。",
+          "en": "The MODULES rack shows the bundled Color Machine effect. FAUST GUIDE opens the authoring guide."
+        }
+      },
+      {
+        "zh": "外部 Agent 可用正弦波或噪声测量单个效果器。测量采用旋钮基值，不含串联效果、实时调制或宿主自动化。",
+        "en": "An external agent can measure one effect with a sine wave or noise. Measurements use base knob values and exclude other effects in the chain, live modulation and host automation."
+      },
+      {
+        "zh": "让内置 AI 对比两种波表时，可先听原音和两个候选，再决定是否应用。",
+        "en": "Ask the built-in AI to compare two wavetables. Audition the original and both candidates before choosing whether to apply a change."
+      },
+      {
+        "zh": "修复 MPE 主通道收到 All Notes Off 后仍有残音的问题。部分旧工程的第一个音可能因此更干净。",
+        "en": "An All Notes Off message on the MPE master channel could leave a note ringing. Clearing that sound may change how the first note starts in some older projects."
+      }
+    ],
+    "build": "f1210d550da071306a1c0cb780d66c6cdb858058",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.17_f1210d5.exe",
+        "bytes": 71860208,
+        "sha256": "29224bead89a6155184cf0b6041d45e787068140410dddfec19c88cb3db5a6d6"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.17_f1210d5.exe",
+        "bytes": 50051300,
+        "sha256": "d191e457414e28d18d865b23913b5de17e8f900c1b56a52096196e3882f35635"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "88d3c53d9617402dad204dea60c6c077ae0a95ac8fb02947159151dc7ce27d39"
+      },
+      {
+        "name": "errasynth-source-0.4.17.tar.gz",
+        "bytes": 16873018,
+        "sha256": "d1256353e68284c398a572b0fb59b0d7ade2c3238b93854c41c538c140a6f609"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.17.tar.gz",
+        "bytes": 9744030,
+        "sha256": "9c1b50c14c48065ccacd59f8d32f66f425cb8a3e54efc0f99265a18dc5db1706"
+      }
+    ]
   },
   {
     "tag": "v0.4.16",
@@ -116,7 +595,53 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.16",
     "zh": "修复旧版 Windows 线程接口依赖，改进内置 AI 对调制连接的撤销。",
-    "en": "Removed a startup dependency on a newer Windows thread API and improved undo for AI modulation edits."
+    "en": "Removed a startup dependency on a newer Windows thread API and improved undo for AI modulation edits.",
+    "details": [
+      {
+        "zh": "线程名改为按需读取，以处理 Windows 10 LTSB 2016 上可能出现的启动和加载失败。发布前检查了六个程序的导入表，尚未在该系统真机上验证。",
+        "en": "Thread names are read on demand to address potential startup and loading failures on Windows 10 LTSB 2016. All six binaries had their import tables checked. Testing on that operating system was still pending."
+      },
+      {
+        "zh": "AI 撤销会跳过与后续手动编辑冲突的部分。波表、采样和映射曲线仍不能完整撤销，重要音色请先另存。",
+        "en": "AI undo skips changes that conflict with later manual edits. Save a copy before editing wavetables, samples or mapping curves, which undo cannot fully restore."
+      },
+      {
+        "zh": "聊天与音频服务各自使用和服务地址绑定的密钥。旧版未记录密钥来源时，确认地址后需要重新输入。",
+        "en": "Chat and audio service keys are tied to their respective endpoints. If an earlier version did not record the endpoint, confirm the address and re-enter the key."
+      },
+      {
+        "zh": "独立版的网格试听和导出使用相同速度，便于把导出的乐句和试听结果对齐。",
+        "en": "Grid preview and export in the standalone app use the same tempo, making it easier to match the exported phrase to what you heard."
+      }
+    ],
+    "build": "96a42563be48e0d5d1f5ef34f141f01af2a46a71",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.16_96a4256.exe",
+        "bytes": 46751850,
+        "sha256": "31cbaec3619c3c9ca9a30f80aab2e21f5cb422f0a3c582dfbb6e62597ca1ef46"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.16_96a4256.exe",
+        "bytes": 24945427,
+        "sha256": "bb09b01c6c26545a174ab9afe36e967ffe7c957b0e69f1da09b2397c00898d89"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "8ff307a67529febc8bf88dcd73caca739e9b8c17ec6bb92218eb84608734f1a5"
+      },
+      {
+        "name": "errasynth-source-0.4.16.tar.gz",
+        "bytes": 16821256,
+        "sha256": "83aee550af68bb5cfd830d8b0227a833e4ca21c9fceb3c65034f182dff35ceb2"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.16.tar.gz",
+        "bytes": 9743792,
+        "sha256": "5fc31b55ef5cb83badbd3f0d808df81dea647dcfb06d6ab1b559b0b819fe5b6a"
+      }
+    ]
   },
   {
     "tag": "v0.4.15",
@@ -125,7 +650,58 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15",
     "zh": "更新十种效果器的交互和图形，优化波表计算和采样加载，修复调制槽位重载。",
-    "en": "Updated ten effect displays and controls, reduced wavetable and sample loading work and fixed modulation slot recall."
+    "en": "Updated ten effect displays and controls, reduced wavetable and sample loading work and fixed modulation slot recall.",
+    "details": [
+      {
+        "zh": "在 FX 顶部拖动效果器来调整顺序。点开 CHORUS，能看到每对声部的延迟曲线随设置变化。",
+        "en": "Drag the effects across the top of FX to reorder them. Open CHORUS to see how the delay curves for each voice pair respond to the controls.",
+        "image": "fx.webp",
+        "caption": {
+          "zh": "十个效果器全部开启。选中 CHORUS 后，下方显示四对合唱声部的延迟曲线。",
+          "en": "All ten effects are active. Selecting CHORUS reveals the delay curves for four voice pairs."
+        }
+      },
+      {
+        "zh": "新音频与旧采样或波表同名时，保存会保留原文件，避免影响引用它的旧预设。FXP 资源名也可以使用中文。",
+        "en": "When new audio shares a name with an existing sample or wavetable, saving keeps the original file for older presets. FXP resource names can also contain Chinese characters."
+      },
+      {
+        "zh": "修复快速连续编辑后撤销顺序错乱的问题，并修正 FX 处理奇数帧音频块时的旁通行为。",
+        "en": "Rapid edits now undo in the correct order. The FX plug-in also handles bypass correctly for audio blocks with an odd number of frames."
+      },
+      {
+        "zh": "通过 Agent 切换 FX 旁通后，请等宿主处理完参数变化再离线渲染。部分宿主立即渲染时仍可能使用旧值。",
+        "en": "After changing FX bypass through an agent, let the host process the parameter change before rendering offline. Some hosts can still render the previous value if you start immediately."
+      }
+    ],
+    "build": "f877c0d6b1e190b5e8f37360b784ccb8b6e3f45b",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.15_f877c0d.exe",
+        "bytes": 46701437,
+        "sha256": "c1ce9effaf8abb74df4e26db321234645a25b2e0afdcacc0627125c35f4ce17f"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.15_f877c0d.exe",
+        "bytes": 24909723,
+        "sha256": "0ef509d37f2c080d052a9186017d565dc6706158659e8ba54bc1162f911b7e55"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "de2fc18cdbc08633d592e1b31c516748840281a87cd2928371d50ca49d70043f"
+      },
+      {
+        "name": "errasynth-source-0.4.15.tar.gz",
+        "bytes": 16780025,
+        "sha256": "376f785499a1695fd2e26136a98eaa35735b5aa30dba68086fd743b2b2b2a559"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.15.tar.gz",
+        "bytes": 9743863,
+        "sha256": "5dc413210b08af546e1b7ead03400aac5f99edd416eafc1c510e9647a6153434"
+      }
+    ]
   },
   {
     "tag": "v0.4.15-macos-beta.1",
@@ -134,7 +710,43 @@
     "prerelease": true,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1",
     "zh": "首个 Apple Silicon 实验版，尚未通过 Apple 公证。请先用空白工程试用。",
-    "en": "Experimental build for Apple Silicon. This build is not notarized by Apple. Test in a blank project first."
+    "en": "Experimental build for Apple Silicon. This build is not notarized by Apple. Test in a blank project first.",
+    "details": [
+      {
+        "zh": "解压后打开 internal 目录。乐器和 FX 各有独立版、VST3 和 AU，包内没有 Intel 版本、VST2、音频转 MIDI 或独立的 Bridge 安装器。",
+        "en": "Open the internal folder after extracting the ZIP. Both the synth and FX come as standalone apps, VST3 and AU plug-ins. The archive omits Intel builds, VST2, audio-to-MIDI and a separate Bridge installer."
+      },
+      {
+        "zh": "此版仅临时签名，macOS 可能阻止启动或加载插件。两个 AU 在 macOS 15 的自动化测试中通过 auval，真实宿主和声卡兼容性仍待验证。",
+        "en": "The ad hoc signature may cause macOS to block the apps or plug-ins. Both AU plug-ins passed auval in automated tests on macOS 15. Compatibility with real hosts and audio devices remained unverified."
+      },
+      {
+        "zh": "自行构建请取发布附件里的 macOS 源码包。GitHub 自动生成的源码快照只包含持续集成仓库的内容。",
+        "en": "For a local build, use the macOS source archive attached to this release. GitHub’s automatic source snapshots contain only the contents of the build automation repository."
+      }
+    ],
+    "files": [
+      {
+        "name": "ErraSynth-0.4.15-macOS-arm64-beta.1.zip",
+        "bytes": 107084605,
+        "sha256": "02fb83b346fca6d3d010e099b3a7018f94407413763faaf8e3cdde38687d48b9"
+      },
+      {
+        "name": "README-macOS.md",
+        "bytes": 5468,
+        "sha256": "f735dd8f8ea6c40f3079db25414b6bdb2f35c9eeafcc13bd8b8171d0879934c0"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 298,
+        "sha256": "c853eb2b04095dc4170c01d45e5c3264657bddb6ce39814ed20cd5c4e2c88fd4"
+      },
+      {
+        "name": "ErraSynth-0.4.15-macOS-source-beta.1.tar.gz",
+        "bytes": 15698336,
+        "sha256": "b8d83ff74fb2a4a90d2889d8aadbad34844156f51daea7f08f2f8c5e4c3e0924"
+      }
+    ]
   },
   {
     "tag": "v0.4.13",
@@ -143,7 +755,58 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.13",
     "zh": "从 OSC 直接进入波表编辑器，更新音高量化、调制深度显示和键盘操作。",
-    "en": "Open the wavetable editor from OSC. Revised pitch quantization, modulation depth display and keyboard controls."
+    "en": "Open the wavetable editor from OSC. Revised pitch quantization, modulation depth display and keyboard controls.",
+    "details": [
+      {
+        "zh": "点振荡器上的 Edit 编辑波表。QUANT 的十二音键盘会随 GLOBAL SNAP 在相对半音与固定音名之间切换。",
+        "en": "Click Edit on an oscillator to work on its wavetable. GLOBAL SNAP switches the twelve keys in QUANT between relative semitone offsets and fixed note names.",
+        "image": "osc",
+        "caption": {
+          "zh": "三路振荡器均已开启。点波形右下角的 Edit 进入编辑器，QUANT 显示十二音键盘。",
+          "en": "All three oscillators are on. The Edit button opens the wavetable editor and QUANT shows a twelve-note keyboard."
+        }
+      },
+      {
+        "zh": "把调制源再次拖到同一参数上，原来的路由设置会保留。可从旋钮外环和参数条读取调制深度。",
+        "en": "Dragging the same modulation source onto a parameter again preserves the route settings. Read the depth from the knob ring or parameter bar."
+      },
+      {
+        "zh": "效果器的选择、开关、混合比例和排序分开操作。EQ 会显示当前模式，用不到的增益旋钮会变淡。",
+        "en": "Selecting, enabling, mixing and reordering effects have separate controls. The EQ displays its mode and dims gain knobs that have no effect in that mode."
+      },
+      {
+        "zh": "从顶部 SKIN 菜单切换 Mist、Porcelain、Graphite 或原有的 NeuLight。安装时保留用户目录下的同名皮肤。",
+        "en": "Choose Mist, Porcelain, Graphite or the existing NeuLight theme from the SKIN menu. Installation preserves themes with matching names in the user folder."
+      }
+    ],
+    "build": "a7794a4e84cdee8533b98d7b6f67740d4a8b76e6",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.13_a7794a4.exe",
+        "bytes": 46524372,
+        "sha256": "4166e11b6a41dee3bc26bd82e56394b994fe0e91bcb1af70e38c23de6e6f049a"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.13_a7794a4.exe",
+        "bytes": 24782411,
+        "sha256": "d6727a78436b2ab9ed1b5b36ce5e03c94d2e35a3fe429afbc1fe26b7bdb3863b"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "883fc09edbc6dfa3fb99e51981ffc53b1d5322a1de6105cbb8cc60fd2ac20cec"
+      },
+      {
+        "name": "errasynth-source-0.4.13.tar.gz",
+        "bytes": 15496666,
+        "sha256": "098174a4641f30626d13b4844ef47c11e3e61d36d70dd8e609d1a9bba10b65e2"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.13.tar.gz",
+        "bytes": 9742048,
+        "sha256": "e930d0e8bc710c8ddcf2d470cbbbb31e5a8406e41b7fdf8a3e864ad8cb4eaa08"
+      }
+    ]
   },
   {
     "tag": "v0.4.12",
@@ -151,8 +814,60 @@
     "platform": "Windows x64",
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.12",
-    "zh": "在波表编辑器里管理源组、调整处理器顺序，单独或批量编辑关键帧。",
-    "en": "Manage wavetable source groups, reorder processors and edit individual or multiple keyframes."
+    "zh": "波表编辑器可以管理源组、调整处理器顺序，并区分单个关键帧的参数和共用的模式设置。",
+    "en": "Manage wavetable source groups, reorder processors and adjust keyframe parameters separately from shared modes.",
+    "details": [
+      {
+        "zh": "在 OSC 双击波表进入编辑器。可复制或删除源组，最后一个源组会保留。",
+        "en": "Double-click the wavetable in OSC to open the editor. Duplicate or remove source groups while keeping at least one group in place.",
+        "image": "wavetable",
+        "caption": {
+          "zh": "OSC 1 的波表编辑器。左侧列出组件，下方时间线显示选中的关键帧。",
+          "en": "The OSC 1 wavetable editor shows the component list on the left and the selected keyframe on the timeline."
+        }
+      },
+      {
+        "zh": "滑杆调整最近的关键帧。松手应用，一次拖动可一步撤销。ALL KEYS 下的模式设置影响该处理器的全部关键帧。",
+        "en": "Sliders edit the nearest keyframe. Release to apply, then undo the drag in one step if needed. Mode controls under ALL KEYS affect every keyframe of that processor.",
+        "image": "phase-shift",
+        "caption": {
+          "zh": "在 Wave Source 后加一个 Phase Shift，选中它就能调相位和混合比例。松手时应用改动。",
+          "en": "Add Phase Shift after Wave Source, then select it to adjust phase and mix. Release the control to apply the change."
+        }
+      },
+      {
+        "zh": "可直接调整相位、窗函数、频域滤波、斜率限制、波形折叠和扭曲。若外部 Agent 在拖动期间改写波表，编辑器会丢弃这次过期的拖动。",
+        "en": "Edit phase, windowing, frequency-domain filtering, slew limiting, wave folding and warping. If an external agent changes the wavetable during a drag, the editor discards the stale drag value."
+      }
+    ],
+    "build": "2ae4781ec699c1a45018ae4c47967b4b76881926",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.12_2ae4781.exe",
+        "bytes": 46470995,
+        "sha256": "61a1c0c6a5a699e85d28dada14847256bf017153a0febff81c1442ca1ea35c78"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.12_2ae4781.exe",
+        "bytes": 24734543,
+        "sha256": "ba78ef7f8ab18d1314309fdad58eecc3412140cee5bdd12c5db7757299ef327e"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "bf4b118bc97f325728f0a341ba914f97df452eb0c1c2cf162fd3e6e00c747993"
+      },
+      {
+        "name": "errasynth-source-0.4.12.tar.gz",
+        "bytes": 15490243,
+        "sha256": "e75fad7895cadeee03426d4904e9ebd10b85185343dbb92199e841575381056d"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.12.tar.gz",
+        "bytes": 9741986,
+        "sha256": "92da629dfcf088b8ae5d91fb5392384cfa3a43c165262c14ce4cfe5b63914d46"
+      }
+    ]
   },
   {
     "tag": "v0.4.11",
@@ -161,7 +876,54 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.11",
     "zh": "各振荡器可单独开启 Frame Blend，改进高音区谐波和波表位置显示。",
-    "en": "Enable Frame Blend per oscillator. Improved high-register harmonics and the wavetable position display."
+    "en": "Enable Frame Blend per oscillator. Improved high-register harmonics and the wavetable position display.",
+    "details": [
+      {
+        "zh": "在波表编辑器右上角或 Settings 的 OSC ADV 中打开 Frame Blend。旧预设默认关闭，适合用窄幅慢扫试听相邻帧的衔接。",
+        "en": "Enable Frame Blend in the wavetable editor’s upper-right corner or under OSC ADV in Settings. Older presets leave it off. Try a slow, narrow sweep across adjacent frames.",
+        "image": "frame-blend",
+        "caption": {
+          "zh": "两枚关键帧之间，波形从锯齿逐渐过渡到手绘曲线。右上角已开启 Frame Blend。",
+          "en": "The wavetable moves from a sawtooth to a drawn waveform between two keyframes. Frame Blend is switched on at the top right."
+        }
+      },
+      {
+        "zh": "频谱变形启用时，帧混合会暂停。相邻波形反相时，混合可能使声音变小或相消。",
+        "en": "Spectral morphing suspends frame blending. Adjacent waveforms with opposite polarity can partly or fully cancel during a blend."
+      },
+      {
+        "zh": "编辑器显示调制后的波表位置。外部 Agent 可读写时间轴末端的 256 号位置，也能先独立渲染几个波表候选供试听。",
+        "en": "The editor displays the modulated wavetable position. External agents can read and edit position 256 at the end of the timeline and render candidate wavetables separately for auditioning."
+      }
+    ],
+    "build": "253d7068125e1a3e83c4b701e0aa2232f46f2959",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.11_253d706.exe",
+        "bytes": 46443719,
+        "sha256": "428f6f61a31eafa0144fde753846f3d0bfb1f611cefd74f65ac9919fb7527f58"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.11_253d706.exe",
+        "bytes": 24729440,
+        "sha256": "379749faa56f3cee1538b4a184b7a584eed9078271bcda85c4a07520818e2a2a"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 407,
+        "sha256": "0b768253608aa94e1000bbcad81892fdef9e529b7eee7daa294d29901b005e1e"
+      },
+      {
+        "name": "errasynth-source-0.4.11.tar.gz",
+        "bytes": 15451666,
+        "sha256": "6ddcff87c5dceb973f44e0dfdddd2f1a6af0227f991e2586c13380a968e3f31c"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.11.tar.gz",
+        "bytes": 9742078,
+        "sha256": "50b65238a329a64d7d1ba8b18a1c267634a2dd7159acb63a819120b102283bb4"
+      }
+    ]
   },
   {
     "tag": "v0.4.9",
@@ -170,7 +932,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.9",
     "zh": "可以对照音色修改前后的参数、波表和调制槽。改进多实例识别。",
-    "en": "Compare parameter, wavetable and modulation slot changes. Improved instance selection."
+    "en": "Compare parameter, wavetable and modulation slot changes. Improved instance selection.",
+    "details": [
+      {
+        "zh": "分析当前音色时，在 analyze_preset 中开启 isolated 和 trackChanges，将 repeats 设为 3。保存基准报告，修改后用 compareTo 对照两次结果。",
+        "en": "For a baseline, run analyze_preset with isolated and trackChanges enabled and repeats set to 3. Save the report and pass it to compareTo after editing."
+      },
+      {
+        "zh": "绑定实例的会话和 sound 配置可用 export_result 一起导出 WAV、预设和测量报告。离线渲染会暂停实例音频，请避开录音和演出。",
+        "en": "Pinned sessions and the sound profile can export a WAV, preset and measurement report together with export_result. Offline rendering pauses the instance’s audio, so avoid doing this during a take or performance."
+      },
+      {
+        "zh": "一次最多读取八组参数，保留参数定义和原始精度。命令行批量写入若只完成一部分，会返回非零退出码。",
+        "en": "Read up to eight parameter groups per request with full definitions and precision. A batch write that succeeds only in part now returns a nonzero exit code in the command-line tool."
+      }
+    ],
+    "build": "35793dcb1c89da2714161d52c0a4873401ffa208",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.9_35793dc.exe",
+        "bytes": 46398682,
+        "sha256": "62755fde30c951c3549fef45619f0b194fa5b2cd8a30e6500b97783ccc04740b"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.9_35793dc.exe",
+        "bytes": 24720409,
+        "sha256": "3267d897cd7bfa667c586079d5358643c1281e0d2ef5d418fc6272eaebd93ae4"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 403,
+        "sha256": "e402a958760f4bd8f9c699cc776bf8240181448870161a9a9f41c4aa5a39ad22"
+      },
+      {
+        "name": "errasynth-source-0.4.9.tar.gz",
+        "bytes": 15417013,
+        "sha256": "ee598252690c524592233dfa34b172231fd33d4f3c54d99d7a0c1cfc06cd1982"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.9.tar.gz",
+        "bytes": 9737967,
+        "sha256": "8ba16216109079e6a9d82e4ae62efbf2face16f83b41cce936535222700150a5"
+      }
+    ]
   },
   {
     "tag": "v0.4.8",
@@ -179,7 +983,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.8",
     "zh": "工程重开时保留缺失模块的信息。Agent 支持严格批量写入和测量对比。",
-    "en": "Retain missing module details across project reloads. Added strict batch edits and measurement comparisons."
+    "en": "Retain missing module details across project reloads. Added strict batch edits and measurement comparisons.",
+    "details": [
+      {
+        "zh": "重新找到缺失的 WASM 模块后，可以恢复原参数和槽位。如果原位置已被占用，模块会放入空槽。",
+        "en": "Relocating a missing WASM module restores its parameters and original slot. If the slot is occupied, the module moves to a free one."
+      },
+      {
+        "zh": "用同一实例的隔离报告做对照，可选 3 次或 5 次测量，每次最长 5 秒。结果不包含用户机架，测量区间重叠时会提示差异无法确认。",
+        "en": "Compare isolated reports from the same instance using three or five measurements of up to five seconds each. The user rack is excluded. Overlapping measurement ranges are flagged as inconclusive."
+      },
+      {
+        "zh": "Agent Bridge 1.8.2 在只找到一个实例时直接显示音色概览。性能监测默认关闭，记录到回调超时也不能单凭这一项判断宿主发生了爆音。",
+        "en": "Agent Bridge 1.8.2 returns a patch overview when it finds a single instance. Callback monitoring is off by default. An overrun alone does not establish that the host produced an audible glitch."
+      }
+    ],
+    "build": "52d7bc92830b8f270998795837dd32cdc903e7a6",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.8_52d7bc9.exe",
+        "bytes": 46385771,
+        "sha256": "05549e24f8e0e986a53839c632ee5c00e4972508f2d0d7e12416831bbb7b8f28"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.8_52d7bc9.exe",
+        "bytes": 24721960,
+        "sha256": "e541d9a3643ea34c446a300177b5521b9e1185ba7c2152281cd8effb37ae0370"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 403,
+        "sha256": "064eefe7a2151c47c2b922c5adf6ecb43ba20c19eea90986ff208ca7dfe65093"
+      },
+      {
+        "name": "errasynth-source-0.4.8.tar.gz",
+        "bytes": 15400427,
+        "sha256": "086abbeaa0921d4a6df1b5866df22fb3e82e502104e0f7c7151bff96125a9bec"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.8.tar.gz",
+        "bytes": 9737950,
+        "sha256": "13138282264cb4af8acbfaf8e02b055ba5e19a1401aee4d399c51e9cdbfdd36f"
+      }
+    ]
   },
   {
     "tag": "v0.4.7",
@@ -188,7 +1034,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.7",
     "zh": "外部 Agent 可以独立分析当前音色，改进同一宿主内的多实例发现。",
-    "en": "Added isolated analysis of the current preset and improved discovery of instances in a single host."
+    "en": "Added isolated analysis of the current preset and improved discovery of instances in a single host.",
+    "details": [
+      {
+        "zh": "在 Agent Bridge 1.7.0 中选择乐器实例。分析当前音色时把 isolated 设为 true，省略 path。获取快照时会短暂锁定音频，分析不含用户模块机架。",
+        "en": "Select the instrument in Agent Bridge 1.7.0. To analyze its current patch, set isolated to true and omit path. Taking the snapshot briefly locks audio and excludes the user module rack."
+      },
+      {
+        "zh": "同一宿主中可按端口选择实例。独立分析引擎按需创建，闲置约 15 秒后释放。普通分析仍会暂停当前实例。",
+        "en": "Select instances in the same host by port. The isolated engine starts on demand and is released after about 15 idle seconds. Regular analysis still pauses the active instance."
+      },
+      {
+        "zh": "优化大采样、复杂波表与钢琴窗 MIDI 缓冲的处理。修正实时录音缓冲回绕和录音格式切换时的问题。",
+        "en": "Large samples, complex wavetables and piano-roll MIDI buffers are handled more efficiently. This release also fixed recording buffer wraparound and recording format changes."
+      }
+    ],
+    "build": "3c7740fe8b02f2604d20d965fdf2cb2559388092",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.7_3c7740f.exe",
+        "bytes": 46359367,
+        "sha256": "ed19454d57144f9cd3bdbaf35b10a7936bf1a3fda5b0f1a54b6990846158cfc2"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.7_3c7740f.exe",
+        "bytes": 24699717,
+        "sha256": "0e86813c1816546015a5be11d04fd1e8285412ee201f86d4a386532d22e33618"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 403,
+        "sha256": "440ff55d673117aa04fae99526b7c74c0494034f16555e99ec5675dad092a178"
+      },
+      {
+        "name": "errasynth-source-0.4.7.tar.gz",
+        "bytes": 15382648,
+        "sha256": "4ccc1146341a9e1e2557f5fe6c138062b4aa192058aaf37af568fdc2804b1d3e"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.7.tar.gz",
+        "bytes": 9738008,
+        "sha256": "078c0f4b07f83350a503017e0f9f14fd5038b941f91702618d9d85d0ad401530"
+      }
+    ]
   },
   {
     "tag": "v0.4.6",
@@ -197,7 +1085,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.6",
     "zh": "Windows 乐器安装器加入 Agent Bridge。支持波表关键帧预览、编辑和失败回滚。",
-    "en": "Added Agent Bridge to the Windows instrument installer with wavetable keyframe previews, editing and rollback on failure."
+    "en": "Added Agent Bridge to the Windows instrument installer with wavetable keyframe previews, editing and rollback on failure.",
+    "details": [
+      {
+        "zh": "安装乐器时可选装外部 Agent 的 Skill。Agent Bridge 1.6.0 能为当前音色保留原名建立快照，快照不含钢琴窗乐句或用户模块机架。",
+        "en": "The instrument installer optionally installs an external agent Skill. Agent Bridge 1.6.0 can take a snapshot under the current patch name. Piano-roll patterns and the user module rack are excluded."
+      },
+      {
+        "zh": "长音可以分段分析，便于检查起音之后的变化。离线分析会暂时挂起实例。",
+        "en": "Analyze sustained notes in segments to inspect changes after the attack. Offline analysis temporarily suspends the instance."
+      },
+      {
+        "zh": "修复钢琴窗里短音可能漏发 Note Off 的问题，并改进实时录音结束时的处理。",
+        "en": "Short piano-roll notes could miss their Note Off event. This release fixed that problem and improved how live recordings finish."
+      }
+    ],
+    "build": "ef31bc981a2a2d43b44423d7ffca7e37c9022f79",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.6_ef31bc9.exe",
+        "bytes": 46337515,
+        "sha256": "ecb098438fd2d1f30e325f0442d21ee8475bbaa918c8496ebaab8b1601f16595"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.6_ef31bc9.exe",
+        "bytes": 24692917,
+        "sha256": "53295b4c7b11bc3a32267499760d4dd9c423e0d2d46578b448f9476158d521f3"
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "bytes": 403,
+        "sha256": "fba60a0bb4a45d839c59b3e4de1aa5816b291f81009473669210be40de34f390"
+      },
+      {
+        "name": "errasynth-source-0.4.6.tar.gz",
+        "bytes": 15371237,
+        "sha256": "a5cd2b7611fc6c8e92649a9ef3adf2187c3415701233f4ce40f9163970eedea3"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.6.tar.gz",
+        "bytes": 9738187,
+        "sha256": "99ae3fc8c6424849637882b897f9cdf82b5c1bff578b2c226c520320bfa3e0a2"
+      }
+    ]
   },
   {
     "tag": "v0.4.4",
@@ -206,7 +1136,49 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.4",
     "zh": "钢琴窗扩展到 64 小节、2,048 个音符，写入乐句时可以自动延长。",
-    "en": "The piano roll supports 64 bars and 2,048 notes and can grow to fit incoming patterns."
+    "en": "The piano roll supports 64 bars and 2,048 notes and can grow to fit incoming patterns.",
+    "details": [
+      {
+        "zh": "GRID 菜单把 LENGTH 和 SWING 分成两列，增加 32 和 64 小节两个长度选项。",
+        "en": "The GRID menu separates LENGTH and SWING into two columns and adds 32-bar and 64-bar lengths.",
+        "image": "grid",
+        "caption": {
+          "zh": "ROLL 的 GRID 菜单把长度和摇摆分成两列，长度可选 32 或 64 小节。",
+          "en": "The GRID menu in ROLL separates length and swing. The length options include 32 and 64 bars."
+        }
+      },
+      {
+        "zh": "用 pattern set 写入乐句时，省略 length 会从四小节起按需延长，计入摇摆。若指定长度，起点落在末端或更晚的音符会被丢弃。",
+        "en": "Without length, pattern set starts at four bars and extends the phrase as needed, including swing. With an explicit length, notes starting at or beyond the end are dropped."
+      },
+      {
+        "zh": "0.4.3 及更早版本只能读到 16 小节。用旧版打开更长的工程时会丢失后面的音符，请保留原工程副本。",
+        "en": "Versions through 0.4.3 truncate longer projects to 16 bars. Keep a separate copy before opening a longer project in an older version."
+      }
+    ],
+    "build": "5863f1b9fdc8d2a06b328cfe74c834db66f70384",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.4_5863f1b.exe",
+        "bytes": 38545096,
+        "sha256": "5ea4ef10b024abe135a66db98e4c13d43610f236e28cf5b2cf34c28a09e9b8e7"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.4_5863f1b.exe",
+        "bytes": 24566236,
+        "sha256": "c62abfed3d177fa754eaeebc3c44c533d34cbf3e2508a41801072b1c482a9fcf"
+      },
+      {
+        "name": "errasynth-source-0.4.4.tar.gz",
+        "bytes": 15302669,
+        "sha256": "e0ded675f7633afd7b9784387c138d9beaec7619936187e1496aa91334b026f4"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.4.tar.gz",
+        "bytes": 9738181,
+        "sha256": "d15078e5f4bfdffd6af7d9bd58ac439c02edc4f9a9f6f3617e6abb3f83595b4a"
+      }
+    ]
   },
   {
     "tag": "v0.4.3",
@@ -215,7 +1187,44 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.3",
     "zh": "外部 Agent 可实时监听合成器输出。改进鼠标指针与悬停反馈。",
-    "en": "External agents can monitor live synth output. Improved cursor and hover feedback."
+    "en": "External agents can monitor live synth output. Improved cursor and hover feedback.",
+    "details": [
+      {
+        "zh": "命令行用 listen --out 将合成器的最终输出录成 WAV。监听按指定时长结束，不需要在宿主里另建录音轨。",
+        "en": "Use listen --out in the command-line tool to capture the synth’s final output as a WAV for a specified duration, without setting up a separate recording track in the host."
+      },
+      {
+        "zh": "MCP 默认不显示 listen。支持接收音频的客户端可设置 ERRASYNTH_HEARING=1 启用监听，也可用 analyze_preset 查看测量结果。",
+        "en": "The MCP listen tool is hidden by default. Clients that can process audio can enable it with ERRASYNTH_HEARING=1. Use analyze_preset for measurements."
+      },
+      {
+        "zh": "效果器的混合条和调制条会按可拖动的方向显示光标，75% 缩放下的调制环位置也已校正。",
+        "en": "Mix and modulation bars show a cursor matching the drag direction. Modulation rings also line up correctly at 75% zoom."
+      }
+    ],
+    "build": "36d236b6925b82bf90a78670247530253df372b9",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.3_36d236b.exe",
+        "bytes": 38545812,
+        "sha256": "c980bbf48e96c1021a0882c8c981a25edacc27be6025ca344acc262e922bdd79"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.3_36d236b.exe",
+        "bytes": 24564545,
+        "sha256": "94277043bd44e0e24ed211b04b868afe196a4a81d7403cc1089f236b446a7b37"
+      },
+      {
+        "name": "errasynth-source-0.4.3.tar.gz",
+        "bytes": 15297958,
+        "sha256": "1a813de486e6116759dda4f77c841dc4ae35349238fcf0ddad5f72c512df8694"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.3.tar.gz",
+        "bytes": 9738182,
+        "sha256": "03fcbc401dd87ada891f2191e478dde77566a6b4fc0828a41121c307ea7a8606"
+      }
+    ]
   },
   {
     "tag": "v0.4.2",
@@ -224,7 +1233,44 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.2",
     "zh": "改进多连接下的控制响应、工具链和预设入口。",
-    "en": "Improved control responsiveness with multiple clients, external tools and preset access."
+    "en": "Improved control responsiveness with multiple clients, external tools and preset access.",
+    "details": [
+      {
+        "zh": "IMPORT 文件窗口可直接选取 .errasynth。缺少默认音色时，点 DEF 会创建并载入出厂音色，这一步可以撤销。",
+        "en": "The IMPORT dialog accepts .errasynth files. If the default preset is missing, DEF creates and loads the factory patch. You can undo that action."
+      },
+      {
+        "zh": "一个连接执行分析或渲染时，其他连接仍可读取参数。单个实例最多同时接受 16 个客户端，达到上限后仍可被发现。",
+        "en": "Other connections can read parameters while a client runs analysis or rendering. An instance accepts up to 16 simultaneous clients and remains discoverable at capacity."
+      },
+      {
+        "zh": "命令行和 MCP 补齐音色库、采样、转录与导出操作。各实例使用各自的连接凭据，文件写入限于允许的目录。",
+        "en": "The command line and MCP gained library, sampling, transcription and export operations. Each instance uses its own connection credentials, and file writes are limited to approved folders."
+      }
+    ],
+    "build": "da896f46c8c215c328edf2b92adb6826d8c7674d",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.2_da896f4.exe",
+        "bytes": 38516421,
+        "sha256": "9e5f24a83a9a73ca1e1ecdfce409e7686fdbe16f71f1a8805db2616cdbf30387"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.2_da896f4.exe",
+        "bytes": 24555761,
+        "sha256": "184a2d377455562ed89e00ece54dcb1ba3fbe8ecf5aec462ae84f24b61069be3"
+      },
+      {
+        "name": "errasynth-source-0.4.2.tar.gz",
+        "bytes": 15289155,
+        "sha256": "ab0fb4c7eebac7f5eebd4143fbeb77ab9c0a043fb2a3150e449deed1be1543d6"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.2.tar.gz",
+        "bytes": 9738168,
+        "sha256": "dc7d1352e333305f599cb3fe3b32527263913befcce9e8a8fd3ab4af8fc81399"
+      }
+    ]
   },
   {
     "tag": "v0.4.1",
@@ -233,7 +1279,44 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.1",
     "zh": "安装器在写入前检查目标文件是否被占用。",
-    "en": "The installer checks for busy files before writing."
+    "en": "The installer checks for busy files before writing.",
+    "details": [
+      {
+        "zh": "碰到正在占用文件的独立程序时，安装器会列出程序名并暂停。保存工作、关闭程序后，可以在原向导中重试。",
+        "en": "If a running standalone app locks a file, Setup names the app and pauses. Save your work, quit the app and retry in the same wizard."
+      },
+      {
+        "zh": "如果宿主已载入插件但文件仍可替换，安装器会提醒你选择继续或暂停。继续安装后，已打开的宿主需要重启才会载入新版。",
+        "en": "If a host has loaded a plug-in but the file can still be replaced, Setup offers to proceed or pause. After an update, restart any open host to load the new plug-in."
+      },
+      {
+        "zh": "程序由 0ee938d 构建。之后只改了安装脚本、验收工具和文档，发布标签指向 66f8017。",
+        "en": "The programs were built at 0ee938d. Only packaging, acceptance checks and documentation changed before the release was tagged at 66f8017."
+      }
+    ],
+    "build": "0ee938d10f2ac63b5addafae543cc26780afe17a",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.1_0ee938d.exe",
+        "bytes": 38502021,
+        "sha256": "884778393a9ced5ac6fd76a615e7edc1984644ac78797e57f42cc736a9f7a79c"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.1_0ee938d.exe",
+        "bytes": 24528914,
+        "sha256": "2527a9db0685697504ae13cf80d877023f6950ecfbec33bdf7d21b954bc0b3b7"
+      },
+      {
+        "name": "errasynth-source-0.4.1.tar.gz",
+        "bytes": 15351994,
+        "sha256": "0ba663a9090fd6babf138cc0972e2bc202b6fc97e220b13e21486007d57f1e73"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.1.tar.gz",
+        "bytes": 9738204,
+        "sha256": "db28f2e839041dadc797bc441dd8363ef926e894e2e3fe93b7fd1f44e12d8947"
+      }
+    ]
   },
   {
     "tag": "v0.4.0",
@@ -242,6 +1325,65 @@
     "prerelease": false,
     "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.0",
     "zh": "合成器与 ErraSynth FX 分包发布，修复 FX 调制链。",
-    "en": "Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX."
+    "en": "Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX.",
+    "details": [
+      {
+        "zh": "Windows 上，演奏音色选 ErraSynth，处理音轨选 ErraSynth FX。两份安装包当时都提供独立版、VST3 和 VST2。",
+        "en": "On Windows, choose ErraSynth to play notes or ErraSynth FX to process an audio track. Both installers in this release included standalone, VST3 and VST2 builds."
+      },
+      {
+        "zh": "在 MATRIX 查看每条调制的来源、目标和深度。例如，把 LFO 和力度都连到滤波器截止频率，让音色既随时间也随触键力度变化。",
+        "en": "MATRIX shows each modulation source, destination and depth. Route both an LFO and velocity to filter cutoff to vary the tone over time and with each keystroke.",
+        "image": "matrix.webp",
+        "caption": {
+          "zh": "Cat Meow 的调制矩阵。LFO 1 和力度都连接到滤波器 1 的截止频率。",
+          "en": "The Cat Meow modulation matrix routes both LFO 1 and velocity to Filter 1 cutoff."
+        }
+      },
+      {
+        "zh": "在 ROLL 里画音符，选网格、吸附和音阶。乐句可以留在插件内演奏。",
+        "en": "Draw notes in ROLL and pick a grid, snap setting and scale. The phrase can play inside the instrument.",
+        "image": "roll.webp",
+        "caption": {
+          "zh": "ROLL 一屏显示三小节音符，顶部可见网格、吸附和音阶选项。",
+          "en": "The piano roll shows three bars of notes with grid, snap and scale controls above."
+        }
+      },
+      {
+        "zh": "在纯音频轨上，FX 的 LFO 可以直接驱动旋钮。若要用 ENV 触发调制，还需要让宿主把 MIDI 音符发送给 FX。",
+        "en": "An LFO in FX can drive a knob on an audio-only track. To trigger envelope modulation, route MIDI notes from the host to FX as well."
+      },
+      {
+        "zh": "松开琴键后，声部会等包络回到静音再释放。这样既能保留长尾音，也能回收之前一直占用的声部。",
+        "en": "After key release, voices return to the pool once their envelopes fall silent. Long tails can finish, and silent voices no longer remain active."
+      },
+      {
+        "zh": "FX 界面只保留 FX、MODULES、MATRIX 和 PRESETS 四页。模块槽的旋钮也可接收调制。",
+        "en": "FX shows the FX, MODULES, MATRIX and PRESETS pages. Module-slot knobs can also receive modulation."
+      }
+    ],
+    "build": "08dc7b2f8b600fbfe3e7ac063084f9161f4ef4f4",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.0_08dc7b2.exe",
+        "bytes": 38489200,
+        "sha256": "ca8d0ff8b553ef6e6f4f64967ee555d8812aea641afabdd55f849271ff9644cf"
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.0_08dc7b2.exe",
+        "bytes": 24515517,
+        "sha256": "2c512179cea18867c2b1143d1def07dfb41ac95750a852f0f276b0228c0450cb"
+      },
+      {
+        "name": "errasynth-source-0.4.0.tar.gz",
+        "bytes": 15464203,
+        "sha256": "6ffec39429bb59355742e44527e6e8f3169548354254eb8488dd684c4e88d244"
+      },
+      {
+        "name": "errasynth-vital-source-0.4.0.tar.gz",
+        "bytes": 9737982,
+        "sha256": "8ebe3407655df17695cc2a69722134611e4703e2f772dec1da3514ea6d3f0cdf"
+      }
+    ]
   }
 ]

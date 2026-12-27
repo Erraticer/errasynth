@@ -12,7 +12,7 @@
 <meta property="og:title" content="{{PRODUCT}} · 开源波表合成器">
 <meta property="og:description" content="三个波表振荡器，十种效果器，支持脚本和 AI 控制。">
 <meta property="og:url" content="{{SITE_URL}}/">
-<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v={{VERSION}}-{{COMMIT}}-r2">
+<meta property="og:image" content="{{SITE_URL}}/assets/og.png?v={{VERSION}}-{{COMMIT}}-r1">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -54,7 +54,7 @@
       </div>
     </div>
     <figure>
-      <button class="zoom"><img fetchpriority="high" src="assets/shot-osc.webp?v=ui415a" width="2409" height="1600" alt="Three active oscillators" data-zh-alt="三个振荡器均已开启"></button>
+      <button class="zoom"><img fetchpriority="high" src="assets/notes/v0.4.25/osc.png" width="2120" height="1402" alt="Three active oscillators" data-zh-alt="三个振荡器均已开启"></button>
       <figcaption data-zh="{{PRODUCT}} · {{VERSION}}">{{PRODUCT}} · {{VERSION}}</figcaption>
     </figure>
   </div>
@@ -84,70 +84,70 @@
     <button role="tab" id="tab-AI" aria-controls="page-AI" aria-selected="false" tabindex="-1">AI</button>
   </div>
   <article role="tabpanel" id="page-FX" aria-labelledby="tab-FX">
-    <button class="zoom"><img src="assets/pages/fx.webp?v=ui415a" alt="Effects chain" data-zh-alt="效果链" loading="lazy" width="1740" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/fx.png" alt="Effects chain" data-zh-alt="效果链" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">FX</div>
       <h3 data-zh="效果链">Effects chain</h3><p data-zh="拖动踏板调整顺序，展开任意一块，细调混合比例和效果参数。">Drag pedals to reorder them. Select one to adjust its mix and controls.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-OSC" aria-labelledby="tab-OSC" hidden>
-    <button class="zoom"><img src="assets/pages/osc.webp?v=ui415a" alt="Wavetable oscillators" data-zh-alt="波表振荡器" loading="lazy" width="1740" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/osc.png" alt="Wavetable oscillators" data-zh-alt="波表振荡器" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">OSC</div>
       <h3 data-zh="波表振荡器">Wavetable oscillators</h3><p data-zh="叠加三个振荡器，分别调整波表位置、齐奏和滤波器路由。">Layer three oscillators with independent wavetable position, unison and filter routing.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-SAMPLE" aria-labelledby="tab-SAMPLE" hidden>
-    <button class="zoom"><img src="assets/pages/sample.webp?v=ui415a" alt="Sample layer" data-zh-alt="采样层" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/sample.png" alt="Sample layer" data-zh-alt="采样层" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">SAMPLE</div>
       <h3 data-zh="采样层">Sample layer</h3><p data-zh="载入一段录音，切成采样片段，用键盘演奏。">Slice a recording into individual samples and play them across the keyboard.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-MODULES" aria-labelledby="tab-MODULES" hidden>
-    <button class="zoom"><img src="assets/pages/modules.webp?v=ui415a" alt="Module rack" data-zh-alt="模块机架" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/modules.png" alt="Module rack" data-zh-alt="模块机架" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">MODULES</div>
       <h3 data-zh="模块机架">Module rack</h3><p data-zh="把磁带染色、节奏闪避等效果装进 {{MODULE_SLOTS}} 个模块槽，也能加载自己的 WebAssembly 模块。">Load tape effects, rhythmic ducking or your own WebAssembly modules in {{MODULE_SLOTS}} slots.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-MATRIX" aria-labelledby="tab-MATRIX" hidden>
-    <button class="zoom"><img src="assets/pages/matrix.webp?v=ui415a" alt="Modulation matrix" data-zh-alt="调制矩阵" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/matrix.png" alt="Modulation matrix" data-zh-alt="调制矩阵" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">MATRIX</div>
       <h3 data-zh="调制矩阵">Modulation matrix</h3><p data-zh="让 LFO 推动滤波器，或用力度改变音量。每条连线都能独立调整深度。">Sweep a filter with an LFO or control volume with velocity. Set the depth of each route independently.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-ROLL" aria-labelledby="tab-ROLL" hidden>
-    <button class="zoom"><img src="assets/pages/roll.webp?v=ui415a" alt="Piano roll" data-zh-alt="钢琴卷帘" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/roll.png" alt="Piano roll" data-zh-alt="钢琴卷帘" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">ROLL</div>
       <h3 data-zh="钢琴卷帘">Piano roll</h3><p data-zh="画出旋律，调整每个音符的时值和力度。">Draw a melody, then fine-tune the length and velocity of each note.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-REC" aria-labelledby="tab-REC" hidden>
-    <button class="zoom"><img src="assets/pages/rec.webp?v=ui415a" alt="Resampling" data-zh-alt="内录与重采样" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/rec.png" alt="Resampling" data-zh-alt="内录与重采样" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">REC</div>
       <h3 data-zh="内录与重采样">Resampling</h3><p data-zh="录下合成器的输出，裁出想要的片段，再送回采样层。">Record the synth, trim the take and send it back to the sample layer.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-TRANSCRIBE" aria-labelledby="tab-TRANSCRIBE" hidden>
-    <button class="zoom"><img src="assets/pages/transcribe.webp?v=ui415a" alt="Audio to MIDI" data-zh-alt="音频转 MIDI" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/transcribe.png" alt="Audio to MIDI" data-zh-alt="音频转 MIDI" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">TRANSCRIBE</div>
       <h3 data-zh="音频转 MIDI">Audio to MIDI</h3><p data-zh="选中录音片段，在本机识别和弦与旋律，把音符写入钢琴卷帘。">Select a clip and transcribe chords and melodies into the piano roll, entirely on your computer.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-PRESETS" aria-labelledby="tab-PRESETS" hidden>
-    <button class="zoom"><img src="assets/pages/presets.webp?v=ui415a" alt="Preset browser" data-zh-alt="音色库" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/presets.png" alt="Preset browser" data-zh-alt="音色库" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">PRESETS</div>
       <h3 data-zh="音色库">Preset browser</h3><p data-zh="按文件夹或风格查找音色，支持导入 Serum 1、Serum 2 和 Vital 预设。">Browse by folder or style. Import presets from Serum 1, Serum 2 and Vital.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
     </div>
   </article>
   <article role="tabpanel" id="page-AI" aria-labelledby="tab-AI" hidden>
-    <button class="zoom"><img src="assets/pages/ai.webp?v=ui415a" alt="Describe a sound" data-zh-alt="用自然语言调音" loading="lazy" width="1738" height="1156"></button>
+    <button class="zoom"><img src="assets/notes/v0.4.25/ai.png" alt="Describe a sound" data-zh-alt="用自然语言调音" loading="lazy" width="2120" height="1402"></button>
     <div class="story"><div class="eyebrow">AI</div>
       <h3 data-zh="用自然语言调音">Describe a sound</h3><p data-zh="连接自己的模型，试试“让起音柔和一点”。AI 能修改参数，也能连接调制源。">Connect your own model and try “soften the attack.” AI can adjust controls and route modulation.</p>
       <button class="enlarge" data-zh="放大查看 ↗">View full size ↗</button>
@@ -161,7 +161,7 @@
       <p data-zh="把合成器的十种效果和模块机架，用在你的吉他、人声或鼓组上。">Bring the synth’s ten effects and module rack to your guitars, vocals and drums.</p>
       <a class="more" href="#download"><span data-zh="下载效果器 ↓">Download FX ↓</span><span id="fx-platform" hidden> · Windows x64</span></a>
     </div>
-    <figure><button class="zoom"><img src="assets/shot-fx-product.webp?v=ui415a" width="2488" height="1467" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
+    <figure><button class="zoom"><img src="assets/notes/v0.4.25/fx-product.png" width="2120" height="1250" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
       <figcaption data-zh="{{PRODUCT}} FX · {{VERSION}}">{{PRODUCT}} FX · {{VERSION}}</figcaption>
     </figure>
   </div>

@@ -39,9 +39,19 @@ class InstallerTests(unittest.TestCase):
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
         for route in ("showcase/index.html", "zh/showcase/index.html",
-                      "release-history.json", "_releases.template.html"):
+                      "release-history.json", "development-history.json", "_releases.template.html"):
             (self.root / route).parent.mkdir(parents=True, exist_ok=True)
             (self.root / route).write_bytes((site / route).read_bytes())
+
+        # Keep the isolated release archive in sync with the tiny installer fixtures.
+        history = self.root / "release-history.json"
+        records = json.loads(history.read_text("utf8"))
+        current = next(r for r in records if r["tag"] == self.facts["release_tag"])
+        for entry in self.entries + self.sources:
+            digest, name = entry.strip().split("  ")
+            item = next(t for t in current["files"] if t["name"] == name)
+            item.update(bytes=(self.files / name).stat().st_size, sha256=digest)
+        history.write_text(json.dumps(records), encoding="utf8")
 
     def render(self):
         (self.root / "facts.json").write_text(json.dumps(self.facts), encoding="utf8")
@@ -229,7 +239,8 @@ class LinuxAndChangelogTests(unittest.TestCase):
         for row in self.rows:
             for detail in row.get("details", []):
                 if "image" in detail:
-                    path = self.site / "assets" / "notes" / row["tag"] / (detail["image"] + ".png")
+                    import note_archive
+                    path = self.site / "assets" / "notes" / row["tag"] / note_archive.name_for(detail["image"])
                     self.assertTrue(path.is_file())
 
     def test_invalid_pilot_and_history(self):

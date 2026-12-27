@@ -10,23 +10,39 @@
 <link rel="alternate" hreflang="zh-Hans" href="$origin/zh/changelog/">
 <link rel="alternate" hreflang="x-default" href="$origin/changelog/">
 <link rel="icon" href="/assets/favicon.ico">
-<link rel="stylesheet" href="/assets/releases.css?v=3">
-<script defer src="/assets/releases.js?v=3"></script>
+<link rel="stylesheet" href="/assets/releases.css?v=4">
+<script defer src="/assets/releases.js?v=4"></script>
 </head>
-<body>
+<body id="top">
 <header><div class="bar">
   <a class="brand" href="/"><img src="/assets/logo.png" alt="" width="44">ErraSynth</a>
   <a id="language" lang="$alt" hreflang="$alt" href="$alt_route">$switch</a>
   <a id="download" href="/#download">$download <span aria-hidden="true">↓</span></a>
 </div></header>
 <main>
-  <h1>$title</h1>
+  <div class="masthead">
+    <h1>$title</h1>
+    <nav aria-label="$title">
+      <a href="#early">$early <span aria-hidden="true">↓</span></a>
+      <a href="#between">$between <span aria-hidden="true">↓</span></a>
+    </nav>
+  </div>
   <div class="tools">
     <div id="filters" role="group" aria-label="$title" hidden>$filters</div>
-    <small>$utc</small>
+    <div class="lookup">
+      <small>$utc</small>
+      <input type="search" id="search" aria-label="$search" placeholder="$search" autocomplete="off" hidden>
+    </div>
   </div>
-  <ol>$entries</ol>
+  <div id="nothing" hidden><span role="status">$empty</span> <button type="button" id="clear">$reset</button></div>
+  <ol id="releases">$entries</ol>
+  $timeline
+  <a class="back upper" href="#top">$top ↑</a>
   <a class="back" href="/">← ErraSynth</a>
 </main>
+<dialog id="viewer" aria-label="$title">
+  <form method="dialog"><button aria-label="$close" autofocus>×</button></form>
+  <div class="viewport"><button type="button" aria-label="$zoom" aria-pressed="false"><img alt=""></button></div>
+</dialog>
 </body>
 </html>

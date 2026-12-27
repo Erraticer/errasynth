@@ -1,5 +1,26 @@
 # site/ — 产品网站
 
+## 版本档案与界面实拍
+
+[公开版本与更新详情](../docs/release-notes/README.md)和[首版前的开发记录](../docs/release-notes/development.md)由同一批双语数据生成。网页地址为 `/zh/changelog/` 和 `/changelog/`。版本锚点沿用 `#v0.4.25` 的写法。早期开发、发布间的改动和单个提交可分别用 `#early`、`#between`、`#c-61d45b1` 直达。
+
+- 新的公开版本在 `release-history.json` 开头写一次。版本、UTC 发布日、平台、程序的完整构建号及文件清单来自实际公开的 Release，`zh` 和 `en` 是摘要，`details` 是逐条双语说明。可用下面的第一条命令从已保存的单条 GitHub Release API 响应生成文件清单。该命令只打印结果，不联网、不修改版本。Apple Silicon Beta 没有已确认的主仓库构建号，导入时省略 `--build`。
+- 用 `development-history.json` 记录开发里程碑。首版前用 `early`，后续开发记录用 `between`。按提交者 UTC 日期和实际时间顺排。每条给出完整提交号，不带安装包、发布标签或下载地址。
+- 版本实图归档在 `assets/notes/<tag>/`。详情用 `image` 指定 PNG 文件名（省略扩展名）或 WebP 名（保留扩展名）。图注放在 `caption.zh` 与 `caption.en`。早期截图在 `assets/notes/early/`，文件名以 UTC 日期和七位提交号开头，源码重建图在双语图注中标明。仅使用核对过版本的原生画面。个人文件、路径、密钥和内部验收图均不入站。
+- 界面改动时，核对首页、合成器十页、独立 FX、分享图和中英详情。当前主页使用 0.4.25 原生界面。主图与图库共用同一份 OSC 原图。历史 WebP 地址继续保留给旧链接。更新分享图时同步首页、指南和试听页的缓存版本。
+
+从仓库根运行。第一行使用本地正式回执和实际程序提交号，后面四行负责渲染和核对。
+
+```text
+python -B -X utf8 site/archive_docs.py --receipt RELEASE_JSON --build PROGRAM_COMMIT
+python -B -X utf8 site/build.py --verify-downloads WINDOWS_DIR
+python -B -X utf8 site/archive_docs.py
+python -B -X utf8 site/archive_docs.py --check
+python -B -X utf8 -m unittest discover -s site
+```
+
+不要把测试回执、预览版本或内部包写到公开历史。文件清单按标签逐件核对，尤其留意 0.4.1 程序与标签的提交号不同，以及 0.4.25 使用同名的 0.4.24 ModuleKit ZIP。手写的历史技术说明保留在 `docs/release-notes/v*.md`。
+
 ## 下载平台
 
 `#windows` 与 `#macos` 分别直达 Windows 正式版和 Apple Silicon 实验版。`#mac-beta` 仍可用。手动选择的平台和 Windows 下载渠道分别保存在本机。旧版下载、试听、源码及更新日志锚点仍指向 Windows 内容。

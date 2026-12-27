@@ -1,47 +1,29 @@
 # Changelog
 
-[当前开发进度与各版更新](docs/release-notes/README.md) · [Development changes and release notes](docs/release-notes/README.md#in-development) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+[各版更新与原包](docs/release-notes/README.md) · [Published versions](docs/release-notes/README.md#published-versions) · [早期开发记录 / Development history](docs/release-notes/development.md) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
 ## Early development through v0.4.3
 
-ErraSynth has no `0.1`, `0.2` or `0.3` release, and this file will not invent
-them. `CMakeLists.txt` said `VERSION 0.4.0` in the first commit and kept saying
-it for eleven weeks; the number only moved on 2026-12-11. So the history below
-is cut into **phases** rather than versions.
+The root commit `3324c64` already sets `VERSION 0.4.0` in `CMakeLists.txt`.
+Development began on September 24, 2026. The first public Windows release followed on December 8.
+No public tags or packages for versions 0.1 through 0.3 were found.
 
-**This repository is the development tree.** Its history is the real one — 1,977
-commits from the first commit to 2026-12-16, one per change, never squashed and
-never rewritten — so a hash from the tables below resolves here:
-`git cat-file -t 3324c64` answers `commit`. The hashes are coordinates, not
-labels: each says which change carried what, and each can be checked out.
-
-Each release tag points at the commit whose installer is the released one, so
-`git checkout v0.4.3` is the source of the 0.4.3 package rather than a later
-snapshot of it. The last section of this file, *Reading this file as evidence*,
-lists the checks, all of which run in this clone.
-
-Two ground rules, because a changelog that cannot be checked is decoration:
-
-- Every row names a commit short hash and a date. The hash says which change it
-  was; the date is when it landed.
-- Nothing is listed as shipped unless a release artifact exists for it.
-
-Commit count as measured on 2026-12-16: **1,977**, spread over 2026-09 (95),
-2026-10 (901), 2026-11 (819), 2026-12 (162). The total keeps moving, so treat
-those as a dated measurement rather than a constant; `git rev-list --count HEAD`
-is the live number.
+These historical tables use UTC+08:00. The [bilingual archive](docs/release-notes/README.md) uses UTC.
+At `8747123` on December 16, `git rev-list --count 8747123` reports 1,977 commits including merges.
+September accounts for 95, October for 901, November for 819 and December through that commit for 162.
+The short IDs in the tables identify the changes. For example, `git show 3324c64` opens the first commit.
 
 ---
 
 ## 2026-09-24 → 2026-09-30 — an editor over somebody else's engine
 
-The first nine days: 95 commits, and the product shape is already visible.
+The first week of work comprises 95 commits.
 
 | date | commit | what |
 |---|---|---|
 | 09-24 | `3324c64` | Initial commit, as **OpenSynth**. The vital fork patch comes in with it, not later. |
 | 09-24 | `61d45b1` | First editor pass: every one of the engine's parameters gets a control. |
-| 09-24 | `a894ee8` | Load the wavetables a preset only names — the import path is not a table dump. |
+| 09-25 | `a894ee8` | Load the wavetables a preset only names — the import path is not a table dump. |
 | 09-25 | `1221fc1` | **Rename to ErraSynth**, one day in. |
 | 09-25 | `a48f467` | The AI page: a chat that can drive the synth. |
 | 09-25 | `2a7565a` | Bode frequency shifter, the tenth effect. |
@@ -57,8 +39,8 @@ consequence, not a choice. See `NOTICE.md`.
 
 ## 2026-10 — it becomes a product instead of a program
 
-719 non-merge commits this month. The instrument stops being something you run
-from a build folder.
+October accounts for 739 non-merge commits. A Windows installer lets musicians run
+the instrument outside the build folder.
 
 | date | commit | what |
 |---|---|---|
@@ -70,16 +52,18 @@ from a build folder.
 | 10-08 | `5773248` | Product site scaffold (landing page, bilingual, light variant). |
 | 10-14 | `17a0ab5` | SETTINGS gains DIAGNOSTICS: one click exports a bundle, and the binary reports its own build commit. |
 | 10-15 | `9050a2e` | **Piano roll**: internal sequencer plays in time with the host, and exports `.mid`. |
-| 10-17 | `7c9d97e` | Designer hit-testing rewritten — coverage of clickable areas 4–35% → 90–100%. |
+| 10-22 | `7c9d97e` | The designer now checks whether controls on nested pages can receive clicks. |
 | 10-23 | `a3605b5` | Wavetables get their own `.errawt` envelope; `.vitaltable` and `.wav` still read. |
-| 10-24 | `96fab97` | **TRANSCRIBE replaces MATCH**; tag `match-final-20261024` marks the last build before the swap. |
-| 10-28 | `c51ee77` | **SLICE_TO_KIT**: one recording becomes a one-shot kit, batch retune plus transient slicing. |
+| 10-24 | `96fab97` | Hold the waveform to audition the dry signal. |
+| 10-24 | `332125a` | **TRANSCRIBE replaces MATCH** in the editor. |
+| 10-24 | `20dd667` | Connect the transcription engine to file drop, selection, audition and note entry. |
+| 10-28 | `c51ee77` | Slice a recording at transients and map the slices to keys. |
 | 10-30 | `9e67d8e` | SAMPLE right-click and REC save-as; the name and folder go to the user. |
 
 ## 2026-11 — the effects stop looking like knobs
 
-512 non-merge commits, almost all of them about making ten effects legible
-without a manual.
+November accounts for 513 non-merge commits, including changes to the ten
+effects and their on-screen controls.
 
 | date | commit | what |
 |---|---|---|
@@ -113,8 +97,8 @@ What was actually broken and got fixed:
   The interface now says so on the curve and in the tooltip instead of looking
   broken.
 
-Artifacts: `ErraSynth_Setup_v0.4.0.exe` (38.5 MB), `ErraSynth_FX_Setup_v0.4.0.exe`
-(24.5 MB). Full notes: `docs/release-notes/v0.4.0.md`.
+[Release files](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) include `ErraSynth_Setup_v0.4.0_08dc7b2.exe` (38,489,200 bytes) and
+`ErraSynth_FX_Setup_v0.4.0_08dc7b2.exe` (24,515,517 bytes). See the [full notes](docs/release-notes/v0.4.0.md).
 
 ## 2026-12-12 — `v0.4.1`
 
@@ -141,7 +125,7 @@ that is where the outer shell matches the payload.
 
 Artifacts: `ErraSynth_Setup_v0.4.1_0ee938d.exe` (38,502,021 B, sha256
 `884778393a9ced5a…`), `ErraSynth_FX_Setup_v0.4.1_0ee938d.exe` (24,528,914 B,
-sha256 `2527a9db06856975…`), plus the corresponding vital source archive.
+sha256 `2527a9db06856975…`), plus the project and Vital source archives.
 Full notes: `docs/release-notes/v0.4.1.md`.
 
 ## 2026-12-13 — `v0.4.2`
@@ -213,32 +197,21 @@ sha256 `94277043bd44e0e2…`), plus both source archives. Full notes:
 
 ## Reading this file as evidence
 
-If you are here to judge whether the project is active rather than to read
-release notes, these are the checks that do not require trusting prose — each
-one was run in a fresh clone of this repository before being written down.
+The checks below refer to the early Windows releases. The last two also require the original packages.
 
 | claim | how to check |
 |---|---|
-| this is the real history, not a mirror | `git log --reverse \| head -1` → `Initial commit: OpenSynth`, 2026-09-24; no subject in the log begins with `sync:` |
-| every release exists, and each tag agrees with its own version | `git tag -l` → nine tags, four of them releases (`v0.4.0` … `v0.4.3`); `git show v0.4.3:CMakeLists.txt \| grep ^project` → `project(ErraSynth VERSION 0.4.3)` |
+| First commit | `git log --max-parents=0 --format="%h %s" HEAD` → `3324c64 Initial commit: OpenSynth` |
+| First four release tags | `git tag --list v0.4.0 v0.4.1 v0.4.2 v0.4.3`. Inspect each tagged tree with `git show v0.4.3:CMakeLists.txt` or the matching tag. |
 | 0.4.1 changed no DSP | `git diff --name-only v0.4.0..v0.4.1 -- Source/` → 3 files: the control server's introspection and the updater; `git diff --name-only 0ee938d..66f8017` → 5 files, none of them source |
-| the vital patch is the size this file says | `grep -c '^--- a/' patches/vital-errasynth.patch` → 74 modified, plus 8 created (`^--- /dev/null`) |
+| Vital patch at the v0.4.3 build | `git show 36d236b:patches/vital-errasynth.patch \| grep -c '^--- a/'` reports 74 modified files. Use `^--- /dev/null` to count the 8 additions. |
 | the binaries are the ones described | `sha256sum` on the asset you downloaded, against the digest on the Release page |
 | the license is not aspirational | `LICENSE`, `NOTICE.md`, and `licences/` inside the installer |
 
-The release tags are cut at the commits the installers were built from:
-`v0.4.0` → `08dc7b2` (2026-12-08 23:37), `v0.4.2` → `da896f4` (2026-12-13
-23:06), `v0.4.3` → `36d236b` (2026-12-16 00:27). `v0.4.0` and `v0.4.1` are
-annotated tags; `v0.4.2` and `v0.4.3` are lightweight tags that point straight at
-their build commits (`git cat-file -t v0.4.3` → `commit`). The one tag that sits
+The first four Windows tags identify the release trees. The program revisions for
+0.4.0, 0.4.2 and 0.4.3 are `08dc7b2`, `da896f4` and `36d236b` respectively. The tag that sits
 past its build commit is `v0.4.1` → `66f8017`, six commits after `0ee938d`, the
 tree the binary was compiled from — five files in all: the two `.iss` scripts,
 `pack-release.sh`, the acceptance script and one document, nothing that compiles.
-So a tag here answers "what exactly went into those binaries", which is a
-stronger claim than "what the tree looked like that day". The dates in the phase
-headings come from the release record.
-
-The history rows above are checkable in a fresh clone, with no outside
-repository. The last three need the release assets and the installer, which is
-what they are for. Where a number was measured on a particular day it says so,
-because the counts keep moving.
+The binary revision is recorded separately from the release tag in the [release archive](docs/release-notes/README.md).
+For a file-level comparison, use the original release attachments and their SHA-256 digests.

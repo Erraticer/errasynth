@@ -174,6 +174,11 @@ def stage(root):
                     return fail(f"unexpected guide link: {url}")
         refs.difference_update(guides)
         refs = {ref for ref in refs if ref.partition("#")[0] not in guides}
+        # Existing public links and cached landing pages use these original
+        # image URLs. New pages point to versioned captures under assets/notes/.
+        refs.update(("assets/shot-osc.webp", "assets/shot-fx-product.webp"))
+        for tab in "osc fx sample modules matrix roll rec transcribe presets ai".split():
+            refs.add(f"assets/pages/{tab}.webp")
         # The player requests these files only after a visitor selects a sound.
         # List them explicitly to keep local working files out of the release.
         media = "assets/showcase/01/"
