@@ -2,6 +2,8 @@
 #include "PluginProcessor.h"
 #include "wavetable_creator.h"
 #include "DemoPlayback.h"
+#include "PresetAssets.h"
+#include "sample_source.h"
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -543,6 +545,143 @@ void lifecycle()
     REQUIRE (peak>.001f && !r.p.demoPreviewActive());
     std::puts ("PASS stop, bypass, reprepare, stale, restore, offline isolation");
 }
+void projectDemoCopy()
+{
+    using Pattern = errasynth::NotePattern;
+    Run r (128, 48000, false);
+    r.load();
+    auto& p = r.p;
+    p.setInternalRunning (false);
+    p.setInternalBpm (150.);
+    Pattern pat;
+    pat.length = 384;
+    pat.swing = .5f;
+    // Place an exact same-key retrigger out of order. Swing shifts 24 to 30.
+    pat.place ({48, 70, 1.f, 36});
+    pat.place ({24, 70, .654f, 18});
+    pat.place ({0, 56, .75f, 96});
+    p.setNotePattern (pat);
+    const auto source = local ("live.errasynth");
+    const auto original = source.loadFileAsString();
+    const auto old = p.presetDemo();
+    const auto name = p.engine().getPresetName();
+    const auto dir = p.lastPresetDir;
+    const auto seq = p.lastImportSeq.load();
+    const auto history = p.undoDepth();
+    const auto revision = p.notePatternRevision();
+    const auto epoch = p.previewEditEpoch();
+    const auto generation = P::presetLibraryGeneration();
+    auto state = [&] { juce::MemoryBlock b; p.getStateInformation (b); REQUIRE (b.getSize()); return b; };
+    auto save = [&] (const juce::File& f) {
+        return p.savePresetCopyWithProjectDemo (f, p.notePatternRevision(), p.previewEditEpoch());
+    };
+    auto read = [] (const juce::File& f) { return json::parse (f.loadFileAsString().toStdString()); };
+    auto copy = local ("project-copy.errasynth");
+    const auto before = state();
+    r.play();
+    REQUIRE (r.many (8) > .001f);
+    REQUIRE (save (source).failed() && save (local ("wrong.vital")).failed());
+    REQUIRE (save (local ("wrong.fxp")).failed() && save (local ("missing/x.errasynth")).failed());
+    REQUIRE (save (copy).wasOk() && save (copy).failed());
+    REQUIRE (p.demoPreviewActive() && p.presetDemo() == old && state() == before);
+    REQUIRE (p.engine().getPresetName() == name && p.lastPresetDir == dir && p.lastImportSeq == seq);
+    REQUIRE (p.undoDepth() == history && p.notePatternRevision() == revision && p.previewEditEpoch() == epoch);
+    REQUIRE (p.notePattern() == pat && P::presetLibraryGeneration() == generation + 1);
+    REQUIRE (source.loadFileAsString() == original);
+    const auto doc = read (copy);
+    REQUIRE (doc.at ("preset_name") == "project-copy" && ! doc.count ("erra_pattern_source"));
+    auto fresh = errasynth::demo::decode (doc);
+    REQUIRE (fresh && fresh->smf != old->smf && fresh->division == 960 && fresh->bpm == 150.);
+    REQUIRE (fresh->events.size() == 7 && fresh->events.front().status == 255);
+    REQUIRE (fresh->pattern.length == 384 && fresh->pattern.count == 3 && std::abs (fresh->seconds - 1.6) < 1.e-8);
+    REQUIRE (fresh->pattern.notes[1].start == 30 && fresh->pattern.notes[1].length == 18);
+    REQUIRE (fresh->pattern.notes[1].pitch == 70 && std::abs (fresh->pattern.notes[1].velocity - 83.f / 127) < 1.e-6f);
+    REQUIRE (fresh->pattern.notes[2].start == 48 && fresh->pattern.notes[2].length == 36);
+    REQUIRE (! preset_assets::AssetWriter::publishNew (copy, "overwrite", 9) && read (copy) == doc);
+    juce::String note;
+    const auto snapshot = json::parse (p.engine().stateToStringForFile ({}, note).toStdString());
+    REQUIRE (errasynth::demo::decode (snapshot)->smf == old->smf);
+    REQUIRE (errasynth::writePatternMidi (pat, local ("plain.mid"), note));
+    juce::MidiFile exported;
+    juce::FileInputStream input (local ("plain.mid"));
+    REQUIRE (exported.readFrom (input) && exported.getTimeFormat() == 960);
+    juce::MidiMessageSequence tempos;
+    exported.findAllTempoEvents (tempos);
+    REQUIRE (! tempos.getNumEvents());
+    std::puts ("PASS explicit copy, swing, retrigger, original SMF, unchanged preview/project, no overwrite");
+
+    p.stopDemoPreview();
+    p.setNotePattern ({});
+    const auto other = local ("other.errasynth");
+    REQUIRE (p.savePresetCopyWithProjectDemo (other, revision, epoch).failed());
+    const auto emptyRevision = p.notePatternRevision();
+    p.setStateInformation (before.getData(), int (before.getSize()));
+    REQUIRE (p.notePattern() == pat && p.presetDemo()->smf == old->smf);
+    REQUIRE (p.savePresetCopyWithProjectDemo (other, p.notePatternRevision(), epoch).failed());
+    REQUIRE (p.notePatternRevision() != emptyRevision && ! other.exists());
+    REQUIRE (p.savePreset (local ("normal.errasynth")));
+    REQUIRE (errasynth::demo::decode (read (local ("normal.errasynth")))->smf == old->smf);
+    REQUIRE (p.importPreset (local ("plain.errasynth")) && ! p.presetDemo());
+    REQUIRE (p.savePreset (local ("sound-only.errasynth")) && ! read (local ("sound-only.errasynth")).count ("erra_demo"));
+    REQUIRE (save (local ("from-plain.errasynth")).wasOk() && ! p.presetDemo());
+    REQUIRE (p.importPreset (copy) && p.presetDemo()->smf == fresh->smf && p.notePattern() == pat);
+    r.block();
+    r.play();
+    REQUIRE (r.many (32) > .001f);
+    r.many (800);
+    REQUIRE (! p.demoPreviewActive() && ! r.held());
+    REQUIRE (p.savePreset (local ("again.errasynth")));
+    REQUIRE (errasynth::demo::decode (read (local ("again.errasynth")))->smf == fresh->smf);
+    std::puts ("PASS host restore and ordinary saves keep DEMO separate, explicit copy reloads and plays");
+
+    auto reject = [&] (const Pattern& bad, const char* reason) {
+        p.setNotePattern (bad);
+        const auto current = state();
+        const auto result = save (other);
+        std::printf ("refused: %s\n", result.getErrorMessage().toRawUTF8());
+        REQUIRE (result.failed() && result.getErrorMessage().contains (reason));
+        REQUIRE (! other.exists() && state() == current && p.presetDemo()->smf == fresh->smf);
+    };
+    reject ({}, "Add notes");
+    auto bad = pat;
+    bad.notes[1].length = 19;
+    reject (bad, "overlapping");
+    bad = pat;
+    bad.place ({360, 94, .8f, 24});
+    reject (bad, "loop");
+    bad = pat;
+    bad.notes[1].velocity = .001f;
+    reject (bad, "velocities");
+    p.setInternalBpm (120.);
+    bad = pat;
+    bad.length = 120 * Pattern::kPpq + 1;
+    reject (bad, "60 seconds");
+    --bad.length;
+    p.setNotePattern (bad);
+    REQUIRE (save (local ("sixty.errasynth")).wasOk());
+    bad.reset();
+    for (int i = 0; i < 121; ++i) bad.place ({0, i, 1.f, 48});
+    reject (bad, "simultaneous");
+    REQUIRE (source.loadFileAsString() == original && read (copy) == doc);
+    std::puts ("PASS empty, overlap, loop, velocity, 60 s boundary and density refusals");
+
+    Run host;
+    host.load();
+    host.block();
+    auto& q = host.p;
+    q.setNotePattern (pat);
+    auto* s = q.engine().getSample();
+    std::vector<float> tone (2048, .12f);
+    s->setZoneSample (0, tone.data(), int (tone.size()), 44100);
+    s->setZoneSample (s->addZone ({}), tone.data(), int (tone.size()), 44100);
+    REQUIRE (q.savePresetCopyWithProjectDemo (other, q.notePatternRevision(), q.previewEditEpoch()).wasOk());
+    const auto portable = read (other);
+    REQUIRE (preset_assets::zoneCountOf (portable) == 2 && ! preset_assets::hasExternalAssets (portable));
+    REQUIRE (! preset_assets::sidecarFor (other).exists());
+    REQUIRE (p.importPreset (other) && p.engine().getSample()->zoneCount() == 2);
+    REQUIRE (std::abs (p.presetDemo()->bpm - host.clock.bpm) < .001);
+    std::puts ("PASS host BPM and portable multi-zone copy");
+}
 void project()
 {
     Run r (64,48000,false);r.load();r.p.setInternalRunning (false);
@@ -576,6 +715,45 @@ void mpe()
     r.add (M::controllerEvent (1,64,0));r.block();r.many (240);
     REQUIRE (!r.p.engine().getEngine()->getNumActiveVoices());
     std::puts ("PASS MPE master pedal, equal-pitch members");
+}
+void mpeUpperBend()
+{
+    // MIDI channel 16 must not write past the final inclusive index (15)
+    // into the member bend range next to the zone array.
+    static_assert (vital::kNumMidiChannels - 1 == 15);
+    Run r; r.load();
+    r.set ("mpe_enabled", 1); r.set ("mpe_bend_range", 12); r.set ("pitch_bend_range", 2);
+    r.add (M::controllerEvent (16, 101, 0));
+    r.add (M::controllerEvent (16, 100, 6));
+    r.add (M::controllerEvent (16, 6, 3));
+    r.block();
+    auto check = [&] (int channel, int bend, double hz) {
+        r.add (M::pitchWheel (channel, bend));
+        r.many (50);
+        int first = -1, last = 0, count = 0;
+        float previous = 0;
+        for (int b = 0; b < 140; ++b)
+        {
+            r.block();
+            for (int i = 0; i < r.n; ++i)
+            {
+                const auto x = r.audio.getSample (0, i);
+                if (previous < 0 && x >= 0)
+                {
+                    last = b * r.n + i;
+                    if (count++ == 0) first = last;
+                }
+                previous = x;
+            }
+        }
+        REQUIRE (count > 1 && std::abs ((count - 1) * 48000. / (last - first) - hz) < .15);
+    };
+    r.add (M::noteOn (15, 69, .8f));
+    check (15, 16383, 880.);
+    check (16, 16383, 987.767);
+    check (16, 8192, 880.);
+    check (15, 8192, 440.);
+    std::puts ("PASS MPE upper master index 15 and independent member bend");
 }
 void rack (bool demo, bool noise)
 {
@@ -613,6 +791,7 @@ int main()
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     {Run r;r.make();r.make(true);}
+    projectDemoCopy();
     bool revised=freshSound();
     for (int frame:{0,1,127,128,129,1000,1023}) revised &= takeOverAt(frame,false);
     revised &= takeOverAt(1000,true);
@@ -629,7 +808,7 @@ int main()
     for(int wet=0;wet<4;++wet) ok &= bounce (wet,127);
     clockAndEdit();input(); REQUIRE (ok);
     rack(false,true);rack(true,true);rack(false,false);rack(true,false);
-    project();mpe();lifecycle();
+    project();mpe();mpeUpperBend();lifecycle();
     REQUIRE (clean);
     reclaimed(0);
     std::puts ("PASS live demo");

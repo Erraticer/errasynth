@@ -1,11 +1,18 @@
 diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-index c095690..512572d 100644
+index c095690..1c5e4dc 100644
 --- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 +++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-@@ -102,6 +102,14 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
+@@ -102,6 +102,21 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
   #endif
  #endif
  
++#if ERRA_VST3_ZONE
++ #include <Vst3ZoneInput.h>
++ #if ! JUCE_VST3_APPEND_CC120
++  #error "Zone input must follow the legacy sink and CC120"
++ #endif
++#endif
++
 +#ifndef JUCE_VST3_APPEND_CC120
 + #define JUCE_VST3_APPEND_CC120 0
 +#endif
@@ -17,7 +24,7 @@ index c095690..512572d 100644
  #if JUCE_LINUX || JUCE_BSD
   #include <juce_events/native/juce_EventLoopInternal_linux.h>
   #include <unordered_map>
-@@ -860,6 +868,12 @@ private:
+@@ -860,6 +875,12 @@ private:
  
  class JuceVST3Component;
  
@@ -30,10 +37,10 @@ index c095690..512572d 100644
  static thread_local bool inParameterChangedCallback = false;
  
  static void setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
-@@ -1000,4 +1014,12 @@ public:
+@@ -999,6 +1020,14 @@ public:
+             return anyUpdated;
          }
--
-+
+ 
 +       #if ERRA_VST3_PRESET_SYNC
 +        bool refreshFromProcessor()
 +        {
@@ -44,7 +51,8 @@ index c095690..512572d 100644
 +
          bool setNormalized (Vst::ParamValue v) override
          {
-@@ -1230,6 +1252,12 @@ public:
+             v = jlimit (0.0, 1.0, v);
+@@ -1230,6 +1259,20 @@ public:
  
                  setParamNormalized (vstParamId, paramValue);
              }
@@ -53,11 +61,19 @@ index c095690..512572d 100644
 +            // Do not carry a transient command into a fresh component state.
 +            for (const auto& channel : midiControllerToParameter)
 +                setParamNormalized (channel[Vst::kCtrlAllSoundsOff], allSoundsOffIdle);
++           #if ERRA_VST3_ZONE
++            for (int c : { 0, 15 })
++            {
++                for (int cc : erra::ZoneBlock::controllers)
++                    setParamNormalized (midiControllerToParameter[c][cc], allSoundsOffIdle);
++                setParamNormalized (midiControllerToParameter[c][Vst::kCtrlResetAllCtrlers], allSoundsOffIdle);
++            }
++           #endif
 +           #endif
          }
  
          audioProcessor->updateParameterMapping();
-@@ -1271,8 +1299,21 @@ public:
+@@ -1271,8 +1314,21 @@ public:
                                                      [[maybe_unused]] Vst::ParamID& resultID) override
      {
         #if JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS
@@ -81,7 +97,8 @@ index c095690..512572d 100644
         #else
          return kResultFalse;
         #endif
-@@ -1514,3 +1555,16 @@ public:
+@@ -1513,6 +1569,19 @@ public:
+         {
              if (details.programChanged)
              {
 +               #if ERRA_VST3_PRESET_SYNC
@@ -98,7 +115,9 @@ index c095690..512572d 100644
 +               #endif
 +
                  const auto programParameterId = audioProcessor->getProgramParamID();
-@@ -1769,21 +1823,105 @@ private:
+ 
+                 if (audioProcessor->getParamForVSTParamID (programParameterId) != nullptr)
+@@ -1769,21 +1838,124 @@ private:
          }
      }
  
@@ -201,6 +220,25 @@ index c095690..512572d 100644
 +        }
 +       #endif
 +
++       #if ERRA_VST3_ZONE
++        // Append only master-channel assignments. Do not change the whitelist
++        // stride, sink, CC120 or any existing parameter index or identifier.
++        const auto appendZoneController = [&] (int c, int cc)
++        {
++            jassert (midiControllerToParameter[c][cc] == Vst::kNoParamId);
++            const auto id = static_cast<Vst::ParamID> (p) + parameterToMidiControllerOffset;
++            midiControllerToParameter[c][cc] = id;
++            parameterToMidiController[p++] = { c, cc };
++            parameters.addParameter (new Vst::Parameter (toString ("MIDI CC " + String (c) + "|" + String (cc)),
++                                                         id, nullptr, allSoundsOffIdle, 0, 0, Vst::kRootUnitId));
++        };
++        for (int c : { 0, 15 })
++            for (int cc : erra::ZoneBlock::controllers)
++                appendZoneController (c, cc);
++        for (int c : { 0, 15 })
++            appendZoneController (c, Vst::kCtrlResetAllCtrlers);
++       #endif
++
 +        for (auto& perChannel : midiControllerToParameter)
 +            for (auto& paramID : perChannel)
 +                if (paramID == Vst::kNoParamId)
@@ -209,11 +247,28 @@ index c095690..512572d 100644
      }
  
      void sendIntMessage (const char* idTag, const Steinberg::int64 value)
-@@ -3668,6 +3806,11 @@ public:
+@@ -3668,6 +3840,28 @@ public:
  
          if (juceVST3EditController->getMidiControllerForParameter (id, channel, ctrlNumber))
          {
 +           #if JUCE_VST3_APPEND_CC120
++           #if ERRA_VST3_ZONE
++            // CC121 cancels the pending RPN on this master only. Never
++            // replay it as raw MIDI or clear an already active zone.
++            if (ctrlNumber == Vst::kCtrlResetAllCtrlers && (channel == 1 || channel == 16))
++            {
++                if (exactlyEqual (value, 0.0))
++                    zoneBlock.add (offsetSamples, channel, ctrlNumber, 0);
++                return;
++            }
++            for (int cc : erra::ZoneBlock::controllers)
++                if (cc == ctrlNumber && (channel == 1 || channel == 16))
++                {
++                    if (value >= 0.0 && value <= 1.0 && ! exactlyEqual (value, allSoundsOffIdle))
++                        zoneBlock.add (offsetSamples, channel, cc, roundToInt (value * 127.0));
++                    return; // never synthesize a raw CC or run MIDI Learn
++                }
++           #endif
 +            if (ctrlNumber == Vst::kCtrlAllSoundsOff && exactlyEqual (value, allSoundsOffIdle))
 +                return;
 +           #endif
@@ -221,6 +276,37 @@ index c095690..512572d 100644
              if (ctrlNumber == Vst::kAfterTouch)
                  midiBuffer.addEvent (MidiMessage::channelPressureChange (channel,
                                                                           jlimit (0, 127, (int) (value * 128.0))), offsetSamples);
+@@ -3707,6 +3901,9 @@ public:
+         }
+ 
+         midiBuffer.clear();
++       #if ERRA_VST3_ZONE
++        zoneBlock.begin();
++       #endif
+ 
+         if (data.inputParameterChanges != nullptr)
+             processParameterChanges (*data.inputParameterChanges);
+@@ -3834,6 +4031,10 @@ private:
+         {
+             const ScopedLock sl (pluginInstance->getCallbackLock());
+ 
++           #if ERRA_VST3_ZONE
++            const ScopedValueSetter<erra::ZoneBlock*> zoneScope (erra::zoneBlockFor (*pluginInstance),
++                                                                  zoneBlock.count || zoneBlock.overflow ? &zoneBlock : nullptr);
++           #endif
+             pluginInstance->setNonRealtime (data.processMode == Vst::kOffline);
+ 
+            #if JUCE_DEBUG && ! JucePlugin_ProducesMidiOutput
+@@ -3974,6 +4175,9 @@ private:
+     Vst::ProcessContext processContext;
+     Vst::ProcessSetup processSetup;
+ 
++   #if ERRA_VST3_ZONE
++    erra::ZoneBlock zoneBlock;
++   #endif
+     MidiBuffer midiBuffer;
+     ClientBufferMapper bufferMapper;
+ 
 diff --git a/modules/juce_core/text/juce_String.cpp b/modules/juce_core/text/juce_String.cpp
 index d85cfd3..8df1d35 100644
 --- a/modules/juce_core/text/juce_String.cpp

@@ -95,7 +95,36 @@ file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_PEDAL_OFF REGEX "sustainOffRange[(]sampl
 if(NOT ERRA_PEDAL_LO OR NOT ERRA_PEDAL_HI OR NOT ERRA_PEDAL_UP OR NOT ERRA_PEDAL_OFF)
     message(FATAL_ERROR "Vital fork lacks the MPE CC64 and CC121 recovery fix. Run scripts/setup-vital.sh with a fresh VITAL_DST and point VITAL_SRC to it.")
 endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_MIDI_SOURCE}")
+# setZonedPitchWheel uses an inclusive endpoint. MIDI channel 16 is index 15.
+file(STRINGS "${ERRA_MIDI_SOURCE}" ERRA_UPPER_BEND REGEX "setZonedPitchWheel[(]value, upperMasterChannel[(][)], upperMasterChannel[(][)][)]")
+if(NOT ERRA_UPPER_BEND)
+    message(FATAL_ERROR "Vital fork lacks the MPE upper master pitch fix (last index 15). Run scripts/setup-vital.sh in a fresh VITAL_DST and point VITAL_SRC to it.")
+endif()
+# These three files share MidiManager state. A partially refreshed fork may
+# still compile with incompatible allocation and dispatch code.
+foreach(ERRA_ZONE_FILE IN ITEMS midi_manager.cpp midi_manager.h synth_base.cpp)
+    set(ERRA_ZONE_PATH "${VITAL_SRC}/src/common/${ERRA_ZONE_FILE}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_ZONE_PATH}")
+    file(READ "${ERRA_ZONE_PATH}" ERRA_ZONE_SOURCE)
+    if(ERRA_ZONE_FILE STREQUAL "midi_manager.cpp")
+        set(ERRA_ZONE_MARKERS "void MidiManager::setVst3Zone(int master, int count)"
+                              "const Zone from = zone(channel, old_lower, old_upper)"
+                              "setZonedPitchWheel(bends[to], channel, channel)"
+                              "setZonedPitchWheel(global_bend_.load(), channel, channel)")
+    elseif(ERRA_ZONE_FILE STREQUAL "midi_manager.h")
+        set(ERRA_ZONE_MARKERS "void setVst3Zone(int master, int count)"
+                              "void globalPitchChanged(float base)" "std::atomic<float> global_bend_"
+                              "unsigned preparePitchLoad(bool project, unsigned ordinary_channels)")
+    else()
+        set(ERRA_ZONE_MARKERS "midi_manager_->globalPitchChanged(0.0f)" "midi_manager_->globalPitchChanged(value)")
+    endif()
+    foreach(ERRA_ZONE_MARKER IN LISTS ERRA_ZONE_MARKERS)
+        string(FIND "${ERRA_ZONE_SOURCE}" "${ERRA_ZONE_MARKER}" ERRA_ZONE_POS)
+        if(ERRA_ZONE_POS EQUAL -1)
+            message(FATAL_ERROR "Stale Vital MPE zone support in ${ERRA_ZONE_FILE}. Regenerate with scripts/setup-vital.sh in a fresh VITAL_DST and rebuild all targets.")
+        endif()
+    endforeach()
+endforeach()
 
 # The master-channel fix alone still clears keys held by other zones.
 set(ERRA_VOICE_SOURCE "${VITAL_SRC}/src/synthesis/framework/voice_handler.cpp")
@@ -173,6 +202,11 @@ if(EXISTS "${ERRA_VST3_WRAPPER}")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120 REGEX "^ *#if JUCE_VST3_APPEND_CC120$")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_PRESET_SYNC REGEX "param->refreshFromProcessor")
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_REVERSE REGEX "parameterToMidiController.*kCtrlAllSoundsOff")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_ZONE_HOOK REGEX "erra::zoneBlockFor")
+    file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_ZONE_RESET REGEX "appendZoneController .*kCtrlResetAllCtrlers")
+    if(NOT ERRA_ZONE_HOOK OR NOT ERRA_ZONE_RESET)
+        message(FATAL_ERROR "Stale JUCE VST3 zone input. Apply patches/juce-errasynth.patch to a fresh JUCE checkout.")
+    endif()
     file(STRINGS "${ERRA_VST3_WRAPPER}" ERRA_JUCE_CC120_IDLE REGEX "exactlyEqual [(]value, allSoundsOffIdle[)]")
 endif()
 if(NOT ERRA_JUCE_PRESET_SYNC OR NOT ERRA_JUCE_WHITELIST OR NOT ERRA_JUCE_CC120 OR NOT ERRA_JUCE_CC120_REVERSE OR NOT ERRA_JUCE_CC120_IDLE)
@@ -1207,7 +1241,8 @@ target_compile_definitions(ErraSynth PUBLIC
 
 # Only the instrument VST3 wrapper needs the 16 extra All Sound Off IDs.
 if(TARGET ErraSynth_VST3)
-    target_compile_definitions(ErraSynth_VST3 PRIVATE JUCE_VST3_APPEND_CC120=1 ERRA_VST3_PRESET_SYNC=1)
+    target_include_directories(ErraSynth_VST3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(ErraSynth_VST3 PRIVATE JUCE_VST3_APPEND_CC120=1 ERRA_VST3_PRESET_SYNC=1 ERRA_VST3_ZONE=1)
 endif()
 
 target_link_libraries(ErraSynth
@@ -1555,6 +1590,7 @@ erra_processor_probe(ErraBankReviewProbe tools/serum2_review_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
 erra_processor_probe(ErraSamplePreviewProbe tools/sample_preview_probe.cpp)
+erra_processor_probe(ErraLiveDemoTest tools/live_demo_test.cpp)
 # Compile a reference oscillator directly into the comparison probe. The linker
 # then leaves the normal oscillator object in the static producer archive.
 if(WIN32 AND ERRA_HAS_FRAME_REUSE_SOURCE)

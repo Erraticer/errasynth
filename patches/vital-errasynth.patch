@@ -262,7 +262,7 @@
      static String getStyleFromFile(const File& file);
 --- a/src/common/midi_manager.cpp
 +++ b/src/common/midi_manager.cpp
-@@ -55,6 +55,22 @@
+@@ -55,6 +55,23 @@
  MidiManager::~MidiManager() {
  }
  
@@ -279,13 +279,65 @@
 +    return;
 +
 +  mpe_enabled_ = enabled;
++  globalPitchChanged(0.0f);
 +  engine_->resetPitchWheelState();
 +}
 +
  void MidiManager::armMidiLearn(std::string name) {
    current_bank_ = -1;
    current_folder_ = -1;
-@@ -121,8 +137,14 @@
+@@ -117,3 +134,50 @@
+ void MidiManager::readMpeMessage(const MidiMessage& message) {
++  const int old_lower = mpe_zone_layout_.getLowerZone().numMemberChannels;
++  const int old_upper = mpe_zone_layout_.getUpperZone().numMemberChannels;
+   mpe_zone_layout_.processNextMidiEvent(message);
++  reconcileZones(old_lower, old_upper);
++}
++
++// VST3's parameter lanes are not raw MIDI. Do not arm MIDI Learn or
++// leave a partial RPN selection in the physical input's detector.
++void MidiManager::setVst3Zone(int master, int count) {
++  if (!mpe_enabled_ || count < 0 || count > 15 || (master != 1 && master != 16)) return;
++  const int old_lower = mpe_zone_layout_.getLowerZone().numMemberChannels;
++  const int old_upper = mpe_zone_layout_.getUpperZone().numMemberChannels;
++  if (master == 1) mpe_zone_layout_.setLowerZone(count);
++  else mpe_zone_layout_.setUpperZone(count);
++  reconcileZones(old_lower, old_upper);
++}
++
++void MidiManager::reconcileZones(int old_lower, int old_upper) {
++  const int lower = mpe_zone_layout_.getLowerZone().numMemberChannels;
++  const int upper = mpe_zone_layout_.getUpperZone().numMemberChannels;
++  if (!mpe_enabled_ || (old_lower == lower && old_upper == upper))
++    return;
++
++  // Channel 0 and 15 are masters only in an active zone. JUCE may
++  // represent the other inactive zone with a negative member count.
++  enum Zone { kOutside, kLower, kUpper };
++  auto zone = [](int channel, int lo, int hi) {
++    if (lo > 0 && channel <= lo) return kLower;
++    if (hi > 0 && channel >= vital::kNumMidiChannels - 1 - hi) return kUpper;
++    return kOutside;
++  };
++  const float bends[] = { kNoMasterBend, lower_bend_.load(), upper_bend_.load() };
++  if (lower <= 0) lower_bend_.store(kNoMasterBend);
++  if (upper <= 0) upper_bend_.store(kNoMasterBend);
++  for (int channel = 0; channel < vital::kNumMidiChannels; ++channel) {
++    const Zone from = zone(channel, old_lower, old_upper);
++    const Zone to = zone(channel, lower, upper);
++    if (from == to) continue;
++
++    // Reset the member cache and any active voices on this channel only.
++    // Follow an existing destination master. If neither side owns the
++    // bend, leave the current global (including a mouse drag) untouched.
++    engine_->setPitchWheel(0.0f, channel);
++    if (bends[to] != kNoMasterBend)
++      engine_->setZonedPitchWheel(bends[to], channel, channel);
++    else if (bends[from] != kNoMasterBend)
++      engine_->setZonedPitchWheel(global_bend_.load(), channel, channel);
++  }
+ }
+@@ -121,8 +185,14 @@
  void MidiManager::processAllNotesOff(const MidiMessage& midi_message, int sample_position, int channel) {
 +  // ErraSynth accepts ordinary notes on an MPE master too. CC123 must
 +  // release them along with the zone's members. Keep the existing CC121
@@ -302,7 +354,7 @@
    else
      engine_->allNotesOff(sample_position, channel);
  }
-@@ -134,21 +156,29 @@
+@@ -134,21 +204,29 @@
  void MidiManager::processSustain(const MidiMessage& midi_message, int sample_position, int channel) {
 -  bool on = midi_message.isSustainPedalOn();
 -  if (isMpeChannelMasterLowerZone(channel)) {
@@ -351,9 +403,27 @@
 +    }
 +  }
  }
+@@ -182,10 +260,12 @@
+   if (isMpeChannelMasterLowerZone(channel)) {
++    lower_bend_.store(value);
+     engine_->setZonedPitchWheel(value, lowerMasterChannel(), lowerMasterChannel() + 1);
+     engine_->setZonedPitchWheel(value, lowerZoneStartChannel(), lowerZoneEndChannel());
+     listener_->pitchWheelMidiChanged(value);
+   }
+   else if (isMpeChannelMasterUpperZone(channel)) {
+-    engine_->setZonedPitchWheel(value, upperMasterChannel(), upperMasterChannel() + 1);
++    upper_bend_.store(value);
++    engine_->setZonedPitchWheel(value, upperMasterChannel(), upperMasterChannel());
+     engine_->setZonedPitchWheel(value, upperZoneStartChannel(), upperZoneEndChannel());
+     listener_->pitchWheelMidiChanged(value);
+   }
 --- a/src/common/midi_manager.h
 +++ b/src/common/midi_manager.h
-@@ -119,7 +119,9 @@
+@@ -22,2 +22,3 @@
+ #include <string>
++#include <atomic>
+ #include <map>
+@@ -119,7 +120,28 @@
      force_inline int lowerMasterChannel() { return mpe_zone_layout_.getLowerZone().getMasterChannel() - 1; }
      force_inline int upperMasterChannel() { return mpe_zone_layout_.getUpperZone().getMasterChannel() - 1; }
  
@@ -361,10 +431,29 @@
 +    //  OpenSynth fork patch: no longer a one-line inline - a real mode change
 +    //  has to drop the bend state the old mode was writing.
 +    void setMpeEnabled(bool enabled);
++    void setVst3Zone(int master, int count);
++
++    // Call with audio suspended or the callback lock held. The manager
++    // owns the current master bends, even if a later RPN changed membership.
++    unsigned preparePitchLoad(bool project, unsigned ordinary_channels) {
++      if (project) {
++        globalPitchChanged(0.0f);
++        return 0;
++      }
++      global_bend_.store(0.0f);
++      if (!mpe_enabled_)
++        return ordinary_channels;
++      unsigned keep = 0;
++      if (mpe_zone_layout_.getLowerZone().isActive() && lower_bend_.load() != kNoMasterBend)
++        keep |= (2u << lowerZoneEndChannel()) - 1u;
++      if (mpe_zone_layout_.getUpperZone().isActive() && upper_bend_.load() != kNoMasterBend)
++        keep |= (2u << upperMasterChannel()) - (1u << upperZoneStartChannel());
++      return keep;
++    }
  
      midi_map getMidiLearnMap() { return midi_learn_map_; }
      void setMidiLearnMap(const midi_map& midi_learn_map) { midi_learn_map_ = midi_learn_map; }
-@@ -164,5 +166,8 @@
+@@ -164,5 +186,24 @@
      MPEZoneLayout mpe_zone_layout_;
      MidiRPNDetector rpn_detector_;
 +    // MIDI dispatch only. Zero means up, otherwise the last CC64 source (1-16).
@@ -372,11 +461,44 @@
 +    void releaseSustain(int sample_position, int channel, int first = 0, int last = -1);
 -
 +
++  private:
++    friend class SynthBase;
++    // A global edit supersedes both MIDI masters. Remember the host base
++    // separately because a mouse drag is only temporary.
++    static_assert(std::atomic<float>::is_always_lock_free);
++    static constexpr float kNoMasterBend = 2.0f; // MIDI bends are in [-1, 1].
++    void reconcileZones(int old_lower, int old_upper);
++    std::atomic<float> lower_bend_ { kNoMasterBend };
++    std::atomic<float> upper_bend_ { kNoMasterBend };
++    std::atomic<float> global_bend_ { 0.0f };
++    void globalPitchChanged(float base) {
++      global_bend_.store(base);
++      lower_bend_.store(kNoMasterBend);
++      upper_bend_.store(kNoMasterBend);
++    }
++
      JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiManager)
  };
 --- a/src/common/synth_base.cpp
 +++ b/src/common/synth_base.cpp
-@@ -577,6 +577,12 @@
+@@ -92,3 +92,4 @@
+ void SynthBase::pitchWheelGuiChanged(vital::mono_float value) {
++  midi_manager_->globalPitchChanged(0.0f);
+   engine_->setZonedPitchWheel(value, 0, vital::kNumMidiChannels - 1);
+ }
+@@ -110,7 +111,9 @@
+   if (name == "mod_wheel")
+     engine_->setModWheelAllChannels(value);
+-  else if (name == "pitch_wheel")
++  else if (name == "pitch_wheel") {
++    midi_manager_->globalPitchChanged(value);
+     engine_->setZonedPitchWheel(value, 0, vital::kNumMidiChannels - 1);
++  }
+-
++
+   ValueChangedCallback* callback = new ValueChangedCallback(self_reference_, name, value);
+   callback->post();
+@@ -577,6 +580,12 @@
    midi_manager_->setMpeEnabled(enabled);
  }
  
@@ -389,7 +511,7 @@
  void SynthBase::processAudio(AudioSampleBuffer* buffer, int channels, int samples, int offset) {
    if (expired_)
      return;
-@@ -743,6 +749,18 @@
+@@ -743,6 +752,18 @@
    return nullptr;
  }
  

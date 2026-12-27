@@ -26,6 +26,7 @@
 #endif
 
 class ErraSynthAudioProcessor;
+namespace osui { class KeyboardWheel; }
 
 class ControlServer;
 
@@ -41,6 +42,7 @@ class ControlServer;
 #include "Audio/CallbackMeter.h"
 #include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
+#include "Vst3ZoneInput.h"
 #include "InstrumentMidi.h"
 #include "PresetDemo.h"
 namespace errasynth::demo { class Player; }
@@ -62,11 +64,53 @@ public:
     using SynthBase::processAudioWithInput;
 #endif
     using SynthBase::processMidi;
+   #if ! ERRA_FX_ONLY
+    struct Wheel
+    {
+        std::atomic<unsigned> revision { 0 };
+        // Physical MIDI moves the display without owning a DAW automation
+        // write. Keep the two invalidation boundaries independent.
+        std::atomic<unsigned> parameterWrites { 0 }, notifyEpoch { 0 };
+        std::atomic<float> display { 0 };
+        void external (float raw) { display.store (raw); ++revision; }
+    };
+    Wheel bend, modulation;
+    std::atomic<float> mousePitch { -1.f }; // host units, negative when not held
+    // A global parameter write supersedes all channels. Later MIDI may
+    // reclaim just one channel or one MPE zone before a live preset switch.
+    std::atomic<unsigned> midiBendMask { 0 };
+    void restorePitch (bool wholeProject);
+    int bendChannel = 0;
+    bool bypassBendRelease = false;
+    std::atomic<bool> wheelMpe { false };
+    erra::ZoneInput zoneInput;
+    void zonesThrough (int sample)
+    {
+        zoneInput.through (sample, [this] (int master, int size) {
+            midi_manager_->setVst3Zone (master, size);
+        });
+    }
+    void pitchWheelMidiChanged (float) override;
+    void modWheelMidiChanged (float) override;
+    Wheel* wheelFor (const std::string& name)
+    {
+        return name == "pitch_wheel" ? &bend : name == "mod_wheel" ? &modulation : nullptr;
+    }
+    unsigned wheelWrite (const std::string&, float);
+   #endif
     void processMidiChunk (errasynth::MidiChunkCursor& cursor, int offset, int count)
     {
-        cursor.dispatch (offset, count, [this] (const juce::MidiMessageMetadata& event, int position) {
+        cursor.dispatch (offset, count, [this, offset] (const juce::MidiMessageMetadata& event, int position) {
+           #if ! ERRA_FX_ONLY
+            if (zoneInput.block) zonesThrough (offset + position);
+            if (event.numBytes == 3 && (event.data[0] & 0xf0) == 0xe0)
+                bendChannel = event.data[0] & 15;
+           #endif
             midi_manager_->processMidiMessage (event.getMessage(), position);
         });
+       #if ! ERRA_FX_ONLY
+        if (zoneInput.block) zonesThrough (offset + count - 1);
+       #endif
     }
     using SynthBase::processKeyboardEvents;
 #if ! ERRA_FX_ONLY
@@ -300,6 +344,14 @@ public:
     //  bodies travel as name-only references, so they resolve by name or fall
     //  back to a sine on a foreign machine, reported as missing on import).
     bool savePreset (const juce::File&);
+
+   #if ! ERRA_FX_ONLY
+    // Explicit opt-in only. Capture notePatternRevision() and previewEditEpoch()
+    // before opening the chooser. The new native copy never becomes the selection.
+    juce::Result savePresetCopyWithProjectDemo (const juce::File& newFile,
+                                                 std::uint32_t expectedPatternRevision,
+                                                 std::uint64_t expectedEditEpoch);
+   #endif
 
     // ---- a generated clip into the sample slot ----
     //  The AI page's sound-generation path lands here: the service returns a
@@ -664,11 +716,17 @@ public:
     // The page's hand-off, and the port's: bump a revision so a poller can tell
     // "someone else edited this" from "nothing moved", then publish. One writer
     // of both, or the grid and the scheduler can disagree about what is playing.
-    void notePatternChanged()
+    // Preview frames reach the sequencer but only the completed edit belongs
+    // to the host project. Compare the same representation getState saves.
+    std::uint32_t notePatternChanged (bool commit = true)
     {
         notePatternRev_.fetch_add (1, std::memory_order_relaxed);
         publishNotePattern();
+        return commit ? commitPatternEdit() : patternHistoryRevision();
     }
+    // The ROLL page owns its undo stack. A real replacement invalidates it
+    // even if two writes between timer ticks happen to end on the same notes.
+    std::uint32_t patternHistoryRevision() const { return patternHistoryRev_.load(); }
     std::uint32_t notePatternRevision() const
     {
         return notePatternRev_.load (std::memory_order_relaxed);
@@ -695,11 +753,11 @@ public:
 
     // Replace-and-publish, sanitised. The one way in for the port and for a
     // project load, so a value from outside cannot skip the clamp.
-    void setNotePattern (const errasynth::NotePattern& p)
+    void setNotePattern (const errasynth::NotePattern& p, bool commit = true)
     {
         notePattern_ = p;
         notePattern_.normalise();
-        notePatternChanged();
+        notePatternChanged (commit);
     }
 
     // The song position the sequencer was last clocked at, in quarter notes,
@@ -1119,7 +1177,7 @@ public:
     // Called from the control server thread after it writes a control, so the host's
     // copy of the parameter follows. Deferred to the message thread because
     // setValueNotifyingHost is not safe from an arbitrary thread.
-    void queueHostNotification (const std::string& name, float value);
+    void queueHostNotification (const std::string& name, float value, unsigned epoch);
     int getControlPort() const;                // 0 when the server is off
     ControlServer* getControlServer() const { return controlServer.get(); }
 
@@ -1419,6 +1477,7 @@ public:
 
 private:
     friend class VitalEngine; // retire the live demo before replacing the sound
+    friend class osui::KeyboardWheel; // supersede a queued write to the same wheel
     friend class errasynth::demo::Player; // finish a deferred VST2 rack detach
     void setUpHostParameters();                // one ValueBridge per engine control
     void ensureVitalReady (double sampleRate = 0.0);
@@ -1547,6 +1606,9 @@ private:
     // The instrument has no MIDI output. Keep the host buffer unmodified.
     errasynth::InstrumentMidi instrumentMidi_;
     errasynth::NotePattern notePattern_;
+    std::string committedPattern_ = notePattern_.toString();
+    std::uint32_t commitPatternEdit (bool presetRecall = false);
+    void notifyHostStateChange();
     // The AI page's conversation and undo stack. Declared after the notes and
     // before the engine like everything else here, and touched only from the
     // message thread, the AI page's worker, and the state calls below - all
@@ -1556,6 +1618,7 @@ private:
     // Bumped by every change to notePattern_, whichever thread made it, so the
     // grid can re-read a pattern the port or a project load replaced.
     std::atomic<std::uint32_t> notePatternRev_ { 0 };
+    std::atomic<std::uint32_t> patternHistoryRev_ { 0 };
     // ---- undo ----
     //  Message-thread only, like every other writer of engine state. Declared
     //  next to the pattern it snapshots and before the engine, so the strings it
@@ -1633,7 +1696,8 @@ private:
     vital::output_map modulationReadouts;
     vital::output_map polyModulationReadouts;
     bool modulationReadoutsFetched = false;
-    std::map<std::string, float> pendingHostNotifications;
+    struct PendingHostValue { float value; unsigned epoch; };
+    std::map<std::string, PendingHostValue> pendingHostNotifications;
 
     std::shared_ptr<const PresetDemo> demo_;
     std::unique_ptr<errasynth::demo::Player> demoPlayer_;

@@ -549,8 +549,8 @@ namespace osui
     {
         const std::string p = "env_" + std::to_string (index) + "_";
         return {
-            // Same six knobs vital draws along the bottom of its envelope panel,
-            // then the three curve powers that shape them.
+            // Keep the graph's time order here. The dock selects ADSR for
+            // the main row and keeps Delay and Hold together below it.
             { "SHAPE",
               withPrefix (p, { "delay", "attack", "hold", "decay", "sustain", "release" }), 6 },
             { "CURVE",
@@ -610,8 +610,7 @@ namespace osui
 
     inline const std::vector<std::string>& primaryTails (const juce::String& family)
     {
-        static const std::vector<std::string> env { "delay", "attack", "hold",
-                                                    "decay", "sustain", "release" };
+        static const std::vector<std::string> env { "attack", "decay", "sustain", "release" };
         //  The three rate parameters are mutually exclusive and only one of them
         //  survives withLiveRate() - which one is decided by `sync`, so all three
         //  are listed here and the filter drops the two the engine is not
@@ -697,13 +696,12 @@ namespace osui
         return out;
     }
 
-    //  How many full cells a family's main row uses. Five for the two rate
-    //  families, because the rate merge left them five and one - and a fixed
-    //  count rather than "however many there are" keeps the knobs the same size
-    //  on the block beside them, even on the source where random has only three
-    //  to show.
+    // The envelope has four full-width ADSR cells. Rate merging leaves five
+    // primary controls for the LFO. Random keeps the default column limit.
     inline int dockMainColumns (const juce::String& family)
     {
+        if (family == "ENV") return 4;
+
         //  LFO only. The merge is worth five cells there because it replaced two
         //  of six; random has one continuous parameter in total, and taking its
         //  two keytrack dials away leaves a row with a single knob in it - which

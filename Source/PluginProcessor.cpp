@@ -112,6 +112,13 @@
 #endif
 
 // ================= VitalEngine =================
+#if ! ERRA_FX_ONLY
+erra::ZoneBlock*& erra::zoneBlockFor (juce::AudioProcessor& p) noexcept
+{
+    return static_cast<ErraSynthAudioProcessor&> (p).engine().zoneInput.block;
+}
+#endif
+
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
 
 VitalEngine::~VitalEngine()
@@ -673,6 +680,7 @@ bool VitalEngine::applyWithRollback (json& parsed, std::string& error, vital::Sa
             return false;
         }
 #if ! ERRA_FX_ONLY
+        restorePitch (false);
         settleLoadedControls (*this);
 #endif
     }
@@ -894,6 +902,106 @@ ErraSynthAudioProcessor::~ErraSynthAudioProcessor()
     ERRA_TRACE ("~processor exit");
 }
 
+#if ! ERRA_FX_ONLY
+namespace
+{
+// The host sees the live gesture. The stored control never contains a mouse bend.
+struct PitchBridge final : ValueBridge
+{
+    PitchBridge (vital::Value* value, VitalEngine& e)
+        : ValueBridge ("pitch_wheel", value), engine (e) {}
+    float getValue() const override
+    {
+        const auto held = engine.mousePitch.load();
+        return held >= 0 ? held : ValueBridge::getValue();
+    }
+    VitalEngine& engine;
+};
+}
+
+void VitalEngine::pitchWheelMidiChanged (float raw)
+{
+    // MidiManager calls this after applying ordinary / master bends only.
+    // When hardware takes over a global drag, release the other channels,
+    // never the newly bent zone or any per-note MPE bend.
+    int lo = bendChannel, hi = bendChannel;
+    if (wheelMpe && lo == midi_manager_->lowerMasterChannel()) hi = midi_manager_->lowerZoneEndChannel();
+    else if (wheelMpe && bendChannel == midi_manager_->upperMasterChannel())
+        lo = midi_manager_->upperZoneStartChannel();
+    midiBendMask.fetch_or ((2u << hi) - (1u << lo));
+    if (mousePitch.exchange (-1.f) >= 0)
+    {
+        if (lo > 0) getEngine()->setZonedPitchWheel (0, 0, lo - 1);
+        if (hi < 15) getEngine()->setZonedPitchWheel (0, hi + 1, 15);
+    }
+    bend.external (raw);
+    if (! bypassBendRelease) SynthBase::pitchWheelMidiChanged (raw);
+}
+
+void VitalEngine::modWheelMidiChanged (float raw)
+{
+    modulation.external (raw);
+    SynthBase::modWheelMidiChanged (raw);
+}
+
+unsigned VitalEngine::wheelWrite (const std::string& name, float raw)
+{
+    auto* lane = wheelFor (name);
+    if (! lane) return 0;
+    if (lane == &bend)
+    {
+        midiBendMask.store (0);
+        mousePitch.store (-1.f);
+    }
+    ++lane->parameterWrites;
+    lane->external (raw);
+    return ++lane->notifyEpoch;
+}
+
+// Successful loads only, with audio suspended or the callback lock held.
+// Historical documents serialize pitch_wheel but a fresh instance never
+// transposed the sound from it. Keep its parameter value for round trips.
+void VitalEngine::restorePitch (bool wholeProject)
+{
+    zoneInput.clear();
+    const auto keep = midi_manager_->preparePitchLoad (wholeProject, midiBendMask.load());
+    midiBendMask.store (keep);
+    if (wholeProject)
+    {
+        getEngine()->resetPitchWheelState(); // includes MPE member bends
+    }
+    else
+    {
+        // Live selection keeps actual MIDI, including member pitch. Clear
+        // old global parameter offsets only on channels not reclaimed by MIDI.
+        for (int ch = 0; ch < vital::kNumMidiChannels; ++ch)
+            if ((keep & (1u << ch)) == 0)
+                getEngine()->setZonedPitchWheel (0.f, ch, ch);
+        if (keep != 0) return;
+    }
+    mousePitch.store (-1.f);
+    bend.external (0.f);
+}
+#endif
+
+namespace
+{
+// The host can supersede a queued editor write, even after the message
+// thread detached its batch. Never take the queue lock from setValue().
+struct QueuedParameter final : ValueBridge
+{
+    using ValueBridge::ValueBridge;
+    static_assert (std::atomic<unsigned>::is_always_lock_free);
+    std::atomic<unsigned> revision { 0 };
+
+    void setValue (float value) override
+    {
+        ++revision;
+        ValueBridge::setValue (value);
+    }
+};
+}
+
 void ErraSynthAudioProcessor::setUpHostParameters()
 {
     if (vital == nullptr)
@@ -910,7 +1018,12 @@ void ErraSynthAudioProcessor::setUpHostParameters()
         if (control == controls.end())
             continue;                      // engine has no such control in this build
 
-        auto* bridge = new ValueBridge (details->name, control->second);
+        ValueBridge* bridge =
+           #if ! ERRA_FX_ONLY
+            control->first == "pitch_wheel" ? new PitchBridge (control->second, *vital) :
+            control->first == "mod_wheel" ? new ValueBridge (details->name, control->second) :
+           #endif
+            new QueuedParameter (details->name, control->second);
         bridge->setListener (this);
         bridgeLookup[details->name] = bridge;
         addParameter (bridge);
@@ -965,7 +1078,20 @@ void ErraSynthAudioProcessor::syncMpeFromControls()
 
     auto it = controls.find ("mpe_enabled");
     if (it != controls.end() && it->second != nullptr)
+    {
+       #if ! ERRA_FX_ONLY
+        const bool mpe = it->second->value() > 0.5f;
+        if (mpe != vital->wheelMpe)
+        {
+            vital->wheelMpe = mpe;
+            vital->midiBendMask.store (0);
+            vital->mousePitch.store (-1.f);
+            vital->bend.external (0.f);
+            ++vital->bend.notifyEpoch;
+        }
+       #endif
         vital->setMpeEnabled (it->second->value() > 0.5f);
+    }
 
     auto range = controls.find ("mpe_bend_range");
     if (range != controls.end() && range->second != nullptr)
@@ -1007,13 +1133,18 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     //  no-op for it; everything else settles on the timer this arms.
     armUndoCommit();
 
+    auto* parameter = dynamic_cast<QueuedParameter*> (findBridge (name));
+    unsigned epoch = parameter ? ++parameter->revision : 0;
     vital->valueChangedExternal (name, value);   // engine (and the official UI, if built)
+   #if ! ERRA_FX_ONLY
+    if (! parameter) epoch = vital->wheelWrite (name, value);
+   #endif
     recordModuleWrite (userChain.get(), name);
     //  The editor, the control server and the AI all write through here, so
     //  this is one of the two places the MPE flag crosses into MidiManager.
     if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
-    queueHostNotification (name, value);         // the host, on the message thread
+    queueHostNotification (name, value, epoch); // the host, on the message thread
     return true;
 }
 
@@ -1291,6 +1422,9 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
             chain->visitOwnedModules ([&] (errasynth::UserModuleHost& module) {
                 restoreModuleBase (*this, module, module.slot());
             });
+       #if ! ERRA_FX_ONLY
+        if (adoptAiSession) vital->restorePitch (true);
+       #endif
         vital->replaceTags (std::move (tags));
         replaceDemo (std::move (demo));
         if (adoptAiSession)
@@ -1303,7 +1437,14 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
         }
         // Legacy projects without a pattern retain the current piano roll.
         if (patternDiffers)
-            setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()));
+            setNotePattern (errasynth::NotePattern::fromString (pattern.toStdString()), false);
+        // Host restore is not an edit. Internal history commits after resume.
+        if (adoptAiSession && pattern.isNotEmpty())
+            committedPattern_ = notePattern_.toString();
+        // Different host projects can have identical notes. A same-session
+        // no-op restore and an ordinary preset load keep the local history.
+        if (adoptAiSession && (patternDiffers || aiId.isEmpty() || aiId != aiSessionId()))
+            ++patternHistoryRev_;
 #if ! ERRA_FX_ONLY
         // Editor undo and live state changes over held voices retain their ramps.
         if (adoptAiSession && vital->getEngine()->getNumActiveVoices() == 0)
@@ -1528,7 +1669,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
     //  re-instantiated and its cards re-seed their slots. Give those a moment to
     //  land, then write the result into this entry rather than on top of it.
     settleAfterUndoApply();
-    if (notify) notifyEditorPresetChange();
+    commitPatternEdit (notify);
     return true;
 }
 
@@ -1571,7 +1712,7 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
     }
 
     settleAfterUndoApply();
-    if (fromEditor && state.fromPreset) notifyEditorPresetChange();
+    commitPatternEdit (fromEditor && state.fromPreset);
     return true;
 }
 
@@ -2600,7 +2741,7 @@ int ErraSynthAudioProcessor::getControlPort() const
 // A control was written by the external interface. The host has to be told, but
 // setValueNotifyingHost is a message-thread operation, so park the change and let
 // handleAsyncUpdate() flush it.
-void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value)
+void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, float value, unsigned epoch)
 {
    #if ERRA_FX_ONLY
     // Finish the host edit before acknowledging a Bridge bypass change.
@@ -2618,7 +2759,10 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
    #endif
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
-        pendingHostNotifications[name] = value;
+        // A delayed producer must not replace a newer entry for this parameter.
+        if (auto* p = dynamic_cast<QueuedParameter*> (findBridge (name)); p && p->revision != epoch)
+            return;
+        pendingHostNotifications[name] = { value, epoch };
     }
     triggerAsyncUpdate();
 }
@@ -2626,7 +2770,7 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
 void ErraSynthAudioProcessor::handleAsyncUpdate()
 {
     finishBankTrial();
-    std::map<std::string, float> pending;
+    decltype (pendingHostNotifications) pending;
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
         pending.swap (pendingHostNotifications);
@@ -2634,7 +2778,21 @@ void ErraSynthAudioProcessor::handleAsyncUpdate()
 
     for (auto& change : pending)
         if (auto* bridge = findBridge (change.first))
-            bridge->setValueNotifyHost (bridge->convertToPluginValue (change.second));
+        {
+            const auto value = bridge->convertToPluginValue (change.second.value);
+           #if ! ERRA_FX_ONLY
+            if (auto* lane = vital->wheelFor (change.first))
+            {
+                // The previous listener can start another gesture after swap.
+                if (lane->notifyEpoch == change.second.epoch)
+                    bridge->sendValueChangedMessageToListeners (value);
+                continue;
+            }
+           #endif
+            // Already applied. A host write during a listener callback must still land.
+            if (auto* p = dynamic_cast<QueuedParameter*> (bridge); p && p->revision == change.second.epoch)
+                p->sendValueChangedMessageToListeners (value);
+        }
 }
 
 // The host wrote a parameter (automation or a preset it restored). Route it into
@@ -2644,6 +2802,9 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     if (vital == nullptr || inPresetLoad)
         return;
     vital->valueChangedExternal (name, value);
+   #if ! ERRA_FX_ONLY
+    vital->wheelWrite (name, value);
+   #endif
     recordModuleWrite (userChain.get(), name);
 
     //  The host wrote the switch - automation, a project being restored, or a
@@ -2724,6 +2885,7 @@ void ErraSynthAudioProcessor::releaseResources()
    #if ! ERRA_FX_ONLY
     // REAPER toggles VST2 mains when starting its transport. Do not
     // dismantle the same rack and voices during a brief off/on pair.
+    vital->zoneInput.clear();
     if (demoPlayer_->parkVst2 (*this)) return;
    #endif
     stopDemoPreview();
@@ -2740,6 +2902,9 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     {
         const juce::ScopedLock boundary (getCallbackLock());
         audioPrepared_.store (false);
+       #if ! ERRA_FX_ONLY
+        vital->zoneInput.clear();
+       #endif
        #if ERRA_FX_ONLY
         publishFxClock (false);
        #endif
@@ -2948,6 +3113,29 @@ bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 
 void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
 {
+    // Successful project, preset or history replacement supersedes older edits.
+    for (const auto& entry : bridgeLookup)
+        if (auto* p = dynamic_cast<QueuedParameter*> (entry.second))
+            ++p->revision;
+
+   #if ! ERRA_FX_ONLY
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+        // Invalidate older gestures. Undo / redo also arrive here, without
+        // the whole-project pitch reset.
+        if (vital->mousePitch.exchange (-1.f) >= 0.f)
+        {
+            vital->pitchWheelGuiChanged (0.f);
+            vital->bend.external (0.f);
+        }
+        else ++vital->bend.revision;
+        ++vital->bend.notifyEpoch;
+        ++vital->modulation.notifyEpoch;
+        if (vital->getControls().at ("pitch_wheel")->value() != 0.f)
+            ++vital->bend.parameterWrites;
+        vital->modulation.external (vital->getControls().at ("mod_wheel")->value());
+    }
+   #endif
     stopDemoPreview();
     auto current = presetDemo();
     if (current && demo && current->smf == demo->smf) return;
@@ -4681,6 +4869,12 @@ bool ErraSynthAudioProcessor::importFxp (const juce::File& f)
         return failImport ("engine rejected the converted preset"
                            + (why.isNotEmpty() ? ": " + why : juce::String()));
 
+   #if ! ERRA_FX_ONLY
+    {
+        const juce::ScopedLock boundary (getCallbackLock());
+        vital->restorePitch (false);
+    }
+   #endif
     vital->setPresetName (sp.name.isNotEmpty() ? sp.name : f.getFileNameWithoutExtension());
     lastPresetDir = f.getParentDirectory();
     refreshGui();
@@ -5341,6 +5535,23 @@ void ErraSynthAudioProcessor::notifyEditorPresetChange()
     if (wrapperType == wrapperType_VST3 && juce::PluginHostType().isReaper())
         updateHostDisplay (juce::AudioProcessorListener::ChangeDetails{}.withProgramChanged (true));
 
+    notifyHostStateChange();
+}
+
+std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall)
+{
+    auto saved = notePattern_.toString();
+    const bool changed = saved != committedPattern_;
+    if (! presetRecall && ! changed) return patternHistoryRevision();
+    committedPattern_ = std::move (saved); // before any re-entrant host callback
+    const auto ownRevision = changed ? ++patternHistoryRev_ : patternHistoryRevision();
+    if (presetRecall) notifyEditorPresetChange();
+    else notifyHostStateChange();
+    return ownRevision;
+}
+
+void ErraSynthAudioProcessor::notifyHostStateChange()
+{
     // A second, deferred VST3 notification can mark an intervening save
     // dirty again. Prefer the synchronous call when REAPER accepts it.
     if (reaperPresetHost3_.mark && reaperPresetHost3_.mark()) return;
@@ -5929,6 +6140,91 @@ static bool stampVitalVersionForForeignHosts (const juce::File& file)
 
     return file.replaceWithText (text.substring (0, from) + "1.0.6" + text.substring (to));
 }
+
+#if ! ERRA_FX_ONLY
+juce::Result ErraSynthAudioProcessor::savePresetCopyWithProjectDemo (const juce::File& out,
+                                                                     std::uint32_t expectedPatternRevision,
+                                                                     std::uint64_t expectedEditEpoch)
+{
+    using Result = juce::Result;
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (! mm || ! mm->isThisTheMessageThread() || ! vital)
+        return Result::fail ("Save a DEMO copy from the instrument editor.");
+    const auto stale = [&] {
+        return notePatternRevision() != expectedPatternRevision || previewEditEpoch() != expectedEditEpoch;
+    };
+    constexpr auto changed = "PROJECT or the sound changed. Check both and save again.";
+    if (stale()) return Result::fail (changed);
+    if (out == juce::File() || ! out.hasFileExtension ("errasynth")
+        || out.getFileNameWithoutExtension().trim().isEmpty() || out.getFileName().containsChar (':'))
+        return Result::fail ("Choose a new .errasynth filename.");
+    if (out.exists() || out.isSymbolicLink())
+        return Result::fail ("That name is taken. Choose a new file to keep the original.");
+    if (! out.getParentDirectory().isDirectory())
+        return Result::fail ("Choose an existing folder for the new preset.");
+
+    try
+    {
+        // One pass at the current tempo. The published copy is already sorted
+        // by the swung note starts, including edits made in reverse time order.
+        const auto pattern = noteSequencer_.lastPublished();
+        const auto host = uiBpm();
+        const double bpm = host > 0. ? host : internalBpm();
+        if (! std::isfinite (bpm) || bpm < 20. || bpm > 300.)
+            return Result::fail ("A DEMO needs a tempo between 20 and 300 BPM.");
+        if (pattern.count <= 0) return Result::fail ("Add notes to PROJECT before saving a DEMO.");
+        if (pattern.count > pattern.kMaxNotes || pattern.length != pattern.clampedLength()
+            || ! std::isfinite (pattern.swing) || pattern.swing != pattern.clampedSwing())
+            return Result::fail ("Check the PROJECT note count, length and swing.");
+        const int micros = juce::roundToInt (60000000. / bpm);
+        if (std::int64_t (micros) * pattern.length > 60000000LL * pattern.kPpq)
+            return Result::fail ("Shorten PROJECT to 60 seconds or less, including trailing rests.");
+        int ends[128] {};
+        for (int i = 0; i < pattern.count; ++i)
+        {
+            const auto& n = pattern.notes[i];
+            if (n.pitch < 0 || n.pitch > 127 || ! std::isfinite (n.velocity)
+                || n.velocity < 0.f || n.velocity > 1.f
+                || ! juce::MidiMessage::noteOn (1, n.pitch, n.velocity).isNoteOn())
+                return Result::fail ("Check PROJECT pitches and raise any zero MIDI velocities.");
+            if (n.start < 0 || n.start >= pattern.length || n.length < 1 || n.length > pattern.length
+                || pattern.noteEndTicks (n) > pattern.length)
+                return Result::fail ("Fit all notes inside the PROJECT loop, including swing.");
+            // JUCE would silently truncate an overlapping note at the retrigger.
+            if (pattern.noteStartTicks (n) < ends[n.pitch])
+                return Result::fail ("Separate overlapping notes of the same pitch in PROJECT.");
+            ends[n.pitch] = pattern.noteEndTicks (n);
+        }
+
+        // Validate through the actual loader and the live player before any
+        // file exists. Do not replace demo_, even temporarily, during capture.
+        auto candidate = std::make_shared<PresetDemo>();
+        {
+            juce::MemoryOutputStream midi (candidate->smf, false);
+            if (! errasynth::writePatternMidiStream (pattern, midi, micros))
+                return Result::fail ("Could not encode the PROJECT notes.");
+        }
+        json check;
+        errasynth::demo::encode (check, candidate);
+        const auto demo = errasynth::demo::decode (check);
+        if (! demo || demo->pattern.count != pattern.count || demo->pattern.length != pattern.length)
+            return Result::fail ("This PROJECT cannot be replayed as a DEMO.");
+        if (! errasynth::demo::Live::bounded (*demo, 8000)) // minimum supported preview rate
+            return Result::fail ("Reduce the number of simultaneous or closely spaced DEMO notes.");
+
+        // The portable snapshot path embeds every sample and names only the
+        // serialized copy. No rename, live demo change, or sidecar to roll back.
+        juce::String unused;
+        const auto text = serialisePreset (*vital, {}, unused, nullptr, out.getFileNameWithoutExtension(), demo);
+        if (stale()) return Result::fail (changed);
+        if (! preset_assets::AssetWriter::publishNew (out, text.toRawUTF8(), text.getNumBytesAsUTF8()))
+            return Result::fail ("Choose a new name in a writable folder that supports hard links.");
+    }
+    catch (...) { return Result::fail ("Could not create the DEMO copy."); }
+    invalidatePresetLibraryCache();
+    return Result::ok();
+}
+#endif
 
 bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     if (vital == nullptr)
@@ -7172,6 +7468,14 @@ void VitalEngine::processBypassRelease (const juce::MidiMessageMetadata& event, 
         midi_manager_->processSustain (msg, position, channel);
     else if (msg.isSostenutoPedalOff())
         midi_manager_->processSostenuto (msg, position, channel);
+    else if (msg.isPitchWheel() && msg.getPitchWheelValue() == 8192)
+    {
+        // Consume only the physical release. Use the existing per-zone path
+        // but do not post a Vital UI callback from a bypassed audio block.
+        bendChannel = channel;
+        const juce::ScopedValueSetter<bool> release (bypassBendRelease, true);
+        midi_manager_->processPitchBend (msg, position, channel);
+    }
     else if (msg.isAllNotesOff() || msg.isResetAllControllers())
         midi_manager_->processAllNotesOff (msg, position, channel);
     else if (msg.isAllSoundOff() && getEngine()->getNumActiveVoices() != 0)
@@ -7185,6 +7489,7 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
     if (! vitalInitialised || ! audioPrepared()) return;
     juce::ScopedNoDenormals noDenormals;
     samplePreview_.interruptPlayback();
+    vital->zoneInput.clear();
     demoPlayer_->beginLive (*this, midi, true, 0);
     demoPlayer_->mix (buffer, getSampleRate(), true); // existing non-blocking interruption
 
@@ -7246,6 +7551,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     }
    #if ! ERRA_FX_ONLY
     if (buffer.getNumSamples() > 0) bypassQuietFrames_ = 0;
+    if (wrapperType == wrapperType_VST3) vital->zoneInput.begin (vital->wheelMpe.load());
    #endif
 
     const int totalSamples = buffer.getNumSamples();

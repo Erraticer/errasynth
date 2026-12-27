@@ -3,6 +3,7 @@
 #include "../PluginProcessor.h"
 #include "PianoRollParts.h"
 #include "DemoTransport.h"
+#include "ProjectDemoSave.h"
 #include <memory>
 
 namespace osui
@@ -92,6 +93,8 @@ namespace osui
         };
 
     public:
+        std::function<void (Snapshot)> onCopy;
+
         explicit PresetDemoRoll (Processor& p, std::shared_ptr<DemoTransport> transport = {})
             : proc_ (p), transport_ (transport ? std::move (transport) : std::make_shared<DemoTransport> (p))
         {
@@ -110,6 +113,13 @@ namespace osui
             };
             addAndMakeVisible (play_);
             addAndMakeVisible (midi_);
+            copy_.setComponentID ("rollDemoCopy");
+            copy_.setTooltip ("Copy the DEMO notes and velocities to PROJECT for editing.");
+            copy_.onClick = [this]
+            {
+                if (isVisible() && onCopy) onCopy (data_);
+            };
+            addAndMakeVisible (copy_);
         }
 
         void stopPreview() { transport_->stop(); poll(); }
@@ -177,6 +187,8 @@ namespace osui
             midi_.setBounds (bar.removeFromRight (64).reduced (0, 2));
             bar.removeFromRight (10);
             play_.setBounds (bar.removeFromRight (96));
+            bar.removeFromRight (10);
+            copy_.setBounds (bar.removeFromRight (154));
         }
 
         void paint (juce::Graphics& g) override
@@ -185,7 +197,7 @@ namespace osui
             const auto snap = data_;
             if (! snap || getWidth() < 150 || getHeight() < 100) return;
             const auto& pat = snap->pattern;
-            auto bar = getLocalBounds().removeFromTop (40).withTrimmedLeft (180).withRight (play_.getX() - 10);
+            auto bar = getLocalBounds().removeFromTop (40).withTrimmedLeft (180).withRight (copy_.getX() - 10);
             g.setColour (kBodyText);
             g.setFont (labelFont (12.f));
             const auto info = juce::String (snap->bpm, 1) + " BPM     " + juce::String (snap->seconds, 1) + " s     READ ONLY";
@@ -303,6 +315,7 @@ namespace osui
         juce::String status_, error_, stem_;
         double ppq_ = -1;
         Play play_;
+        ProjectDemoSave::Action copy_ { juce::String::fromUTF8 ("Copy to PROJECT…") };
         Export midi_ { *this };
         std::unique_ptr<juce::FileChooser> chooser_;
     };

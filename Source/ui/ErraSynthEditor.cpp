@@ -6263,8 +6263,14 @@ namespace osui
             // Match the caption baseline of the neighbouring dials.
             if (! dim)
                 for (auto* child : panel->getChildren())
+                {
                     if (auto* choice = dynamic_cast<ChoiceCell*> (child))
                         choice->setDockMain();
+                    if (kind == "ENV")
+                        if (auto* dial = dynamic_cast<KnobCell*> (child))
+                            if (dial->destination() == source + "_sustain")
+                                dial->setCaptionText ("SUSTAIN");
+                }
             addAndMakeVisible (*panel);
             panels_.add (panel);
         };
@@ -6276,7 +6282,16 @@ namespace osui
         mainTier_ = mainCount > 0;
         mainRows_ = mainTier_ ? juce::jmax (1, tierRows (mainCount, mainCols)) : 0;
 
-        addTier (rest, true);
+        // Keep both timing controls separate from the three curve powers.
+        // Reuse the normal panels so both groups receive every modulation hint.
+        if (kind == "ENV" && dimCount == 5)
+        {
+            const auto& aux = rest.front().params;
+            addTier ({ { {}, { aux[0], aux[1] }, 2 } }, true);
+            addTier ({ { {}, { aux[2], aux[3], aux[4] }, 3 } }, true);
+        }
+        else
+            addTier (rest, true);
         dimRows_ = tierRows (dimCount, osui::kDockDimColumns);
         dimRows_ = juce::jmin (dimRows_, 2);   // a third row is a band, not a tier
 
@@ -6394,7 +6409,15 @@ namespace osui
         for (int i = 0; i < panels_.size(); ++i)
         {
             const bool dim = mainTier_ ? i > 0 : true;
-            const auto area = dim ? dimArea_ : mainArea_;
+            auto area = dim ? dimArea_ : mainArea_;
+            if (dim && family_.title == "ENV" && panels_.size() == 3)
+            {
+                // Leave the longer power captions two thirds of the row.
+                constexpr int gap = 4;
+                const auto timing = area.removeFromLeft ((area.getWidth() - gap) / 3);
+                area.removeFromLeft (gap);
+                if (i == 1) area = timing;
+            }
             panels_[i]->setVisible (! area.isEmpty());
             panels_[i]->setBounds (area);
         }
@@ -7035,7 +7058,7 @@ ErraSynthEditor::ErraSynthEditor (ErraSynthAudioProcessor& proc)
       proc_ (proc),
       bar_ (proc),
       dock_ (proc),
-      keyboard_ (*proc.engine().getKeyboardState())
+      keyboard_ (proc)
 {
     jassert (proc.engine().getKeyboardState() != nullptr);
 
@@ -8414,6 +8437,10 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
         code += 96;
 
     if (! mods.isCommandDown() || (code != 'z' && code != 'y'))
+        return false;
+
+    // ROLL deliberately leaves Ctrl+Alt/AltGr shortcuts to the host.
+    if (mods.isAltDown() && tabs_.getCurrentContentComponent() == rollPage_)
         return false;
 
     //  A text field owns Ctrl+Z for its own typing - the AI page's composer,

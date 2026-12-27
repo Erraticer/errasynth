@@ -54,20 +54,17 @@ namespace errasynth
     //  Writes through a TemporaryFile so a failure part-way cannot leave a
     //  half-written .mid where a whole one used to be.
     // ========================================================================
-    inline bool writePatternMidi (const NotePattern& pat, const juce::File& out, juce::String& whyNot)
+    // A preset DEMO needs an explicit tempo. Ordinary MIDI exports continue
+    // to leave that decision to the receiving host.
+    inline bool writePatternMidiStream (const NotePattern& pat, juce::OutputStream& stream, int micros = 0)
     {
-        if (pat.count <= 0)
-        {
-            whyNot = "the pattern is empty";
-            return false;
-        }
-
         constexpr int tpq = 960;
         static_assert (tpq % NotePattern::kPpq == 0,
                        "the .mid resolution must be a whole multiple of the pattern's");
         constexpr int kMidiPerTick = tpq / NotePattern::kPpq;   // 960 / 96 = 10
 
         juce::MidiMessageSequence seq;
+        if (micros > 0) seq.addEvent (juce::MidiMessage::tempoMetaEvent (micros));
         for (int i = 0; i < pat.count; ++i)
         {
             const Note& n = pat.notes[i];
@@ -83,11 +80,21 @@ namespace errasynth
         juce::MidiFile mf;
         mf.setTicksPerQuarterNote (tpq);
         mf.addTrack (seq);
+        return mf.writeTo (stream);
+    }
+
+    inline bool writePatternMidi (const NotePattern& pat, const juce::File& out, juce::String& whyNot)
+    {
+        if (pat.count <= 0)
+        {
+            whyNot = "the pattern is empty";
+            return false;
+        }
 
         juce::TemporaryFile temp (out);
         if (auto os = std::unique_ptr<juce::FileOutputStream> (temp.getFile().createOutputStream()))
         {
-            const bool wrote = mf.writeTo (*os);
+            const bool wrote = writePatternMidiStream (pat, *os);
             os->flush();
 
             // The stream has to go before the swap. Windows will not rename a
@@ -303,8 +310,13 @@ namespace errasynth
         // nothing beyond the return value.
         NotePattern lastPublished() const noexcept
         {
-            const int idx = active_.load (std::memory_order_acquire);
-            return slots_[idx];
+            // A restore can publish on a host thread. Hold the same short
+            // gate as publish() so even a second publish cannot reuse our slot.
+            while (gate_.test_and_set (std::memory_order_acquire))
+                std::this_thread::yield();
+            const auto copy = slots_[active_.load (std::memory_order_relaxed)];
+            gate_.clear (std::memory_order_release);
+            return copy;
         }
 
     private:
@@ -381,7 +393,7 @@ namespace errasynth
         NotePattern         slots_[2];
         std::atomic<int>    active_ { 0 };
         std::atomic<std::uint32_t> revision_ { 0 };
-        std::atomic_flag    gate_ = ATOMIC_FLAG_INIT;
+        mutable std::atomic_flag gate_ = ATOMIC_FLAG_INIT;
         std::atomic<bool>   allOffRequested_ { false };
 
         // Audio thread only - the whole reason two slots are enough.

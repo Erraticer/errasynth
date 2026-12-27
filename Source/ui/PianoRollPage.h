@@ -11,6 +11,8 @@
 #include "../PluginProcessor.h"
 #include "../NotePattern.h"
 #include "PresetDemoRoll.h"
+#include "ProjectDemoSave.h"
+#include "DemoProjectCopy.h"
 #include "ErraSynthTheme.h"
 #include "ModDrag.h"                // osui::moddrag::trace - the drag trail the REC page also writes
 #include "NeuStyle.h"               // neu::inset - the toolbar channel
@@ -75,12 +77,25 @@ namespace osui
     public:
         explicit PianoRollPage (ErraSynthAudioProcessor& p, std::shared_ptr<DemoTransport> transport = {});
 
+        ~PianoRollPage() override
+        {
+            // The processor keeps the last preview frame if the editor closes
+            // before mouseUp. Never commit over a replacement from elsewhere.
+            if (pendingDrag_ && lastRev_ == proc_.notePatternRevision()
+                && historyRev_ == proc_.patternHistoryRevision())
+                proc_.notePatternChanged();
+        }
+
         // The editor's 30 Hz timer. Re-reads the pattern when its revision moved
         // (the port, a project load, or another page wrote it) and advances the
         // playhead while the transport rolls.
         void syncFromEngine();
         bool keyPressed (const juce::KeyPress& key) override
         {
+            // A prompt is an overlay, not a JUCE modal. Keep edit keys from
+            // bubbling to the editor's patch history while either is open.
+            if (copyPrompt_.isVisible()) return copyPrompt_.keyPressed (key) || demo_.keyPressed (key);
+            if (savePrompt_.isVisible()) return savePrompt_.keyPressed (key) || demo_.keyPressed (key);
             return demo_.isVisible() && demo_.keyPressed (key);
         }
 
@@ -139,6 +154,24 @@ namespace osui
             }
 
             void refresh();                    // re-size from the pattern, repaint
+            bool editingPattern() const { return gestureValid_; }
+            void retireGesture()
+            {
+                if (auditionPitch_ >= 0) audition (auditionPitch_, false);
+                auditionPitch_ = -1;
+                stopBlip();
+                drag_ = Drag::none;
+                dragIndex_ = drawStart_ = drawPitch_ = -1;
+                gestureValid_ = false;
+                moveOrigin_.clear();
+                cloneOrigin_.clear();
+                clonePlaced_.clear();
+                clearSelection();
+                marqueeBase_.clear();
+                marquee_ = {};
+                ghosts_.clear();
+                repaint();
+            }
 
             // How wide one step is drawn. Derived from the width the page has
             // rather than fixed, so the grid fills the editor instead of leaving
@@ -1084,7 +1117,9 @@ namespace osui
         };
 
         // ---- page internals --------------------------------------------------
-        void pushEdit (bool recordUndo = true);  // store + publish + repaint
+        bool syncHistory();
+        void recordCurrentPattern();
+        void pushEdit (bool recordUndo = true, bool restoring = false);
         // The ruler was clicked: put the pattern's playhead at that tick. Does
         // nothing with a host, where the transport belongs to the host.
         void locateTo (int tick);
@@ -1234,6 +1269,9 @@ namespace osui
         std::unique_ptr<Grid> grid_;
         roll::Ruler    ruler_;
         MidiChip chip_;
+        ProjectDemoSave::Action saveProject_ { juce::String::fromUTF8 ("Save preset + MIDI…") };
+        ProjectDemoSave savePrompt_ { proc_ };
+        DemoProjectCopy copyPrompt_ { proc_ };
         //  Two bars, not four: each one scrolls and scales, and the corner block
         //  at the top right still drags both axes at once.
         RollBar  rowBar_     { *this, true,  false };   // scroll only
@@ -1274,6 +1312,9 @@ namespace osui
         std::unique_ptr<juce::FileChooser> chooser_;
 
         juce::uint32 lastRev_ = 0xffffffffu;
+        juce::uint32 historyRev_ = 0;
+        bool publishing_ = false;
+        bool pendingDrag_ = false;
         int   lastPlayX_ = -1;
         // The undo stack holds the pattern's own history, newest on top and
         // the state the page opened with at the bottom. Redo is what an undo
@@ -1367,6 +1408,7 @@ namespace osui
         };
         inspector_.write = [this] (const roll::NoteInspector::Target& t)
         {
+            if (syncHistory() || ! inspector_.isVisible()) return;
             auto& pat = proc_.notePattern();
             const int at = pat.indexOf (inspectorId_);
             if (at < 0)
@@ -1376,6 +1418,7 @@ namespace osui
             n.pitch    = t.pitch;
             n.length   = t.length;
             n.velocity = t.velocity;
+            if (n == pat.notes[at]) return;
             pat.removeId (inspectorId_);
             if (pat.place (n))
                 inspectorId_ = errasynth::idOf (n);
@@ -1384,6 +1427,7 @@ namespace osui
         };
         inspector_.erase = [this]
         {
+            if (syncHistory() || ! inspector_.isVisible()) return;
             proc_.notePattern().removeId (inspectorId_);
             inspectorId_ = {};
             closeInspector();
@@ -1419,6 +1463,19 @@ namespace osui
         moreBtn_.setTooltip ("Actions on the whole pattern");
         moreBtn_.onClick = [this] { openDropMenu (4); };
         addAndMakeVisible (chip_);
+        saveProject_.setComponentID ("rollProjectSave");
+        saveProject_.setWantsKeyboardFocus (false);
+        saveProject_.setTooltip ("Save a new .errasynth preset with your PROJECT notes as its DEMO.");
+        saveProject_.onClick = [this]
+        {
+            if (demo_.isVisible()) return;
+            closeInspector();
+            closeDropMenu();
+            showSettings (false);
+            savePrompt_.open();
+        };
+        addAndMakeVisible (saveProject_);
+        addChildComponent (savePrompt_);
 
         // Both start hidden: the sheet joins the layout only when SET opens it.
         // The dismiss layer sits under the sheet so the sheet stays clickable,
@@ -1436,6 +1493,32 @@ namespace osui
         addAndMakeVisible (hint_);
 
         addChildComponent (demo_);
+        addChildComponent (copyPrompt_);
+        demo_.onCopy = [this] (auto snapshot)
+        {
+            if (! demo_.isVisible() || savePrompt_.isVisible()) return;
+            syncHistory();
+            copyPrompt_.open (std::move (snapshot));
+        };
+        copyPrompt_.onConfirmed = [this] (auto snapshot)
+        {
+            if (! demo_.isVisible() || ! snapshot || snapshot != proc_.presetDemo()) return;
+            syncHistory();
+            demo_.stopPreview();
+            grid_->retireGesture();
+            const auto before = proc_.notePattern();
+            if (before.toString() != snapshot->pattern.toString())
+            {
+                proc_.notePattern() = snapshot->pattern;
+                pushEditGesture (before);
+            }
+            if (snapshot != proc_.presetDemo()) return;
+            displayDemo (false);
+            const auto first = grid_->rectOf (snapshot->pattern.notes[0]);
+            viewport_.setViewPosition (juce::jmax (0, first.getX() - kKeysW - 24),
+                                       juce::jmax (0, first.getCentreY() - viewport_.getViewHeight() / 2));
+            if (isShowing()) grid_->grabKeyboardFocus();
+        };
         addChildComponent (demoTab_);
         addChildComponent (projectTab_);
         demoTab_.setComponentID ("rollDemoTab");
@@ -1450,6 +1533,7 @@ namespace osui
         };
         refreshSkinColours();
         lastRev_ = proc_.notePatternRevision();
+        historyRev_ = proc_.patternHistoryRevision();
         undoStack_.push_back (proc_.notePattern());   // the bottom of the undo trail
         grid_->refresh();
         updateButtons();
@@ -1464,6 +1548,7 @@ namespace osui
 
     inline void PianoRollPage::displayDemo (bool show)
     {
+        syncHistory();
         show = show && demo_.available();
         if (show)
         {
@@ -1476,6 +1561,7 @@ namespace osui
         juce::Component* project[] = { &viewport_, &ruler_, &rowBar_, &topBar_, &cornerGrip_,
             &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_, &chip_, &readout_, &hint_ };
         for (auto* item : project) item->setVisible (! show);
+        saveProject_.setVisible (! show);
         demo_.setVisible (show);
         demoTab_.setVisible (demo_.available());
         projectTab_.setVisible (demo_.available());
@@ -1499,6 +1585,9 @@ namespace osui
         updateButtons();
         dress (demoTab_, demo_.isVisible());
         dress (projectTab_, ! demo_.isVisible());
+        saveProject_.repaint();
+        savePrompt_.refreshColours();
+        copyPrompt_.refreshColours();
         demo_.repaint();
         sheet_.repaint();          // the sheet is drawn from the same skin colours
         ruler_.repaint();
@@ -1564,29 +1653,32 @@ namespace osui
         // could never be clicked, and off-host it is in the overflow (see the
         // note on the members).
         //
-        // Wide enough for the longest value either can carry - "SCALE maj pent"
-        // is fourteen characters, and a trigger that truncates its own state is
-        // worse than no trigger.
-        gridBtn_.setBounds  (b.removeFromLeft (140));
+        // Reserve a separate action for a preset copy. MIDI still exports
+        // just the notes. Keep room for the source readout with both tabs.
+        gridBtn_.setBounds  (b.removeFromLeft (134));
         b.removeFromLeft (osui::metrics::kGapHair);
-        snapBtn_.setBounds  (b.removeFromLeft (140));
+        snapBtn_.setBounds  (b.removeFromLeft (80));
         b.removeFromLeft (osui::metrics::kGapHair);
-        stampBtn_.setBounds (b.removeFromLeft (140));
+        stampBtn_.setBounds (b.removeFromLeft (108));
         b.removeFromLeft (osui::metrics::kGapHair);
-        scaleBtn_.setBounds (b.removeFromLeft (140));
+        scaleBtn_.setBounds (b.removeFromLeft (108));
         b.removeFromLeft (osui::metrics::kGapGroup);
 
         // The two icon-only buttons are square-ish: a glyph alone does not need
         // a label's width, and giving it one only makes the row longer.
-        set_.setBounds   (b.removeFromLeft (44));
+        set_.setBounds   (b.removeFromLeft (34));
         b.removeFromLeft (osui::metrics::kGapHair);
-        moreBtn_.setBounds (b.removeFromLeft (44));
+        moreBtn_.setBounds (b.removeFromLeft (34));
         b.removeFromLeft (osui::metrics::kGapGroup);
 
         // The export chip is pinned right, and the readout takes what is left -
         // the chip is the one thing that must not be squeezed below its label.
         chip_.setBounds (b.removeFromRight (kChipW).reduced (0, 2));
         b.removeFromRight (osui::metrics::kGapGroup);
+        saveProject_.setBounds (b.removeFromRight (142));
+        b.removeFromRight (osui::metrics::kGapGroup);
+        savePrompt_.setBounds (getLocalBounds());
+        copyPrompt_.setBounds (getLocalBounds());
         readout_.setBounds (b.removeFromTop (b.getHeight() / 2));
         hint_.setBounds (b);
 
@@ -1601,27 +1693,53 @@ namespace osui
         sheet_.setBounds (sx, sy, SettingsSheet::kW, sh);
     }
 
-    inline void PianoRollPage::pushEdit (bool recordUndo)
+    // Check at input time as well as on the timer. A replacement can arrive
+    // while this page is hidden or between the press and release of a note.
+    inline bool PianoRollPage::syncHistory()
+    {
+        const auto revision = proc_.patternHistoryRevision();
+        if (publishing_ || (revision == historyRev_
+            && (! pendingDrag_ || lastRev_ == proc_.notePatternRevision()))) return false;
+        historyRev_ = revision;
+        pendingDrag_ = false;
+        closeInspector();
+        closeDropMenu();
+        grid_->retireGesture();
+        undoStack_.assign (1, proc_.notePattern());
+        redoStack_.clear();
+        return true;
+    }
+
+    inline void PianoRollPage::recordCurrentPattern()
     {
         // The undo record happens after the edit, which is what makes it the
         // record of "where the edit ended" - the bottom of the stack is the
         // state the page opened with, and undo walks back down that trail.
         // Serialised comparison rather than operator==, so an edit that puts
         // the pattern back where it was leaves no entry to undo through.
-        if (recordUndo)
+        const juce::String snap = proc_.notePattern().toString();
+        if (undoStack_.empty() || undoStack_.back().toString() != snap)
         {
-            const juce::String snap = proc_.notePattern().toString();
-            if (undoStack_.empty() || undoStack_.back().toString() != snap)
-            {
-                undoStack_.push_back (proc_.notePattern());
-                if ((int) undoStack_.size() > 64)
-                    undoStack_.erase (undoStack_.begin());
-            }
+            undoStack_.push_back (proc_.notePattern());
+            if ((int) undoStack_.size() > 64)
+                undoStack_.erase (undoStack_.begin());
             redoStack_.clear();
         }
+    }
 
-        proc_.notePatternChanged();   // snapshot for the audio thread, +revision for pollers
+    inline void PianoRollPage::pushEdit (bool recordUndo, bool restoring)
+    {
+        if (recordUndo) recordCurrentPattern();
+
+        pendingDrag_ = ! recordUndo && ! restoring && lastRev_ == proc_.notePatternRevision();
+        {
+            // A host can call back into the editor during notification. Keep
+            // only the revision this edit actually owns, then check again.
+            const juce::ScopedValueSetter<bool> guard (publishing_, true);
+            historyRev_ = proc_.notePatternChanged (recordUndo || restoring);
+        }
         lastRev_ = proc_.notePatternRevision();
+        syncHistory();
         applyCellWidth();             // a shorter pattern means wider steps
         grid_->refresh();
         updateButtons();
@@ -1654,6 +1772,15 @@ namespace osui
 
     inline void PianoRollPage::undoPattern()
     {
+        syncHistory();
+        if (grid_->editingPattern())
+        {
+            // Before mouseUp the visible edit is only a preview. Put it on
+            // the local stack for Redo without committing it to the host.
+            grid_->retireGesture();
+            pendingDrag_ = false;
+            recordCurrentPattern();
+        }
         if (undoStack_.size() < 2)
         {
             hint_.setText ("nothing to undo", juce::dontSendNotification);
@@ -1661,21 +1788,26 @@ namespace osui
         }
         redoStack_.push_back (undoStack_.back());
         undoStack_.pop_back();
-        proc_.setNotePattern (undoStack_.back());
-        pushEdit (false);
+        proc_.notePattern() = undoStack_.back();
+        proc_.notePattern().normalise();
+        pushEdit (false, true);
     }
 
     inline void PianoRollPage::redoPattern()
     {
+        syncHistory();
         if (redoStack_.empty())
         {
             hint_.setText ("nothing to redo", juce::dontSendNotification);
             return;
         }
+        // A late drag frame must never overwrite the restored notes.
+        if (grid_->editingPattern()) grid_->retireGesture();
         undoStack_.push_back (redoStack_.back());
         redoStack_.pop_back();
-        proc_.setNotePattern (undoStack_.back());
-        pushEdit (false);
+        proc_.notePattern() = undoStack_.back();
+        proc_.notePattern().normalise();
+        pushEdit (false, true);
     }
 
     // The step width is derived, not fixed.
@@ -1896,6 +2028,7 @@ namespace osui
 
     inline void PianoRollPage::setPatternLength (int steps)
     {
+        syncHistory();
         proc_.notePattern().length = juce::jlimit (1, errasynth::NotePattern::kMaxTicks,
                                                    steps * errasynth::NotePattern::kTicksPerStep);
         proc_.notePattern().normalise();      // notes past a shorter end are dropped
@@ -1904,12 +2037,14 @@ namespace osui
 
     inline void PianoRollPage::setSwing (float amount)
     {
+        syncHistory();
         proc_.notePattern().swing = juce::jlimit (0.0f, 1.0f, amount);
         pushEdit();
     }
 
     inline void PianoRollPage::clearPattern()
     {
+        syncHistory();
         // Silence first, then forget: a note already sounding would otherwise
         // ring out its own length after the grid had been emptied, which reads
         // as "clear did nothing".
@@ -2033,6 +2168,7 @@ namespace osui
 
     inline void PianoRollPage::syncFromEngine()
     {
+        syncHistory();
         // Let an in-flight project edit deliver mouseUp before changing views.
         if (! isMouseButtonDown (true) && demo_.refresh())
             displayDemo (demo_.available());
@@ -2050,6 +2186,7 @@ namespace osui
         const auto rev = proc_.notePatternRevision();
         if (rev != lastRev_)
         {
+            pendingDrag_ = false;
             lastRev_ = rev;
             applyCellWidth();      // the port or a project load may have changed the length
             grid_->refresh();
@@ -2218,6 +2355,7 @@ namespace osui
     //  in another, because the `which` that built the list picks the meaning.
     inline void PianoRollPage::openDropMenu (int which, bool force)
     {
+        syncHistory();
         // The same button toggles its own menu closed; a different one swaps.
         // `force` skips that, which a row that has to stay open needs.
         if (! force && dropMenuOpen() && dropOwner_ == which)
@@ -2336,8 +2474,13 @@ namespace osui
                                      btn.getBottom() + 2);
         drop_.setTopLeftPosition (sx, sy);
 
-        drop_.onPick = [this, which] (int id)
+        drop_.onPick = [this, which, revision = historyRev_] (int id)
         {
+            if ((which == 3 || which == 4) && revision != proc_.patternHistoryRevision())
+            {
+                syncHistory();
+                return;
+            }
             auto& st = UiSettings::get();
 
             // A row that must not close the list: a switch it flipped, an
@@ -2384,8 +2527,8 @@ namespace osui
                 clearPattern();
             else if (which == 4 && id == kMoreReset)
             {
+                proc_.notePattern().swing = 0.0f;
                 setPatternLength (errasynth::NotePattern::kDefaultSteps);
-                setSwing (0.0f);
             }
             else if (which == 4 && id == kMoreClock)
                 proc_.setInternalRunning (! proc_.internalRunning());
@@ -2885,6 +3028,7 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseDown (const juce::MouseEvent& e)
     {
+        owner_.syncHistory();
         // The shortcuts live here, so a click arms them - and a click anywhere
         // else in the page means the inspector's business is done.
         grabKeyboardFocus();
@@ -3076,6 +3220,7 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseDrag (const juce::MouseEvent& e)
     {
+        if (owner_.syncHistory()) return;
         auto& pat = proc_.notePattern();
 
         // Sliding up and down the gutter plays it the way a keyboard does: the
@@ -3199,6 +3344,7 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseUp (const juce::MouseEvent& e)
     {
+        if (owner_.syncHistory()) return;
         // Whatever the gutter was holding is released here - including the case
         // where the drag ended outside the component, which JUCE still routes
         // back to the component the press started on.
@@ -3258,6 +3404,7 @@ namespace osui
     inline void PianoRollPage::Grid::mouseWheelMove (const juce::MouseEvent& e,
                                                      const juce::MouseWheelDetails& wheel)
     {
+        owner_.syncHistory();
         // Alt+wheel over a note is FL's velocity gesture: the pointer is already
         // on the note being changed, and the wheel is the one control that can
         // set a per-note number without a second lane in the layout.
@@ -3314,6 +3461,7 @@ namespace osui
 
     inline void PianoRollPage::Grid::mouseDoubleClick (const juce::MouseEvent& e)
     {
+        if (owner_.syncHistory()) return;
         if (e.x < kKeysW)
             return;
 
@@ -3343,6 +3491,9 @@ namespace osui
     // plugin's window is the one under the pointer.
     bool PianoRollPage::Grid::keyPressed (const juce::KeyPress& k)
     {
+        owner_.syncHistory();
+        if (owner_.copyPrompt_.isVisible() || owner_.savePrompt_.isVisible())
+            return owner_.keyPressed (k);
         if (owner_.demo_.isVisible()) return true;
         const auto mods = k.getModifiers();
         const bool cmd  = mods.isCommandDown();   // Ctrl here, Cmd where it is Cmd
@@ -3359,7 +3510,14 @@ namespace osui
         // Undo/redo live at the page, not the grid: the pattern is the thing
         // they restore, and the page owns its history. Ctrl+Shift+Z is bound
         // alongside Ctrl+Y because both hands exist.
-        if (cmd && k.isKeyCode ('z'))
+        // JUCE wrappers may supply uppercase letters or Ctrl+Z/Y as 26/25.
+        // Resolve these on the focused grid before the editor's global undo.
+        int historyKey = k.getKeyCode();
+        if (historyKey >= 'A' && historyKey <= 'Z') historyKey += 'a' - 'A';
+        else if (historyKey >= 1 && historyKey <= 26) historyKey += 'a' - 1;
+        if (cmd && mods.isAltDown() && (historyKey == 'z' || historyKey == 'y'))
+            return false;
+        if (cmd && historyKey == 'z')
         {
             if (mods.isShiftDown())
                 owner_.redoPattern();
@@ -3370,7 +3528,7 @@ namespace osui
             repaint();
             return true;
         }
-        if (cmd && k.isKeyCode ('y'))
+        if (cmd && historyKey == 'y')
         {
             owner_.redoPattern();
             clearSelection();
@@ -3643,6 +3801,16 @@ namespace osui
         //  replaces it, rather than every cell the pointer crossed on the way.
         if (gestureValid_)
             pat = gestureBase_;
+
+        // A drag back to the origin must also restore the saved note order.
+        if (gestureValid_ && dT == 0 && dP == 0)
+        {
+            selection_.clear();
+            for (const auto& o : moveOrigin_)
+                selection_.push_back (errasynth::idOf (o));
+            owner_.pushEdit (false);
+            return;
+        }
 
         for (const auto& o : moveOrigin_)
             pat.removeAt (o.start, o.pitch);

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 namespace preset_assets
@@ -86,6 +87,19 @@ public:
             || ! staged.overwriteTargetFileWithTemporary()) return false;
         commit();
         return true;
+    }
+
+    // As for saveSnapshot, link a complete file into an unused name. A
+    // competing writer wins safely, even after a chooser's existence check.
+    static bool publishNew (const juce::File& target, const void* data, size_t size)
+    {
+        const auto temp = target.getSiblingFile (".erra-" + juce::Uuid().toString() + ".tmp");
+        if (! data || ! size || ! writeNew (temp, data, size)) return false;
+        const juce::ScopeGuard clean { [&] { temp.deleteFile(); } };
+        std::error_code ec;
+        std::filesystem::create_hard_link (std::filesystem::u8path (temp.getFullPathName().toRawUTF8()),
+                                           std::filesystem::u8path (target.getFullPathName().toRawUTF8()), ec);
+        return ! ec;
     }
 
 private:
