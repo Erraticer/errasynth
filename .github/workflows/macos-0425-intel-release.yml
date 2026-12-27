@@ -1,0 +1,45 @@
+name: ErraSynth 0.4.25 Intel Mac six-target smoke
+"on":
+  push:
+    branches: [ci/macos-0425-intel-release]
+permissions:
+  contents: read
+concurrency:
+  group: erra-macos-0425-intel-release
+  cancel-in-progress: false
+jobs:
+  intel:
+    if: >-
+      github.event_name == 'push' && github.repository_owner == 'Erraticer' &&
+      github.repository == 'Erraticer/errasynth' && github.event.repository.full_name == github.repository &&
+      github.event.repository.private == false && github.event.repository.fork == false &&
+      github.ref == 'refs/heads/ci/macos-0425-intel-release' && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Check out this public branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/site/
+            !/third_party/vst2sdk/
+            !/third_party/onnxruntime/lib/
+            !/resources/models/
+            !/resources/fonts/MiSans*
+      - name: Verify six native Intel bundles and render both VST3s offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = Erraticer/errasynth
+          test "$GITHUB_REF" = refs/heads/ci/macos-0425-intel-release
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -sm)" = 'Darwin x86_64'
+          python3 -I -B -u scripts/mac_intel_ci.py --build-only

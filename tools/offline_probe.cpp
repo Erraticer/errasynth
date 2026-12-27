@@ -7,6 +7,10 @@
 #include <string>
 
 #include "Audio/AudioAnalyzer.h"
+#if JUCE_MAC
+ #include "erra_build_stamp.h"
+ #include "ui/UpdateCheck.h"
+#endif
 
 #include "usermod/wasm_module_chain.h"
 #if JUCE_WINDOWS
@@ -48,6 +52,13 @@ using erra_analysis::OfflineEngine;
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+   #if JUCE_MAC
+    REQUIRE (osui::update::versionJsonUrl().isEmpty());
+    REQUIRE (osui::update::releasesApiUrl().isEmpty());
+    REQUIRE (osui::update::releasePageUrl().isEmpty());
+    REQUIRE (osui::update::fetch (ERRA_VERSION).state == osui::update::Result::State::never);
+    std::puts ("PASS Mac beta update isolation");
+   #endif
     const int seconds = argc == 2 && juce::String (argv[1]) == "--long" ? 14 : 2;
     const int rate = 48000, block = 256;
     auto live = std::make_unique<ErraSynthAudioProcessor>();

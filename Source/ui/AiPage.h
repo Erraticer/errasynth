@@ -10,7 +10,7 @@
 #include <juce_animation/juce_animation.h>
 
 #include "../ControlServer.h"
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
 #include "AgentPanel.h"
 #endif
 #include "../FxBridge.h"
@@ -1786,7 +1786,7 @@ private:
         // button keeps the whole row as its click target.
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isRightButtonDown())
+            if (e.mods.isPopupMenu())
             {
                 showCopyMenu();
                 return;
@@ -2772,7 +2772,7 @@ public:
     {
         buildTools();
 
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         for (auto* b : { &inside_, &outside_ })
         {
             addAndMakeVisible (*b);
@@ -2782,7 +2782,11 @@ public:
         inside_.onClick = [this] { setSettingsOpen (true); };
         inside_.setTooltip ("Use your own API endpoint, model and key to chat in ErraSynth");
         outside_.onClick = [this] { openAgent(); };
+#if JUCE_MAC
+        outside_.setTooltip ("View this instance and the Python connection guide.");
+#else
         outside_.setTooltip ("Copy a prompt for your desktop agent or connect an MCP host. No API key here.");
+#endif
        #endif
 
         addAndMakeVisible (status_);
@@ -3446,7 +3450,7 @@ public:
     // folded line both toggle it, and each has to leave the other agreeing. The
     // caret owns the toggle state - it is what the caret is painted from - so it
     // is set here rather than in two click handlers that could drift apart.
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC
     void openAgent()
     {
         waves_.stopListening();
@@ -4236,7 +4240,7 @@ public:
         review_.setBounds (area.removeFromTop (review_.heightNeeded()));
         auto r = area.reduced (osui::metrics::kPageEdgeX);
 
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         auto routes = r.removeFromTop (34);
         inside_.setBounds (routes.removeFromLeft (routes.getWidth() / 2).reduced (3, 0));
         outside_.setBounds (routes.reduced (3, 0));
@@ -4833,8 +4837,12 @@ private:
                           "another person would need: what it is, which three decisions "
                           "make it work, and which knobs to turn for a variant. A preset "
                           "saved without a note is a number nobody can borrow from.",
+#if JUCE_MAC
+                  Json { { "path", pStr ("absolute POSIX path to a writable .errasynth file in the chosen preset folder") },
+#else
                   Json { { "path", pStr ("absolute path, e.g. "
                                          "C:/Users/me/Documents/ErraSynth/Presets/My Patch.errasynth") },
+#endif
                          { "note", pStr ("what this sound is for and why it works, in a few "
                                          "lines; stored as the preset's comments and read "
                                          "back by preset_read/list. Not available on .fxp "
@@ -7614,9 +7622,13 @@ private:
 
     // The disclosure for the connection rows and the line shown in their place
     // when they are folded away.
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC
     juce::TextButton inside_ { "CHAT IN ERRASYNTH    /    Set up your API" };
+#if JUCE_MAC
+    juce::TextButton outside_ { "EXTERNAL AGENT    /    macOS setup" };
+#else
     juce::TextButton outside_ { "EXTERNAL AGENT    /    Copy prompt or connect MCP" };
+#endif
     std::unique_ptr<AgentPanel> external_;
    #endif
     FoldCaret settingsFold_;

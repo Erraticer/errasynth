@@ -9,6 +9,7 @@ namespace update
 {
 namespace
 {
+#if ! JUCE_MAC
     //  Eight seconds per attempt. Measured against the address this asks first
     //  (https://errasynth.pages.dev/version.json): six probes came back in
     //  1.0-1.7s, and one cold edge start took 8.7s. Eight covers every warm
@@ -202,6 +203,7 @@ namespace
     //  system-wide proxy is written down in a place that can be read.
     ProxyGuess probeWindowsProxy() { return {}; }
 #endif
+#endif
 
    #if JUCE_WINDOWS
     // Stable Windows releases use three numbers, optionally a fourth revision.
@@ -240,6 +242,12 @@ namespace
     }
 }
 
+#if JUCE_MAC
+// Both feeds currently describe Windows builds.
+juce::String versionJsonUrl() { return {}; }
+juce::String releasesApiUrl() { return {}; }
+juce::String releasePageUrl() { return {}; }
+#else
 juce::String versionJsonUrl()
 {
     const auto overrideUrl = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_UPDATE_URL", {});
@@ -268,6 +276,7 @@ juce::String releasePageUrl()
     //  that survives a repository rename or a move off GitHub.
     return juce::String ("https://errasynth.pages.dev/");
 }
+#endif
 
 bool isNewerVersion (const juce::String& candidate, const juce::String& current)
 {
@@ -384,6 +393,10 @@ Result parsePayload (const juce::String& payload, const juce::String& current)
 
 Result fetch (const juce::String& current)
 {
+#if JUCE_MAC
+    juce::ignoreUnused (current);
+    return {}; // State::never leaves the startup card silent and non-interactive.
+#else
     juce::String why;
 
     //  Our own file first. It is on our domain, it has no rate limit and no
@@ -465,6 +478,7 @@ Result fetch (const juce::String& current)
     }
 
     return r;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +497,10 @@ const Result& Checker::result() const
 
 void Checker::start (Callback done)
 {
+#if JUCE_MAC
+    if (done != nullptr)
+        done (result());
+#else
     //  A second start abandons the first: its callback finds this flag set and
     //  returns without touching anything, so the newest request is the only one
     //  whose answer is delivered.
@@ -511,6 +529,7 @@ void Checker::start (Callback done)
                 done (s->result);
         });
     });
+#endif
 }
 }
 }

@@ -6,6 +6,53 @@
 
 namespace osui
 {
+#if JUCE_MAC
+// This build includes the local control endpoint, not a desktop bridge.
+class AgentPanel final : public juce::Component
+{
+public:
+    explicit AgentPanel (ControlServer* server)
+    {
+        setOpaque (true);
+        addAndMakeVisible (back_);
+        back_.onClick = [this] { setVisible (false); };
+        addAndMakeVisible (guide_);
+        guide_.setMultiLine (true, true);
+        guide_.setReadOnly (true);
+        guide_.setFont (osui::labelFont (15.f));
+        guide_.setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        guide_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        const auto port = server ? server->getPort() : 0;
+        juce::String text ("EXTERNAL AGENT   /   macOS\n\n");
+        if (port > 0)
+            text << "Local control   127.0.0.1:" << port << "\n";
+        else
+            text << "Local control is offline. Check the control port in Settings.\n";
+        text << "\nThis test build has no packaged bridge. For the Python tools, open Terminal in "
+                "the ErraSynth source folder containing tools/. Run\n\n"
+                "python3 -B tools/errasynth.py instances\n\n"
+                "Match the port to this window before choosing an instance. Restarting may change it. "
+                "A sandboxed host can keep discovery files in its own container. "
+                "If the list is empty, try Standalone under the same account.\n\n"
+                "For an MCP host, use python3 with the absolute path to tools/errasynth_mcp.py as one argument. "
+                "The host starts it over stdio. Offline draft generation is unavailable on macOS. Keep instance files and credentials private.";
+        guide_.setText (text, false);
+        guide_.setCaretPosition (0);
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (osui::kPageBg); }
+    void resized() override
+    {
+        auto box = getLocalBounds().reduced (20);
+        back_.setBounds (box.removeFromTop (30).removeFromRight (110));
+        box.removeFromTop (10);
+        guide_.setBounds (box);
+    }
+private:
+    juce::TextButton back_ { "BACK" };
+    juce::TextEditor guide_;
+};
+#else
 // A stdio server starts on demand in the MCP host. Only the explicit
 // connection test starts a short-lived child from the synth.
 class AgentPanel final : public juce::Component, private juce::Timer
@@ -262,4 +309,5 @@ private:
     juce::ChildProcess check_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
+#endif
 }

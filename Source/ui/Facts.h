@@ -46,8 +46,13 @@ namespace osui::facts
               "选择 Character > Open Mascots Folder，放入含 mascot.json 的角色文件夹，再次打开菜单即可找到。" },
             { "In the mascot menu, turn on Tempo readout and hover over the character to see the BPM.",
               "在吉祥物菜单打开 Tempo readout，再把鼠标悬停在角色上，即可查看 BPM。" },
+#if JUCE_MAC
+            { "On macOS, choose a content folder in Settings. Save presets outside the app and plug-in bundles.",
+              "在 macOS 设置里选择内容文件夹。预设请保存在应用和插件包之外。" },
+#else
             { "With the Bridge installed on Windows, choose EXTERNAL AGENT and COPY MCP CONFIG to connect a compatible client.",
               "在 Windows 安装 Bridge 后，可通过 EXTERNAL AGENT 的 COPY MCP CONFIG 连接兼容客户端。" },
+#endif
             { "A wavetable holds single-cycle shapes. Scanning through them changes the waveform while the note sustains.",
               "波表储存一组单周期波形。按住一个音扫过各帧，变化的是波形。" },
             { "Try a saw and a square wave at the same pitch. The ideal square wave has only odd harmonics.",

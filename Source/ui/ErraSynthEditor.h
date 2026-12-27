@@ -1086,6 +1086,11 @@ namespace osui
         juce::TextButton openLogs_ { "OPEN FOLDER" };
         juce::TextButton saveDiag_ { "SAVE BUNDLE..." };
         std::unique_ptr<juce::FileChooser> diagChooser_;
+       #if JUCE_MAC
+        juce::TextButton pickContent_ { "Choose" }, pickGenerated_ { "Choose" };
+        std::unique_ptr<juce::FileChooser> folderChooser_;
+        void chooseMacFolder (bool generated);
+       #endif
 
         //  Lays out everything under the header, in flow order. resized() calls
         //  it, and so does anything that changes the visible group: switching
