@@ -30,7 +30,10 @@ def check_facts():
     public = site["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", public):
         raise ValueError("invalid site version")
-    product = json.loads(read("docs/product_facts.json"))["product"]
+    facts = json.loads(read("docs/product_facts.json"))
+    product = facts["product"]
+    windows = facts["platforms"]["windows"]
+    sessions = windows["sessions"]
     brief = read("docs/PRODUCT_BRIEF.md")
     tag = "v" + public
     url = GITHUB + tag
@@ -57,8 +60,20 @@ def check_facts():
     for key, prefix in (("synth", "ErraSynth"), ("fx", "ErraSynth_FX")):
         expected = f"{prefix}_Setup_{tag}_{installers['commit']}.exe"
         checks.append(("site installer " + key, installers[key]["name"], expected))
-    checks.append(("source assets", sorted(site["source_assets"]),
-                   [f"errasynth-source-{public}.tar.gz", f"errasynth-vital-source-{public}.tar.gz"]))
+    # The website assigns download links by position. Check the order as well as the names.
+    checks.extend([
+        ("source assets", site["source_assets"],
+         [f"errasynth-source-{public}.tar.gz", f"errasynth-vital-source-{public}.tar.gz",
+          f"ErraSynth-ModuleKit-Windows-source-{public}.zip"]),
+        ("Windows formats", site["formats"], ["Standalone", "VST3"]),
+        ("documented Windows formats", windows["formats"], site["formats"]),
+        ("documented Windows VST2", windows["vst2"], False),
+        ("Windows Sessions", site["windows_sessions"],
+         {"retained": sessions["existing_presets"], "preview": sessions["new_preview_presets"],
+          "total": sessions["presets"]}),
+        ("Sessions total", sessions["presets"],
+         sessions["existing_presets"] + sessions["new_preview_presets"]),
+    ])
     errors = [f"{name} = {actual!r}, expected {expected!r}"
               for name, actual, expected in checks if actual != expected]
     if errors:
@@ -123,18 +138,36 @@ def check_published(site, downloads):
         raise ValueError(f"GitHub latest {release['tag_name']} differs from {site['release_tag']}")
     assets = {a["name"]: a for a in release["assets"] if a["state"] == "uploaded"}
     names = [site["installer_override"][key]["name"] for key in ("synth", "fx")]
-    for name in names + site["source_assets"] + ["SHA256SUMS.txt"]:
+    payloads = names + site["source_assets"]
+    expected_assets = payloads + ["SHA256SUMS.txt"]
+    if downloads:
+        manifest = (downloads / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
+    for name in expected_assets:
         if name not in assets or not assets[name]["size"]:
             raise ValueError(f"missing GitHub asset {name}")
         if downloads:
             f = downloads / name
+            with f.open("rb") as stream:
+                h = hashlib.sha256()
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(block)
             if (f.stat().st_size != assets[name]["size"]
-                    or "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() != assets[name]["digest"]):
+                    or "sha256:" + h.hexdigest() != assets[name]["digest"]):
                 raise ValueError(f"GitHub digest mismatch for {name}")
+            if name in payloads:
+                matches = []
+                for line in manifest:
+                    parts = line.split(maxsplit=1)
+                    if len(parts) == 2 and parts[1] in (name, "*" + name):
+                        matches.append(parts[0].lower())
+                if matches != [h.hexdigest()]:
+                    raise ValueError(f"Missing, duplicate or incorrect SHA256SUMS.txt entry for {name}")
     for key in ("synth", "fx"):
         item = site["installer_override"][key]
         if assets[item["name"]]["size"] != int(str(item["bytes"]).replace(",", "")):
             raise ValueError(f"installer size mismatch for {key}")
+        if assets[item["name"]].get("digest") != "sha256:" + item["sha256"]:
+            raise ValueError(f"installer digest mismatch for {key}")
     for url, path in (("https://errasynth.pages.dev/version.json", "site/version.json"),
                       ("https://raw.githubusercontent.com/Erraticer/errasynth/main/latest.json", "latest.json")):
         actual = fetch(url)
@@ -142,7 +175,7 @@ def check_published(site, downloads):
         for key in ("version", "url", "commit"):
             if key in expected and actual.get(key) != expected[key]:
                 raise ValueError(f"{url} {key} mismatch: {actual.get(key)!r} vs {expected[key]!r}")
-    print("PASS GitHub latest, five assets and both public update feeds")
+    print(f"PASS GitHub latest, {len(expected_assets)} assets and both public update feeds")
 
 
 def main():
@@ -151,7 +184,7 @@ def main():
     parser.add_argument("--package", type=Path)
     parser.add_argument("--smoke", action="store_true", help="run Windows test probes and packaged Bridge")
     parser.add_argument("--published", action="store_true", help="check the public release after site deployment")
-    parser.add_argument("--downloads", type=Path, help="directory with the five public assets")
+    parser.add_argument("--downloads", type=Path, help="local release files including SHA256SUMS.txt")
     parser.add_argument("--fx-only", action="store_true", help="skip synth Bridge files for FX packaging")
     args = parser.parse_args()
     if args.fx_only and (not args.package or args.smoke):

@@ -233,6 +233,17 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         problems.append(
             f"beta.group={group!r} is not a plain QQ group number (5-12 digits)")
 
+    # The Windows instrument and FX are built together. A legacy project
+    # requiring VST2 must keep its original plug-in.
+    if facts.get("formats") != ["Standalone", "VST3"]:
+        problems.append("Windows installers must list Standalone and VST3 only")
+    sessions = facts.get("windows_sessions")
+    if (not isinstance(sessions, dict)
+            or not all(type(sessions.get(k)) is int and sessions[k] > 0
+                       for k in ("retained", "preview", "total"))
+            or sessions["retained"] + sessions["preview"] != sessions["total"]):
+        problems.append("Invalid Windows Sessions counts")
+
     # The macOS build targets VST3 + AU and deliberately no VST2 (README: "leaving it out
     # also keeps Steinberg's headers out of the macOS bundle").  Advertising
     # VST2 there would be a promise the build does not keep.
@@ -272,7 +283,12 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     # assets, where the names do not exist), and at least the source tarballs
     # GPLv3 §6 asks to be available next to the binaries.
     release_tag = str(facts.get("release_tag", "")).strip()
-    source_assets = [a for a in (facts.get("source_assets") or []) if a]
+    source_assets = facts.get("source_assets") or []
+    version = facts["version"]
+    if source_assets != [f"errasynth-source-{version}.tar.gz",
+                         f"errasynth-vital-source-{version}.tar.gz",
+                         f"ErraSynth-ModuleKit-Windows-source-{version}.zip"]:
+        problems.append("Expected project, Vital and ModuleKit sources for this Windows release")
     if release_state == "public":
         if not repo_url:
             problems.append(
@@ -391,7 +407,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
 
     if verify_downloads is not None:
         try:
-            verify_installers(verify_downloads, (inst, fx_inst))
+            verify_installers(verify_downloads, (inst, fx_inst), source_assets)
         except (OSError, ValueError) as exc:
             return die(str(exc))
         print("Verified both installers against SHA256SUMS.txt and site facts.")
@@ -507,6 +523,12 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         "AGENT_BRIDGE_VERSION": facts.get("agent_bridge_version", ""),
         "SYNTH_URL": synth_url,
         "FX_URL": fx_url,
+        "MODULEKIT_NAME": source_assets[2],
+        "MODULEKIT_URL": asset_url(source_assets[2]),
+        "WASMTIME_URL": linux_values["LINUX_FILES"] + linux_values["LINUX_WASMTIME"],
+        "SESSION_TOTAL": f'{sessions["total"]:,}',
+        "SESSION_RETAINED": f'{sessions["retained"]:,}',
+        "SESSION_PREVIEW": f'{sessions["preview"]:,}',
         "SOURCE_URL": source_url,
         "VITAL_SOURCE_URL": vital_source_url,
         "SYNTH_URL_CN": synth_url_cn,

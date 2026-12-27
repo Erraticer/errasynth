@@ -14,14 +14,9 @@
   颜色只做提示，文字仍把话说全。
 - **开关**：SETTINGS 头部 `STARTUP CARD`，写入 `settings.json` 的 `startupCard`，
   关掉后下次启动不再显示。卡片底部那行小字就是指向这个开关。
-- **SETTINGS 头部**：版本号 `v0.4.0 · <commit>[+dirty]` 和 `CHECK FOR UPDATES` 按钮。
-  按钮四个状态：`CHECKING...` / `UP TO DATE` / `GET <版本>`（点击打开下载页）/
-  `CHECK FAILED`（红，6 秒后自己退回）。
-- **卡片上的检查**：`CHECKING FOR UPDATES...` / `UP TO DATE` /
-  `vX.Y IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE`（紫色可点）/
-  `COULD NOT CHECK FOR UPDATES - CLICK TO RETRY`（灰色可点重试）。
-  失败在卡片上刻意说得很轻——首次启动不是展示网络错误的地方；SETTINGS 里是用户主动问的，
-  所以说得直白。
+- **SETTINGS 头部**显示版本号和构建号。点 `CHECK FOR UPDATES` 可手动检查。Windows 版根据结果显示 `CHECKING...`、`UP TO DATE`、`GET <版本>`、`LOCAL IS NEWER` 或 `CHECK FAILED`。有新版时可点按钮打开下载页。
+- Windows 0.4.24 的启动卡片会单独说明本机版本高于正式版的情况。检查失败可在卡片上重试。
+- Windows 更新源只接受三段或四段数字版本号，可带前缀 `v`。草稿、预发布、冲突的版本字段和无法解析的版本不会触发升级提示。主源失败后会尝试兜底源。可用 `ErraUpdateCheckProbe.exe` 做本地回归。
 
 ## 检查更新读哪两个地址
 

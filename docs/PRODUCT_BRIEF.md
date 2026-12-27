@@ -6,9 +6,10 @@
 > **规则**：版本和发布渠道按下方日期核对，其他功能以对应章节的核对日期为准，
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
-> **2026-12-26** Windows 公开版为 **v0.4.23**，当前开发版为 **v0.4.24**。
+> **2026-12-27** Windows 公开版为 **v0.4.24**，当前开发版为 **v0.4.24**。
 > **2026-12-26** 另行发布 [0.4.23 Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)，仅面向 Ubuntu 24.04 x86_64 试用。
-> Windows 0.4.23 合成器默认勾选 420 个 Sessions 音色，每个都带 MIDI 乐句，FX 不含这套音色。在 PRESETS 选好音色，点 ROLL → DEMO → PREVIEW 试听。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
+> Windows 0.4.24 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。保留原 420 份，新增 1,196 份为预览音色，独立听审仍在进行。FX 不含音色库。
+> 在 PRESETS 选好音色，点底部 DEMO。切到 OSC 或 FX 可以边听边调，点顶栏停止。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
 > MODULES 新增 Tidefold 和 Tide Teeth。修复一种多实例杂音，改善中文路径下的模块加载。MPE 上下区主通道的 CC64 现在对区内音符生效，升级前请备份旧工程并检查踏板自动化。
 > 0.4.21 默认在同一进程的同一插件模块内复用内容相同的多分区采样缓冲。分区映射和编辑保持独立，工程仍内嵌采样。Serum 2 大型采样组的扩展导入仍需显式开启，详见 [导入说明](FORMAT-INTEROP.md#multi-sample-import-and-memory-use)。
 > 0.4.20 改进了 Serum 2 采样与调制映射、预设切换和 Serum 1 波表位置读取。内置与外部 Agent 支持组合试算，Windows 乐器安装包中的 Bridge 1.13.0 可在没有活动实例时生成音色草稿。
@@ -37,7 +38,7 @@
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
 | 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版，Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
-| 格式（Windows） | Standalone、**VST3**、**VST2** | 安装时可只装其中一部分 |
+| 格式（Windows） | Standalone、**VST3** | 乐器和 FX 分别安装 |
 | Linux Pilot 1 | [下载与校验](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [试用与构建](LINUX.md) · [对应源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f) | 仅独立乐器和 VST3 乐器 |
 | macOS 下载 | [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 仅 arm64，独立于 Windows 正式版 |
 | 格式（macOS） | Standalone、**VST3**、**AU** | **不出 VST2**（也借此避开 Steinberg 头文件的分发限制） |
@@ -49,7 +50,7 @@
 | 效果器 | **10 块踏板** | 见 §5 |
 | 引擎结构 | 3 振荡器 · 2 滤波器 · 6 包络 · 8 LFO · 4 随机源 | 来自引擎常量，非估算 |
 | 控制口 | `127.0.0.1`，从 **9765** 起找第一个空闲端口 | 多开实例会看到 9766、9767… |
-| 公开下载 | [v0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | Windows 合成器与 FX 安装包、源码 |
+| 公开下载 | [v0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | Windows 合成器与 FX 安装包、项目与引擎源码、ModuleKit 编译器源码 |
 
 > 控制项数量请注明版本、产品和计数方式。编写脚本时应查询目标实例实际提供的参数。
 
@@ -237,16 +238,15 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 
 ### 安装
 
-- 安装器是**双语**（英文 / 简体中文）、带图标的正式安装器，不是压缩包糊一个 exe。
+- 安装向导提供简体中文和英文。
 - [官网 Windows 下载区](https://errasynth.pages.dev/#windows) 提供合成器和 FX 两个安装器。两者均未签名，请核对发布页的 SHA-256。
 - Sessions 会保留同名文件。若已勾选但导入未完成，请用目标账户以普通权限运行安装目录下的 `Sessions\AddSessions.exe`。
-- 本次 JUCE 扫描器把 VST2 显示为 `0.6.3.0`。请以 Windows 文件属性中的 `0.4.23` 和构建号 `86f403e` 核对。VST3 显示为 `0.4.23`。
+- Windows 正式版为 `0.4.24`，构建号 `b6a649d`。外部修改预设后，可在 **PRESETS → Options → Refresh library** 重新读取音色。
 - 默认装到 `C:\Program Files\ErraSynth`（管理员安装）；
   选"仅当前用户"时退到 `%LOCALAPPDATA%\Programs\ErraSynth`。
 - **VST3 装成 bundle**（`ErraSynth.vst3` 文件夹），放公共 VST3 目录，
   因为插件要在自己旁边找 `Modules\`。
-- **VST2 没有标准位置**，安装器会让你选目录（会尝试从宿主配置里猜），
-  装进你选的那个目录下的 `ErraSynth\` 子目录；留空就跳过 VST2。
+- 0.4.24 不含 VST2。旧工程请保留原有 VST2 插件与目录，安装器不会把工程自动转换成 VST3。
 
 ### 内容目录（用户的东西都在这）
 
@@ -300,7 +300,7 @@ Documents\ErraSynth\
 
 **要求**
 
-- Windows 10 / 11，**64 位**。宿主需要支持 VST3 或 VST2。
+- Windows 10 / 11，**64 位**。使用 0.4.24 插件时，宿主需要支持 VST3。
 - macOS 仅提供 [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)。压缩包包含乐器和 FX 的独立版、AU 和 VST3。未做 Developer ID 签名与 Apple 公证，系统可能拦截。真实 DAW 验证有限。
 - 该实验版不含 Windows 版的 Agent Bridge 安装器及音频转 MIDI 功能。本文其余功能说明以 Windows 乐器为准。
 - Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64，解压后运行独立乐器或让宿主扫描完整 VST3 包。无安装器或自动更新，不含 FX 插件、VST2、旋律转录或额外 Sessions 音色库。

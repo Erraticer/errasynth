@@ -30,7 +30,12 @@ class InstallerTests(unittest.TestCase):
             digest = hashlib.sha256(data).hexdigest()
             item.update(sha256=digest, size="0.0 MB", bytes=str(len(data)))
             self.entries.append(f"{digest}  {item['name']}\n")
-        self.manifest.write_text("".join(self.entries), encoding="utf8")
+        self.sources = []
+        for name in self.facts["source_assets"]:
+            data = name.encode()
+            (self.files / name).write_bytes(data)
+            self.sources.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        self.manifest.write_text("".join(self.entries + self.sources), encoding="utf8")
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
         for route in ("showcase/index.html", "zh/showcase/index.html",
@@ -129,8 +134,39 @@ class InstallerTests(unittest.TestCase):
         swapped = synth[:64] + fx[64:] + fx[:64] + synth[64:]
         for data in (synth, fx, synth + fx + fx, swapped):
             with self.subTest(data=data):
-                self.manifest.write_text(data, encoding="utf8")
+                self.manifest.write_text(data + "".join(self.sources), encoding="utf8")
                 self.assertEqual(self.render(), 1)
+
+    def test_windows_package_and_content_split(self):
+        self.assertEqual(self.render(), 0)
+        html = (self.root / "index.html").read_text("utf8")
+        windows = html.split('<section id="windows"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("VST3 / VST2", windows)
+        self.assertIn("Standalone / VST3", windows)
+        self.assertIn("VST2", windows)
+        self.assertIn("不会自动转换", windows)
+        for n in self.facts["windows_sessions"].values():
+            self.assertIn(f"{n:,}", windows)
+        for item in self.facts["source_assets"]:
+            self.assertIn(f'/download/{self.facts["release_tag"]}/{item}"', windows)
+        pilot = self.facts["linux_pilot"]
+        self.assertIn(f'/download/{pilot["tag"]}/{pilot["wasmtime"]}"', windows)
+        self.facts["windows_sessions"]["preview"] += 1
+        self.assertEqual(self.render(), 1)
+
+    def test_windows_rejects_missing_or_changed_sources(self):
+        kit = self.files / self.facts["source_assets"][2]
+        kit.unlink()
+        self.assertEqual(self.render(), 1)
+        kit.write_bytes(b"changed")
+        self.assertEqual(self.render(), 1)
+        kit.write_bytes(kit.name.encode())
+        self.facts["source_assets"][2] = "wrong.zip"
+        self.assertEqual(self.render(), 1)
+
+    def test_reject_windows_vst2_claim(self):
+        self.facts["formats"].append("VST2")
+        self.assertEqual(self.render(), 1)
 
     def test_reject_changed_installer_even_at_same_size(self):
         (self.files / self.pins["synth"]["name"]).write_bytes(b"other")

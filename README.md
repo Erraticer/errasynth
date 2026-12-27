@@ -20,13 +20,25 @@ separate effects processor for audio tracks.
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | The stable release includes separate instrument and FX installers, each with Standalone, VST3 and VST2 options. The instrument installer also offers Agent Bridge as an install component. The installers are unsigned. [Latest stable release and SHA-256 manifest](https://github.com/Erraticer/errasynth/releases/latest) |
+| Windows 10 / 11 x64 | [Windows 0.4.24 installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24). The instrument and FX each offer standalone and VST3 builds. The instrument also offers Agent Bridge and the optional Sessions library. The installers are unsigned. |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
 | Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
 Use `SHA256SUMS.txt` for Windows and macOS. Linux uses `SHA256SUMS` without
 an extension. See the [download page](https://errasynth.pages.dev/#download)
 for platform options.
+
+## Audition a preset
+
+With Sessions installed, select a sound in **PRESETS** and press **DEMO**.
+Switch to **OSC** or **FX** while it plays. Use the top bar to stop.
+Each of the 1,616 presets has an embedded MIDI phrase. The 1,196 additions
+are previews and independent listening review is still in progress.
+The instrument installer selects Sessions by default. You can deselect it.
+Existing files with matching names are preserved. The FX installer omits Sessions.
+
+Keep old VST2 plug-ins in their original locations for existing projects.
+Windows 0.4.24 does not ship VST2 or convert projects to VST3.
 
 ## Play a note and soften its attack
 
@@ -92,6 +104,11 @@ Query the connected build for its supported controls and capabilities.
 
 Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)。
 仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
+Windows 0.4.24 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+
+乐器默认勾选 Sessions，可取消安装。全库 1,616 份预设均带 MIDI，保留原 420 份，新增 1,196 份为预览音色，尚未全部完成独立听审。同名文件会保留，FX 不带音色库。
+在 **PRESETS** 选好音色后点 **DEMO**，切到 **OSC** 或 **FX** 边听边调，顶栏可停止播放。
+
 以下操作以 Windows 为例。
 
 1. 在[官网 Windows 下载区](https://errasynth.pages.dev/#windows)选择

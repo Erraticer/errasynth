@@ -1,6 +1,8 @@
 """Offline release checks. All mutations are confined to temporary copies or mocks."""
 import contextlib
+import hashlib
 import io
+import json
 import shutil
 import tempfile
 import unittest
@@ -54,6 +56,67 @@ class ReleaseTests(unittest.TestCase):
         self.change("site/version.json", self.site["version"], "0.0.0")
         with self.assertRaisesRegex(ValueError, "site/version.json version"):
             release.check_facts()
+
+    def test_modulekit_source_is_required_and_ordered(self):
+        for sources in (self.site["source_assets"][:2], list(reversed(self.site["source_assets"]))):
+            path = self.root / "site/facts.json"
+            path.write_text(json.dumps({**self.site, "source_assets": sources}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "source assets"):
+                release.check_facts()
+
+    def test_windows_sessions_and_formats(self):
+        for field, value in (("formats", ["Standalone", "VST3", "VST2"]),
+                             ("windows_sessions", {**self.site["windows_sessions"], "preview": 1})):
+            path = self.root / "site/facts.json"
+            path.write_text(json.dumps({**self.site, field: value}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                release.check_facts()
+
+    def test_published_assets_and_manifest(self):
+        installers = self.site["installer_override"]
+        names = [installers[key]["name"] for key in ("synth", "fx")] + self.site["source_assets"]
+        assets = []
+
+        def add(name, content):
+            (self.root / name).write_bytes(content)
+            digest = hashlib.sha256(content).hexdigest()
+            assets.append(dict(name=name, size=len(content), digest="sha256:" + digest, state="uploaded"))
+            return digest
+
+        rows = []
+        for name in names:
+            payload = name.encode()
+            digest = add(name, payload)
+            rows.append(f"{digest}  {name}\n")
+            for key in ("synth", "fx"):
+                if installers[key]["name"] == name:
+                    installers[key].update(bytes=len(payload), sha256=digest)
+        manifest = "".join(rows).encode()
+        add("SHA256SUMS.txt", manifest)
+        tag = self.site["release_tag"]
+        published = dict(draft=False, prerelease=False, tag_name=tag, html_url=release.GITHUB + tag,
+                         assets=assets)
+
+        def check():
+            feeds = [json.loads(release.read(f)) for f in ("site/version.json", "latest.json")]
+            with patch.object(release, "fetch", side_effect=[published, *feeds]):
+                release.check_published(self.site, self.root)
+
+        check()
+        kit = assets.pop(-2)
+        with self.assertRaisesRegex(ValueError, "missing GitHub asset .*ModuleKit"):
+            check()
+        assets.insert(-1, kit)
+        for lines in (rows[:-1], [*rows, rows[-1]]):
+            assets.pop()
+            add("SHA256SUMS.txt", "".join(lines).encode())
+            with self.assertRaisesRegex(ValueError, "SHA256SUMS.txt entry for .*ModuleKit"):
+                check()
+        assets.pop()
+        add("SHA256SUMS.txt", manifest)
+        installers["synth"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "installer digest mismatch"):
+            check()
 
     def test_stale_build(self):
         header = self.root / "generated/erra_build_stamp.h"

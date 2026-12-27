@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.4.24",
+    "date": "2026-12-27",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.24",
+    "zh": "乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。",
+    "en": "The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds."
+  },
+  {
     "tag": "v0.4.23-linux-pilot.1",
     "date": "2026-12-26",
     "platform": "Ubuntu 24.04 x86_64",

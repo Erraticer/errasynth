@@ -1,16 +1,18 @@
 # ErraSynth · 更新记录 / Release notes
 
-[中文发行记录](#已发布版本) · [English](#in-development) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+[中文发行记录](#已发布版本) · [English](#windows-0424) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
-## 开发中
+## Windows 0.4.24 更新详情
 
-以下改动已进入开发分支，安装包包含哪些功能请以对应发行说明为准。
+[安装包、源码和校验清单](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) · [构建提交](https://github.com/Erraticer/errasynth/tree/b6a649ddae38c6c2b41b98abea3303d0e19649c3)
 
-- Windows 0.4.24 开发版默认构建独立程序和 VST3。乐器安装时可选装 Sessions 音色库，已有同名音色会保留。旧工程仍需保留原 VST2 插件和目录，安装器不会把工程转成 VST3。 [2497bf0](https://github.com/Erraticer/errasynth/commit/2497bf0604a777162205618e20ca90bb65bd4ad8) · [6d12dbc](https://github.com/Erraticer/errasynth/commit/6d12dbcae47314fec3eab471228dc2390307dd93)
+- Windows 0.4.24 提供独立版与 VST3。乐器安装器默认勾选 Sessions，可取消。全库 1,616 份预设均带 MIDI，沿用原 420 份，新增 1,196 份仍为预览，独立听审尚未全部完成。已有同名文件会保留。FX 不含此库。
+- 保留旧工程依赖的 VST2 插件和原目录。本版不分发 VST2，安装器不会把旧工程转换成 VST3。
+- 离线 ModuleKit 使用从源码重建的 Faust 编译器。Windows 更新检查过滤预发布信息，单独提示本机版本高于正式版的情况。
 - 在 Windows 版 REAPER 写入自动化时，ErraSynth 会拦下有冲突的预设切换、撤销或重做。波表编辑器也会显示提示。结束写入后再执行一次，之前的操作不会自动补做。 [d9b0ec4](https://github.com/Erraticer/errasynth/commit/d9b0ec4378b8a15091fc3f1e60499eca009a01b6) · [c955d1f](https://github.com/Erraticer/errasynth/commit/c955d1f15893380e461f4fab8e446d9752db6284)
 - 选中带 MIDI 乐句的预设，点 PRESETS 底部的 DEMO。切到 OSC 或 FX 时乐句继续播放，可在顶栏停止。改善磁带底噪和延迟尾音下的起播判断。 [23b3ac2](https://github.com/Erraticer/errasynth/commit/23b3ac28707eaf0e0c07435a37c0b5fcea3b8a6a) · [e859cf3](https://github.com/Erraticer/errasynth/commit/e859cf3413ececfaff03bab7b806d1a767642118)
 - 加载时避免重复计算同一波表。Windows 用独立进程建库，索引就绪后响应顶栏的首次切换。 [061cd1b](https://github.com/Erraticer/errasynth/commit/061cd1bbf0ec16c3e39e8302dd2721dcb6b4ca63) · [3fea45e](https://github.com/Erraticer/errasynth/commit/3fea45ea8f2f186188868bd2b6a3c539221524c1) · [509439d](https://github.com/Erraticer/errasynth/commit/509439d1bb51b2d7aee4972f64ac8b74caa074d4)
-- 手动刷新会重新读取音色信息，即使替换文件后大小和时间戳未变。修正 macOS 和 Linux 上大小写不同的预设路径共用缓存的问题。 [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- 手动刷新会重新读取音色信息，即使替换文件后大小和时间戳未变。源码另修正了 macOS 和 Linux 上大小写不同的预设路径共用缓存的问题，现有实验包版本未变。 [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
 - 切换预设、在插件内撤销或重做时，通知相应工程保存改动。修正 REAPER 新建 VST3 自动化包络时读取的参数初值。 [9546a46](https://github.com/Erraticer/errasynth/commit/9546a46e43a0d89da899083961f8062d7eb95169) · [c95a107](https://github.com/Erraticer/errasynth/commit/c95a1071cb057317fb794493abd572562d577b12)
 - 导入皮肤失败时保留编辑内容。从历史记录恢复所选编辑范围，区分继承色与透明色。 [75a3c81](https://github.com/Erraticer/errasynth/commit/75a3c81c8d54ee99aee3af9c3e944504688528ba) · [f9222e4](https://github.com/Erraticer/errasynth/commit/f9222e491468f5f235d90a40f65971538accaeb0)
 - 向指定实例写入前核对实例 ID。使用端口、索引或 ERRA_SYNTH_PORT 的脚本请参阅 [Agent 迁移说明](../AGENT_QUICKSTART_ZH.md)。 [83490c4](https://github.com/Erraticer/errasynth/commit/83490c4e49f3280b3ec54d9a1b6794b6460b3fc8) · [2330612](https://github.com/Erraticer/errasynth/commit/23306125bc2b29c1dc66cf7e52ea8ebb4faa3210)
@@ -21,6 +23,7 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 |
 | --- | --- | --- | --- |
+| [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | 乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。 |
 | [0.4.23-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) | 2026-12-26 | Ubuntu 24.04 x86_64 实验版 | 首个 Linux 实验版，包含独立乐器和 VST3 乐器。已通过虚拟设备测试，真实 DAW、声卡和 XWayland 仍待验证。 [试用与源码构建](../LINUX.md) |
 | [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | 随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。 |
 | [0.4.21](https://github.com/Erraticer/errasynth/releases/tag/v0.4.21) | 2026-12-25 | Windows x64 | 多个实例可共用相同采样的播放缓冲，各自保留音区、裁切和调制设置。 |
@@ -44,15 +47,17 @@
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 |
 
-## In development
+## Windows 0.4.24
 
-These changes are on the development branch. Check the release notes for what is in a download.
+[Installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) · [Build commit](https://github.com/Erraticer/errasynth/tree/b6a649ddae38c6c2b41b98abea3303d0e19649c3)
 
-- Windows 0.4.24 development builds default to Standalone and VST3. The instrument installer offers the Sessions library and keeps existing presets with matching names. Keep the original VST2 plug-in and its folder for older projects. The installer does not convert projects to VST3. [2497bf0](https://github.com/Erraticer/errasynth/commit/2497bf0604a777162205618e20ca90bb65bd4ad8) · [6d12dbc](https://github.com/Erraticer/errasynth/commit/6d12dbcae47314fec3eab471228dc2390307dd93)
+- Windows 0.4.24 ships standalone and VST3 builds. The instrument offers an optional Sessions bank selected by default. All 1,616 presets include MIDI. The original 420 are unchanged and 1,196 additions are previews pending completion of independent listening review. Existing files with matching names are kept. FX omits the bank.
+- Keep older VST2 plug-ins and their paths for existing sessions. The installers do not ship VST2 or convert projects to VST3.
+- The offline ModuleKit uses a Faust compiler rebuilt from source. Windows update checks filter out preview releases and indicate when the local build is newer than the stable release.
 - In REAPER on Windows, ErraSynth blocks conflicting preset changes, undo and redo during automation writes. The wavetable editor also shows the warning. Retry once writing stops. Blocked edits are never queued. [d9b0ec4](https://github.com/Erraticer/errasynth/commit/d9b0ec4378b8a15091fc3f1e60499eca009a01b6) · [c955d1f](https://github.com/Erraticer/errasynth/commit/c955d1f15893380e461f4fab8e446d9752db6284)
 - Click DEMO in PRESETS to hear an embedded phrase. Keep listening in OSC or FX and stop from the top bar. Improved preview handling for tape hiss and delayed echoes. [23b3ac2](https://github.com/Erraticer/errasynth/commit/23b3ac28707eaf0e0c07435a37c0b5fcea3b8a6a) · [e859cf3](https://github.com/Erraticer/errasynth/commit/e859cf3413ececfaff03bab7b806d1a767642118)
 - Avoid duplicate wavetable renders on load. Windows builds the library index in a helper process and remembers the first preset step while the index is loading. [061cd1b](https://github.com/Erraticer/errasynth/commit/061cd1bbf0ec16c3e39e8302dd2721dcb6b4ca63) · [3fea45e](https://github.com/Erraticer/errasynth/commit/3fea45ea8f2f186188868bd2b6a3c539221524c1) · [509439d](https://github.com/Erraticer/errasynth/commit/509439d1bb51b2d7aee4972f64ac8b74caa074d4)
-- Manual refresh rereads metadata even when file size and timestamps match. Preset cache keys on macOS and Linux now preserve path case. [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- Manual refresh rereads metadata even when file size and timestamps match. The source also preserves path case in macOS and Linux preset caches. Those experimental downloads remain at their previous versions. [e05211e](https://github.com/Erraticer/errasynth/commit/e05211ed877e09834d257bedeb6a4239fce0848f) · [a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a) · [813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
 - Notify the owning project when preset changes or plugin undo and redo affect its state. Correct initial parameter values in new REAPER VST3 automation envelopes. [9546a46](https://github.com/Erraticer/errasynth/commit/9546a46e43a0d89da899083961f8062d7eb95169) · [c95a107](https://github.com/Erraticer/errasynth/commit/c95a1071cb057317fb794493abd572562d577b12)
 - Preserve skin edits after a failed import, restore the selected editing scope from history and distinguish inherited colours from transparent ones. [75a3c81](https://github.com/Erraticer/errasynth/commit/75a3c81c8d54ee99aee3af9c3e944504688528ba) · [f9222e4](https://github.com/Erraticer/errasynth/commit/f9222e491468f5f235d90a40f65971538accaeb0)
 - Check the instance ID before targeted writes. For scripts selecting by port, index or ERRA_SYNTH_PORT, see the [CLI and MCP guide](../../tools/README.md). [83490c4](https://github.com/Erraticer/errasynth/commit/83490c4e49f3280b3ec54d9a1b6794b6460b3fc8) · [2330612](https://github.com/Erraticer/errasynth/commit/23306125bc2b29c1dc66cf7e52ea8ebb4faa3210)
@@ -63,6 +68,7 @@ Select a version for its full notes, downloads and source. Dates use UTC.
 
 | Version | Published | Platform | Highlights |
 | --- | --- | --- | --- |
+| [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds. |
 | [0.4.23-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) | 2026-12-26 | Ubuntu 24.04 x86_64 pilot | First Linux pilot with the standalone and VST3 instruments. Virtual device tests passed. Tests with real DAWs, audio hardware and XWayland are still needed. [Quick start and build guide](../LINUX.md) |
 | [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain. |
 | [0.4.21](https://github.com/Erraticer/errasynth/releases/tag/v0.4.21) | 2026-12-25 | Windows x64 | Instances can share playback buffers for identical samples while keeping independent zones, trims and modulation. |

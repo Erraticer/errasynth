@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2026-12-26。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。Linux 实验版按 2026-12-26 的独立发布页核对。",
+  "_comment": "Windows 版本与发布渠道核对于 2026-12-27。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。Linux 实验版按 2026-12-26 的独立发布页核对。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,23 +11,25 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.23",
+    "version": "0.4.24",
     "development_version": "0.4.24",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
-    "category": "software synthesizer (VST3 / VST2 / AU / standalone)",
+    "category": "software synthesizer (VST3 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.24"
   },
 
   "platforms": {
     "windows": {
       "supported": true,
       "versions": "Windows 10 / 11 (x64)",
-      "formats": ["Standalone", "VST3", "VST2"],
+      "formats": ["Standalone", "VST3"],
+      "vst2": false,
+      "legacy_projects": "保留旧工程原用的 VST2 插件及目录。安装器不会将工程自动转换成 VST3。",
       "status": "公开下载",
-      "sessions": {"presets": 420, "embedded_midi": true, "instrument_default": true, "fx_included": false, "preserve_existing": true},
+      "sessions": {"presets": 1616, "existing_presets": 420, "new_preview_presets": 1196, "optional": true, "embedded_midi": true, "instrument_default": true, "fx_included": false, "preserve_existing": true},
       "compatibility_note": "0.4.16 修复了 Windows 10 LTSB 2016 上线程名接口可能导致独立版启动或插件加载失败的问题，尚未在该系统真机验证。"
     },
     "macos": {
@@ -58,7 +60,7 @@
 
   "requirements": {
     "os": "Windows 10/11 x64 正式版，或 Apple Silicon macOS 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
-    "host": "Windows 支持 VST3 和 VST2，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
+    "host": "Windows 0.4.24 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
     "account": false,
     "internet": "手动演奏可离线。在线更新检查、远程模型及远程音频生成需要网络。",
     "ilok": false,
@@ -197,7 +199,7 @@
     "install_admin": "C:\\Program Files\\ErraSynth",
     "install_per_user": "%LOCALAPPDATA%\\Programs\\ErraSynth",
     "vst3": "公共 VST3 目录下的 ErraSynth.vst3（bundle，插件在自己旁边找 Modules\\）",
-    "vst2": "安装时用户指定目录下的 ErraSynth\\ 子目录（留空则不装 VST2）",
+    "vst2": "旧版目录由用户指定。Windows 0.4.24 不分发 VST2。",
     "third_party_libs": {
       "serum1": "文档\\Xfer\\Serum Presets",
       "serum2": "Serum 2 自己的库（S2 Tables 子目录）",
