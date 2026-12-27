@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
-LOCK = 'a87f436758fce56bcd4e49445a074c6f98f6fb2ae27b58d19134f62e6d9db815'
+LOCK = 'e1db089b365dc4034e7f49879335ffbfb937a1965bdd2085c6d80135b4315cba'
 JUCE = '51a8a6d7aeae7326956d747737ccf1575e61e209'
 VITAL = 'errasynth-vital-source-0.4.21'
 WT = 'wasmtime-v49.0.1-x86_64-macos-c-api.tar.xz'

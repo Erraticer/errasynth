@@ -2,7 +2,7 @@
   "version": "0.4.25",
   "base": "031b7a839faa94e7aefbbb4abdac4454ec12d3d8",
   "juce": "51a8a6d7aeae7326956d747737ccf1575e61e209",
-  "tree": "2a3261aaa912a58d701a5a31e2d0e619efe1dcfc",
+  "tree": "493719c6472fab3f1e4ed2e1452a79725afba9f8",
   "source": {
     "JUCE/CMakeLists.txt": "085f9cacce9b258bcf73d66a0515c17e004cbddf99d969296daa687326dc0d9f",
     "JUCE/LICENSE.md": "4f635c4cf805e2c16c439199321a880225e1a1bc708a65bff113efa8000e7ffe",
@@ -3129,7 +3129,7 @@
     "opensynth/Source/Transcribe/TranscribePaths.h": "b0d4ec13acb6f13cdca2946f8274fc61127f9835285812d3ba004a05fdfe569d",
     "opensynth/Source/UndoHistory.h": "0a051a83f1c2ee60f56a54b7936dcd6c6481d14bd97134ee36bfe106b93735e3",
     "opensynth/Source/VoiceCounts.h": "8f0d532e8b0d3a5c6f75236b882ef411b69050cbddfc2edba2fe2ae2d10e382a",
-    "opensynth/Source/Vst3ZoneInput.h": "4f588dc26a92d65465dce778f692f5d4971ec27d8ae9b637589adda3d2751368",
+    "opensynth/Source/Vst3ZoneInput.h": "4464bb64b8d870138e752963464ac3b4b3e0a73c8aca7c1e3b3139749c41f4d9",
     "opensynth/Source/WavetableExport.h": "0cdb5599c848637a5cea4e6e602c1a87dbb76ca6edfa971f5330aab296339a66",
     "opensynth/Source/WavetableFileFormat.h": "ff947038675854c4284dd70db60018aed5a3e65deb857418a4a147e4feddfe57",
     "opensynth/Source/WavetableImport.h": "e5ce1e49d357ef743d1f7c02cadecce79303fcefd8985ed7e84afce9171d80eb",
