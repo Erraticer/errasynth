@@ -43,7 +43,7 @@ def validate(rows, facts):
     prev = date.max
     current = tuple(map(int, facts["version"].split(".")))
     for row in rows:
-        if set(row) != {"tag", "date", "url", "platform", "prerelease", "zh", "en"}:
+        if set(row) - {"details"} != {"tag", "date", "url", "platform", "prerelease", "zh", "en"}:
             raise ValueError("Release archive only accepts published summaries")
         tag = row["tag"]
         match = TAG.fullmatch(tag)
@@ -55,6 +55,14 @@ def validate(rows, facts):
                 or tuple(map(int, match[1].split("."))) > current
                 or not all(isinstance(row[l], str) and row[l].strip() for l in LANGUAGES)):
             raise ValueError(f"Invalid release archive entry {tag!r}")
+        notes = row.get("details", [])
+        if not isinstance(notes, list):
+            raise ValueError("Details must be a list")
+        for note in notes:
+            if (not isinstance(note, dict) or set(note) - {"image"} != set(LANGUAGES)
+                    or not all(isinstance(note[l], str) and note[l].strip() for l in LANGUAGES)
+                    or not re.fullmatch(r"[a-z0-9-]+", note.get("image", "none"))):
+                raise ValueError(f"Invalid release detail in {tag}")
         prev = published
         seen.add(tag)
     if not {facts["release_tag"], facts["mac_prerelease"]["tag"]} <= seen:
@@ -80,10 +88,20 @@ def render(template, rows, origin, language):
         platform = {"windows": "Windows x64", "macos": "macOS · Apple Silicon",
                     "linux": "Ubuntu 24.04 x86_64"}[kind]
         stamp = row["date"]
+        more = []
+        for note in row.get("details", []):
+            more.append(f'<p>{escape(note[language])}</p>')
+            if "image" in note:
+                src = f'/assets/notes/{tag}/{note["image"]}.png'
+                caption = escape(note[language])
+                more.append(f'<a class="screen" href="{src}"><img loading="lazy" '
+                            f'src="{src}" alt="{caption}"></a>')
+        label = "更新详情" if language == "zh" else "Details"
+        body = f'<details><summary>{label}</summary>{"".join(more)}</details>' if more else ""
         entries.append(
             f'<li id="{tag}" data-os="{kind}"><time datetime="{stamp}">{stamp}</time>'
             f'<div><h2><a href="{escape(row["url"])}">{version} <span>{platform}</span>'
-            f' <i aria-hidden="true">↗</i></a></h2><p>{escape(row[language])}</p></div></li>')
+            f' <i aria-hidden="true">↗</i></a></h2><p>{escape(row[language])}</p>{body}</div></li>')
     return Template(template).substitute(
         lang=lang, title=title, switch=other, alt=alt, alt_route=alt_route,
         origin=origin, route=route, download=download, filters=controls,
@@ -95,6 +113,9 @@ def prepare(site, facts):
     rows = json.loads((path / "release-history.json").read_text(encoding="utf8"))
     fields = linux_fields(facts["linux_pilot"], facts["repo_url"])
     live = validate(rows, facts)
+    latest = next(row for row in rows if row["tag"] == facts["release_tag"])
+    for lang in LANGUAGES:
+        fields["HISTORY_" + lang.upper()] = escape(latest[lang])
     template = (path / "_releases.template.html").read_text(encoding="utf8")
     pages = {data[1].strip("/") + "/index.html":
              render(template, rows, facts["site_url"].rstrip("/"), language)

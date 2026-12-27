@@ -1,6 +1,17 @@
 # ErraSynth · 更新记录 / Release notes
 
-[中文发行记录](#已发布版本) · [English](#windows-0424) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+[中文发行记录](#已发布版本) · [English](#windows-0425) · [Downloads](https://github.com/Erraticer/errasynth/releases)
+
+## Windows 0.4.25 更新详情
+
+[安装包、源码和校验清单](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) · [构建提交](https://github.com/Erraticer/errasynth/tree/031b7a839faa94e7aefbbb4abdac4454ec12d3d8)
+
+- 在 ROLL 的 DEMO 页点 Copy to PROJECT…。确认替换会改动当前乐句、循环长度和摇摆。让网格保持焦点，按 Ctrl+Z 撤销，Ctrl+Y 重做。
+- 复制保留音高和力度，音符起止取整到 1/96 拍，沿用工程速度。要保留控制器、弯音和变速，请从 DEMO 导出原始 MIDI。
+- 点 Save preset + MIDI…，在支持硬链接的目录选一个新文件名。打开副本即可听到新乐句。普通 SAVE 仍保留原示范。
+- 松开 PITCH，弯音回中。MOD 会停在当前位置。按住 Shift 可微调 GLIDE。六组包络的 Attack、Decay、Sustain、Release 排在同一行。
+- 修复拖动时撤销、确认框误触快捷键、工程恢复，以及 VST3 乐器的 MPE 动态换区与 CC121 重置。宿主测试包括 REAPER 7.53 x64。
+- 两个 Windows 安装器均未签名，仅提供独立版和 VST3。乐器可选安装 1,616 个 Sessions 音色，默认勾选，含 1,196 个预览音色。FX 不带音色库或 Bridge。旧工程请保留原 VST2 插件。
 
 ## Windows 0.4.24 更新详情
 
@@ -23,6 +34,7 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 |
 | --- | --- | --- | --- |
+| [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | 把 DEMO 复制到钢琴窗里编辑，再连同预设另存。调整键盘双轮、滑音和包络布局，修复工程恢复与 VST3 乐器的 MPE 换区问题。 |
 | [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | 乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。 |
 | [0.4.23-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) | 2026-12-26 | Ubuntu 24.04 x86_64 实验版 | 首个 Linux 实验版，包含独立乐器和 VST3 乐器。已通过虚拟设备测试，真实 DAW、声卡和 XWayland 仍待验证。 [试用与源码构建](../LINUX.md) |
 | [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | 随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。 |
@@ -47,6 +59,17 @@
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 |
 
+## Windows 0.4.25
+
+[Installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) · [Build commit](https://github.com/Erraticer/errasynth/tree/031b7a839faa94e7aefbbb4abdac4454ec12d3d8)
+
+- Choose Copy to PROJECT… in ROLL → DEMO. Confirming replaces the current phrase, loop length and swing. With the grid focused, press Ctrl+Z to undo or Ctrl+Y to redo.
+- Copying keeps pitches and velocities, rounds note timing to 1/96 of a beat and uses the project tempo. Export the original MIDI from DEMO to keep controllers, pitch bends and tempo changes.
+- Choose Save preset + MIDI… and a new name in a folder that supports hard links. Reopen the copy to hear the edited phrase. Regular SAVE keeps the original demo.
+- PITCH springs back on release and MOD stays where you leave it. Hold Shift to fine-tune GLIDE. Attack, Decay, Sustain and Release now share one row on all six envelopes.
+- Fixed undo during drags, unintended shortcuts in confirmation dialogs, project recall, and MPE zone switching and CC121 reset in the VST3 instrument. Host testing included REAPER 7.53 x64.
+- Both Windows installers are unsigned and include standalone and VST3 builds only. The optional Sessions bank is selected by default for the instrument, with 1,616 presets including 1,196 previews. FX omits the bank and Bridge. Keep your original VST2 plug-in for older projects.
+
 ## Windows 0.4.24
 
 [Installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) · [Build commit](https://github.com/Erraticer/errasynth/tree/b6a649ddae38c6c2b41b98abea3303d0e19649c3)
@@ -68,6 +91,7 @@ Select a version for its full notes, downloads and source. Dates use UTC.
 
 | Version | Published | Platform | Highlights |
 | --- | --- | --- | --- |
+| [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | Edit a copy of a DEMO in the piano roll and save it with a new preset. This update refines the wheels, glide and envelope layout, and fixes project recall and MPE zone changes in the VST3 instrument. |
 | [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds. |
 | [0.4.23-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) | 2026-12-26 | Ubuntu 24.04 x86_64 pilot | First Linux pilot with the standalone and VST3 instruments. Virtual device tests passed. Tests with real DAWs, audio hardware and XWayland are still needed. [Quick start and build guide](../LINUX.md) |
 | [0.4.23](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23) | 2026-12-26 | Windows x64 | The instrument ships with 420 MIDI-equipped presets. Tidefold shows three-band dynamics and Tide Teeth shows input and output spectra. Fixes cover multi-instance noise and sustain. |

@@ -10,8 +10,8 @@
 <link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/changelog/">
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/changelog/">
 <link rel="icon" href="/assets/favicon.ico">
-<link rel="stylesheet" href="/assets/releases.css?v=2">
-<script defer src="/assets/releases.js?v=2"></script>
+<link rel="stylesheet" href="/assets/releases.css?v=3">
+<script defer src="/assets/releases.js?v=3"></script>
 </head>
 <body>
 <header><div class="bar">
@@ -25,7 +25,8 @@
     <div id="filters" role="group" aria-label="更新日志" hidden><button type="button" data-platform="all" aria-pressed="true">全部</button><button type="button" data-platform="windows" aria-pressed="false">Windows</button><button type="button" data-platform="macos" aria-pressed="false">macOS</button><button type="button" data-platform="linux" aria-pressed="false">Linux</button></div>
     <small>日期按 UTC 记录</small>
   </div>
-  <ol><li id="v0.4.24" data-os="windows"><time datetime="2026-12-27">2026-12-27</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.24">0.4.24 <span>Windows x64</span> <i aria-hidden="true">↗</i></a></h2><p>乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。</p></div></li>
+  <ol><li id="v0.4.25" data-os="windows"><time datetime="2026-12-27">2026-12-27</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.25">0.4.25 <span>Windows x64</span> <i aria-hidden="true">↗</i></a></h2><p>把 DEMO 复制到钢琴窗里编辑，再连同预设另存。调整键盘双轮、滑音和包络布局，修复工程恢复与 VST3 乐器的 MPE 换区问题。</p><details><summary>更新详情</summary><p>在 ROLL 的 DEMO 页点 Copy to PROJECT…。确认替换会改动当前乐句、循环长度和摇摆。让网格保持焦点，按 Ctrl+Z 撤销，Ctrl+Y 重做。</p><a class="screen" href="/assets/notes/v0.4.25/copy.png"><img loading="lazy" src="/assets/notes/v0.4.25/copy.png" alt="在 ROLL 的 DEMO 页点 Copy to PROJECT…。确认替换会改动当前乐句、循环长度和摇摆。让网格保持焦点，按 Ctrl+Z 撤销，Ctrl+Y 重做。"></a><p>复制保留音高和力度，音符起止取整到 1/96 拍，沿用工程速度。要保留控制器、弯音和变速，请从 DEMO 导出原始 MIDI。</p><p>点 Save preset + MIDI…，在支持硬链接的目录选一个新文件名。打开副本即可听到新乐句。普通 SAVE 仍保留原示范。</p><a class="screen" href="/assets/notes/v0.4.25/save.png"><img loading="lazy" src="/assets/notes/v0.4.25/save.png" alt="点 Save preset + MIDI…，在支持硬链接的目录选一个新文件名。打开副本即可听到新乐句。普通 SAVE 仍保留原示范。"></a><p>松开 PITCH，弯音回中。MOD 会停在当前位置。按住 Shift 可微调 GLIDE。六组包络的 Attack、Decay、Sustain、Release 排在同一行。</p><a class="screen" href="/assets/notes/v0.4.25/env.png"><img loading="lazy" src="/assets/notes/v0.4.25/env.png" alt="松开 PITCH，弯音回中。MOD 会停在当前位置。按住 Shift 可微调 GLIDE。六组包络的 Attack、Decay、Sustain、Release 排在同一行。"></a><p>修复拖动时撤销、确认框误触快捷键、工程恢复，以及 VST3 乐器的 MPE 动态换区与 CC121 重置。宿主测试包括 REAPER 7.53 x64。</p><p>两个 Windows 安装器均未签名，仅提供独立版和 VST3。乐器可选安装 1,616 个 Sessions 音色，默认勾选，含 1,196 个预览音色。FX 不带音色库或 Bridge。旧工程请保留原 VST2 插件。</p></details></div></li>
+<li id="v0.4.24" data-os="windows"><time datetime="2026-12-27">2026-12-27</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.24">0.4.24 <span>Windows x64</span> <i aria-hidden="true">↗</i></a></h2><p>乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。</p></div></li>
 <li id="v0.4.23-linux-pilot.1" data-os="linux"><time datetime="2026-12-26">2026-12-26</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1">0.4.23 Pilot 1 <span>Ubuntu 24.04 x86_64</span> <i aria-hidden="true">↗</i></a></h2><p>首个 Linux 实验版，包含独立乐器和 VST3 乐器。已通过虚拟设备测试，真实 DAW、声卡和 XWayland 仍待验证。</p></div></li>
 <li id="v0.4.23" data-os="windows"><time datetime="2026-12-26">2026-12-26</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.23">0.4.23 <span>Windows x64</span> <i aria-hidden="true">↗</i></a></h2><p>随乐器附 420 个带 MIDI 的预设。Tidefold 加入三段动态显示，Tide Teeth 显示输入和输出频谱。修复多实例杂音与延音踏板问题。</p></div></li>
 <li id="v0.4.21" data-os="windows"><time datetime="2026-12-25">2026-12-25</time><div><h2><a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.21">0.4.21 <span>Windows x64</span> <i aria-hidden="true">↗</i></a></h2><p>多个实例可共用相同采样的播放缓冲，各自保留音区、裁切和调制设置。</p></div></li>

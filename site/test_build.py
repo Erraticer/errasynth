@@ -219,6 +219,19 @@ class LinuxAndChangelogTests(unittest.TestCase):
             for row in self.rows:
                 self.assertEqual(html.count('href="' + row["url"] + '"'), 1)
 
+    def test_release_details(self):
+        import release_pages
+        top = next(r for r in self.rows if r["tag"] == self.facts["release_tag"])
+        for detail in ({"zh": "缺译"}, {"zh": "图", "en": "Image", "image": "../file"}):
+            rows = [dict(r, details=[detail]) if r is top else r for r in self.rows]
+            with self.assertRaises(ValueError):
+                release_pages.validate(rows, self.facts)
+        for row in self.rows:
+            for detail in row.get("details", []):
+                if "image" in detail:
+                    path = self.site / "assets" / "notes" / row["tag"] / (detail["image"] + ".png")
+                    self.assertTrue(path.is_file())
+
     def test_invalid_pilot_and_history(self):
         import release_pages
         for k, v in (("name", "setup.exe"), ("sha256", "bad"), ("commit", "main"),

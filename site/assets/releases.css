@@ -66,3 +66,10 @@ p{margin-top:10px;max-width:74ch;color:#d1cddb;line-height:1.75;text-wrap:pretty
  h2 i{transition:transform .16s}
  h2 a:hover i{transform:translate(2px,-2px);color:var(--mint)}
 }
+
+li>div{min-width:0}
+details{margin-top:12px}
+summary{cursor:pointer;color:var(--mint);font-size:15px;min-height:44px;padding:10px 0}
+.screen{display:block;width:fit-content;max-width:100%;margin:16px 0 24px;cursor:zoom-in}
+.screen img{display:block;max-width:100%;height:auto;border-radius:7px}
+details p{overflow-wrap:anywhere}

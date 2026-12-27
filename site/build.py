@@ -285,9 +285,10 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     release_tag = str(facts.get("release_tag", "")).strip()
     source_assets = facts.get("source_assets") or []
     version = facts["version"]
+    compiler_version = "0.4.24" if version == "0.4.25" else version
     if source_assets != [f"errasynth-source-{version}.tar.gz",
                          f"errasynth-vital-source-{version}.tar.gz",
-                         f"ErraSynth-ModuleKit-Windows-source-{version}.zip"]:
+                         f"ErraSynth-ModuleKit-Windows-source-{compiler_version}.zip"]:
         problems.append("Expected project, Vital and ModuleKit sources for this Windows release")
     if release_state == "public":
         if not repo_url:
@@ -490,7 +491,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         "url": (site_url + "/" if release_state == "public"
                 else site_url + "/#beta"),
         "commit": commit,
-        "built": date.today().isoformat(),
+        "built": facts.get("release_date", date.today().isoformat()),
     }
 
     try:

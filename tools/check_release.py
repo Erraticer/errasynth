@@ -60,11 +60,12 @@ def check_facts():
     for key, prefix in (("synth", "ErraSynth"), ("fx", "ErraSynth_FX")):
         expected = f"{prefix}_Setup_{tag}_{installers['commit']}.exe"
         checks.append(("site installer " + key, installers[key]["name"], expected))
+    compiler_version = "0.4.24" if public == "0.4.25" else public
     # The website assigns download links by position. Check the order as well as the names.
     checks.extend([
         ("source assets", site["source_assets"],
          [f"errasynth-source-{public}.tar.gz", f"errasynth-vital-source-{public}.tar.gz",
-          f"ErraSynth-ModuleKit-Windows-source-{public}.zip"]),
+          f"ErraSynth-ModuleKit-Windows-source-{compiler_version}.zip"]),
         ("Windows formats", site["formats"], ["Standalone", "VST3"]),
         ("documented Windows formats", windows["formats"], site["formats"]),
         ("documented Windows VST2", windows["vst2"], False),

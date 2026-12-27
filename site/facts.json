@@ -2,7 +2,7 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.24",
+  "version": "0.4.25",
   "platforms": "Windows 10 / 11 x64",
   "platforms_unavailable": "",
   "formats": ["Standalone", "VST3"],
@@ -35,30 +35,31 @@
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。公开安装包适用于 Windows x64，未签名。两份 SHA-256 分别对应发布清单中的合成器和 FX 文件。",
 
   "installer_override": {
-    "version": "0.4.24",
-    "commit": "b6a649d",
+    "version": "0.4.25",
+    "commit": "031b7a8",
     "fx": {
-      "name": "ErraSynth_FX_Setup_v0.4.24_b6a649d.exe",
+      "name": "ErraSynth_FX_Setup_v0.4.25_031b7a8.exe",
       "size": "24.5 MB",
-      "bytes": "25,643,964",
-      "sha256": "ff63fc2a9752b184eec848eefd0995309e0627fab196ad2a1a13fc4ded99c319"
+      "bytes": "25,651,416",
+      "sha256": "2fc4a67bf03b1795b84bd32c1e20cf275988f7c09fb339b32348b2339b2a2bc7"
     },
     "synth": {
-      "name": "ErraSynth_Setup_v0.4.24_b6a649d.exe",
+      "name": "ErraSynth_Setup_v0.4.25_031b7a8.exe",
       "size": "88.1 MB",
-      "bytes": "92,352,198",
-      "sha256": "c2bc3c4326b34b4ba28fcff0580ca75c8a26a7b27d3e56a74f9f2a2197fb69f6"
+      "bytes": "92,423,822",
+      "sha256": "2b6d57775086097069ca12389f2f09f9b9ff9372665aaee708883bf61787e9e5"
     }
   },
 
-  "release_tag": "v0.4.24",
+  "release_tag": "v0.4.25",
+  "release_date": "2026-12-27",
   "agent_bridge_version": "1.13.0",
   "source_assets": [
-    "errasynth-source-0.4.24.tar.gz",
-    "errasynth-vital-source-0.4.24.tar.gz",
+    "errasynth-source-0.4.25.tar.gz",
+    "errasynth-vital-source-0.4.25.tar.gz",
     "ErraSynth-ModuleKit-Windows-source-0.4.24.zip"
   ],
-  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
+  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。0.4.25 沿用 ModuleKit 0.4.24 的原始文件名，下载标签仍是 v0.4.25。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
 
   "download_mirrors": [
     "https://hk.gh-proxy.com/"

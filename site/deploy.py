@@ -173,6 +173,7 @@ def stage(root):
                 elif not (url.startswith(("https://", "/#")) or url in (*guides, "/")):
                     return fail(f"unexpected guide link: {url}")
         refs.difference_update(guides)
+        refs = {ref for ref in refs if ref.partition("#")[0] not in guides}
         # The player requests these files only after a visitor selects a sound.
         # List them explicitly to keep local working files out of the release.
         media = "assets/showcase/01/"
