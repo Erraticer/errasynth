@@ -6,7 +6,7 @@
 > **规则**：版本和发布渠道按下方日期核对，其他功能以对应章节的核对日期为准，
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
-> **2026-12-27** Windows 公开版为 **v0.4.24**，当前开发版为 **v0.4.24**。
+> **2026-12-27** Windows 公开版为 **v0.4.24**，当前开发版为 **v0.4.25**。
 > **2026-12-26** 另行发布 [0.4.23 Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)，仅面向 Ubuntu 24.04 x86_64 试用。
 > Windows 0.4.24 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。保留原 420 份，新增 1,196 份为预览音色，独立听审仍在进行。FX 不含音色库。
 > 在 PRESETS 选好音色，点底部 DEMO。切到 OSC 或 FX 可以边听边调，点顶栏停止。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
@@ -34,7 +34,7 @@
 | 项 | 值 | 备注 |
 |---|---|---|
 | 产品名 | ErraSynth | 厂商名 `Erraticer`（插件里显示的作者名） |
-| 版本 | 开发版 **0.4.24** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
+| 版本 | 开发版 **0.4.25** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
 | 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版，Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
