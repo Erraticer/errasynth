@@ -4,6 +4,7 @@
 #include "DemoPlayback.h"
 #include "PresetAssets.h"
 #include "sample_source.h"
+#include "ui/ProjectDemoSave.h"
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -545,6 +546,114 @@ void lifecycle()
     REQUIRE (peak>.001f && !r.p.demoPreviewActive());
     std::puts ("PASS stop, bypass, reprepare, stale, restore, offline isolation");
 }
+void projectSaveSessions()
+{
+    Run r;
+    r.load();
+    osui::ProjectDemoSave box (r.p);
+    box.setVisible (false);
+    box.setSize (1060, 643);
+    auto button = [&] (const char* id) -> juce::Component& {
+        auto* b = dynamic_cast<juce::Button*> (box.findChildWithID (id));
+        REQUIRE (b && b->isVisible() && b->onClick);
+        return *b;
+    };
+    auto drain = [] {
+        bool reached = false;
+        REQUIRE (juce::MessageManager::callAsync ([&] { reached = true; }));
+        for (int n = 0; ! reached && n < 100; ++n)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        REQUIRE (reached);
+    };
+    auto mouse = [] (juce::Component& c) {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 2, 2 },
+                                 juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0,
+                                 &c, &c, now, { 2, 2 }, now, 1, false);
+    };
+    const juce::KeyPress enter (juce::KeyPress::returnKey), esc (juce::KeyPress::escapeKey);
+    const auto choose = "rollProjectSaveChoose", cancel = "rollProjectSaveCancel";
+    bool clean = true;
+    for (auto id : { choose, cancel })
+        for (const juce::String gesture : { "Return", "callAsync", "mouse" })
+        {
+            r.p.setNotePattern (r.p.presetDemo()->pattern);
+            box.open();
+            auto& old = button (id);
+            if (gesture == "Return")
+                REQUIRE (old.keyPressed (enter));
+            else if (gesture == "callAsync")
+                REQUIRE (juce::MessageManager::callAsync (static_cast<juce::Button&> (old).onClick));
+            else
+                old.mouseDown (mouse (old));
+            REQUIRE (box.keyPressed (esc) && ! box.isVisible());
+            box.open();
+            const auto prompt = box.getName();
+            // A stray Choose must be observable without ever opening a native dialog.
+            const auto revision = r.p.notePatternRevision();
+            r.p.setNotePattern ({});
+            REQUIRE (revision != r.p.notePatternRevision());
+            if (gesture == "mouse")
+                button (id).mouseUp (mouse (button (id)));
+            drain();
+            const bool untouched = box.isVisible() && box.getName() == prompt;
+            std::printf ("save reopen %s %s untouched=%d\n", id, gesture.toRawUTF8(), int (untouched));
+            clean &= untouched;
+            if (box.isVisible()) box.mouseDown (mouse (box));
+            REQUIRE (! box.isVisible());
+        }
+    REQUIRE (clean);
+    r.p.setNotePattern (r.p.presetDemo()->pattern);
+    box.open();
+    r.p.setNotePattern ({});
+    REQUIRE (button (choose).keyPressed (enter));
+    drain();
+    REQUIRE (box.getName().contains ("Copy not saved"));
+    auto& close = button (cancel);
+    close.mouseDown (mouse (close));
+    close.mouseUp (mouse (close));
+    REQUIRE (! box.isVisible());
+    box.open();
+    REQUIRE (button (cancel).keyPressed (enter));
+    drain();
+    REQUIRE (! box.isVisible());
+    // A copied action must be inert as soon as the prompt retires. Restoring
+    // visibility alone must never re-authorise it, even before the next open.
+    box.open();
+    auto retired = static_cast<juce::Button&> (button (cancel)).onClick;
+    REQUIRE (box.keyPressed (esc));
+    box.setVisible (true);
+    retired();
+    REQUIRE (box.isVisible());
+    box.setVisible (false);
+    struct Reopen final : juce::ComponentListener
+    {
+        bool opened = false;
+        void componentVisibilityChanged (juce::Component& c) override
+        {
+            if (! opened && ! c.isVisible())
+            {
+                opened = true;
+                static_cast<osui::ProjectDemoSave&> (c).open();
+            }
+        }
+    } listener;
+    box.open();
+    box.addComponentListener (&listener);
+    auto previous = static_cast<juce::Button&> (button (cancel)).onClick;
+    auto& target = button (cancel);
+    target.mouseDown (mouse (target));
+    target.mouseUp (mouse (target));
+    box.removeComponentListener (&listener);
+    previous();
+    drain();
+    REQUIRE (listener.opened && box.isVisible());
+    REQUIRE (button (cancel).keyPressed (enter));
+    drain();
+    REQUIRE (! box.isVisible());
+    std::puts ("PASS retired actions stay invalid across visibility changes and synchronous reopening");
+    std::puts ("PASS PROJECT save sessions, queued Return, posted callbacks, mouse and Escape");
+}
 void projectDemoCopy()
 {
     using Pattern = errasynth::NotePattern;
@@ -791,6 +900,7 @@ int main()
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     {Run r;r.make();r.make(true);}
+    projectSaveSessions();
     projectDemoCopy();
     bool revised=freshSound();
     for (int frame:{0,1,127,128,129,1000,1023}) revised &= takeOverAt(frame,false);

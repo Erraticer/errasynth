@@ -2,6 +2,7 @@
 #include "../PluginProcessor.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
+#include <memory>
 
 namespace osui
 {
@@ -27,22 +28,58 @@ namespace osui
             }
         };
 
+    private:
+        struct Buttons
+        {
+            bool active = true;
+            bool awaitingResult = false;
+            Action choose { juce::String::fromUTF8 ("Choose file…") };
+            juce::TextButton cancel { "Cancel" };
+        };
+
+        template <typename Callback>
+        auto forThisPrompt (Callback callback)
+        {
+            return [safe = juce::Component::SafePointer<ProjectDemoSave> (this),
+                    weak = std::weak_ptr<Buttons> (buttons_), callback] (auto&&... args)
+            {
+                const auto current = weak.lock();
+                if (! current || ! current->active || ! safe || current != safe->buttons_ || ! safe->isVisible()) return;
+                callback (args...);
+                // A visibility listener can synchronously reopen from onClick.
+                // Keep the executing button alive until its dispatch has returned.
+                if (! safe || current != safe->buttons_)
+                    juce::MessageManager::callAsync ([current] { juce::ignoreUnused (current); });
+            };
+        }
+
+    public:
         explicit ProjectDemoSave (ErraSynthAudioProcessor& p) : proc_ (p)
         {
             setComponentID ("rollProjectSavePrompt");
             setWantsKeyboardFocus (true);
-            choose_.setComponentID ("rollProjectSaveChoose");
-            cancel_.setComponentID ("rollProjectSaveCancel");
-            choose_.onClick = [this] { chooseFile(); };
-            cancel_.onClick = [this] { dismiss(); };
-            addAndMakeVisible (choose_);
-            addAndMakeVisible (cancel_);
-            refreshColours();
         }
+
+        ~ProjectDemoSave() override { retire (true); }
 
         void open()
         {
-            if (isVisible()) return;
+            if (isVisible() || ! retire()) return;
+            // Return posts a click to the button itself, not its current onClick.
+            // Retire both targets even when the PROJECT revision hasn't changed.
+            if (buttons_)
+            {
+                removeChildComponent (&buttons_->choose);
+                removeChildComponent (&buttons_->cancel);
+            }
+            buttons_ = std::make_shared<Buttons>();
+            buttons_->choose.setComponentID ("rollProjectSaveChoose");
+            buttons_->cancel.setComponentID ("rollProjectSaveCancel");
+            buttons_->choose.onClick = forThisPrompt ([this] { chooseFile(); });
+            buttons_->cancel.onClick = forThisPrompt ([this] { dismiss(); });
+            addAndMakeVisible (buttons_->choose);
+            addAndMakeVisible (buttons_->cancel);
+            refreshColours();
             revision_ = proc_.notePatternRevision();
             epoch_ = proc_.previewEditEpoch();
             const int count = proc_.notePattern().count;
@@ -59,8 +96,9 @@ namespace osui
 
         void refreshColours()
         {
-            ostheme::skinColour (cancel_, juce::TextButton::buttonColourId, kWidgetBg);
-            ostheme::skinColour (cancel_, juce::TextButton::textColourOffId, kHeadingText);
+            if (! buttons_) return;
+            ostheme::skinColour (buttons_->cancel, juce::TextButton::buttonColourId, kWidgetBg);
+            ostheme::skinColour (buttons_->cancel, juce::TextButton::textColourOffId, kHeadingText);
             repaint();
         }
 
@@ -85,13 +123,14 @@ namespace osui
 
         void resized() override
         {
+            if (! buttons_) return;
             auto row = card().reduced (20, 16).removeFromBottom (30);
-            if (choose_.isVisible())
+            if (buttons_->choose.isVisible())
             {
-                choose_.setBounds (row.removeFromRight (122));
+                buttons_->choose.setBounds (row.removeFromRight (122));
                 row.removeFromRight (8);
             }
-            cancel_.setBounds (row.removeFromRight (84));
+            buttons_->cancel.setBounds (row.removeFromRight (84));
         }
 
         bool keyPressed (const juce::KeyPress& key) override
@@ -109,33 +148,56 @@ namespace osui
         juce::Rectangle<int> card() const
         {
             return getLocalBounds().withSizeKeepingCentre (juce::jmin (476, getWidth() - 16),
-                                                            choose_.isVisible() ? 188 : 166);
+                                                            buttons_ && buttons_->choose.isVisible() ? 188 : 166);
+        }
+
+        // The native picker can pump messages while closing. Invalidate its
+        // callbacks before releasing it, including before member destruction
+        // when Component::SafePointer still points to this component.
+        bool retire (bool destroying = false)
+        {
+            if (retiring_) return false;
+            retiring_ = true;
+            if (buttons_) buttons_->active = false;
+            const juce::Component::SafePointer<ProjectDemoSave> safe (this);
+            auto outgoing = std::move (chooser_);
+            outgoing.reset();
+            if (destroying || ! safe) return false;
+            retiring_ = false;
+            return true;
         }
 
         void dismiss()
         {
-            setVisible (false);
-            chooser_.reset();
+            if (retire()) setVisible (false);
         }
 
         void show (const juce::String& title, const juce::String& message, bool confirm = false)
         {
+            const auto stillCurrent = [safe = juce::Component::SafePointer<ProjectDemoSave> (this),
+                                       group = buttons_] { return group->active && safe && safe->buttons_ == group; };
             title_ = title;
             message_ = message;
             setName (title + ". " + message);
-            choose_.setVisible (confirm);
-            cancel_.setButtonText (confirm ? "Cancel" : "Close");
+            if (! stillCurrent()) return;
+            buttons_->choose.setVisible (confirm);
+            if (! stillCurrent()) return;
+            buttons_->cancel.setButtonText (confirm ? "Cancel" : "Close");
+            if (! stillCurrent()) return;
             resized();
+            if (! stillCurrent()) return;
             setVisible (true);
+            if (! stillCurrent()) return;
             toFront (false);
+            if (! stillCurrent()) return;
             if (isShowing()) grabKeyboardFocus();
-            repaint();
+            if (stillCurrent()) repaint();
         }
 
         void chooseFile()
         {
            #if ! ERRA_FX_ONLY
-            if (chooser_ || ! isVisible() || ! choose_.isVisible()) return;
+            if (chooser_ || ! isVisible() || ! buttons_->choose.isVisible()) return;
             if (revision_ != proc_.notePatternRevision() || epoch_ != proc_.previewEditEpoch())
                 return show ("Copy not saved", "PROJECT or the sound changed. Check both and save again.");
             auto name = juce::File::createLegalFileName (proc_.engine().getPresetName()).trim();
@@ -144,27 +206,31 @@ namespace osui
             if (! dir.isDirectory()) dir = ErraSynthAudioProcessor::erraSynthPresetsDir();
             const auto start = dir.getNonexistentChildFile (name + " Demo", ".errasynth", false);
             chooser_ = std::make_unique<juce::FileChooser> ("Save a new preset with PROJECT MIDI", start, "*.errasynth");
+            buttons_->awaitingResult = true;
             chooser_->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [safe = juce::Component::SafePointer<ProjectDemoSave> (this)] (const juce::FileChooser& fc)
+                forThisPrompt ([this] (const juce::FileChooser& fc)
                 {
-                    if (! safe || ! safe->isVisible() || safe->chooser_.get() != &fc) return;
+                    if (! buttons_->awaitingResult || chooser_.get() != &fc) return;
+                    // Consume once. Keep the chooser until the prompt retires,
+                    // so its teardown cannot dispatch into a live result card.
+                    buttons_->awaitingResult = false;
                     auto file = fc.getResult();
-                    if (file == juce::File()) return safe->dismiss();
+                    if (file == juce::File()) return dismiss();
                     if (file.getFileExtension().isEmpty()) file = file.withFileExtension ("errasynth");
-                    const auto result = safe->proc_.savePresetCopyWithProjectDemo (file, safe->revision_, safe->epoch_);
-                    if (result.failed()) safe->show ("Copy not saved", result.getErrorMessage());
-                    else safe->show ("Preset copy saved", file.getFileName()
-                                     + "\nOpen the copy to play its DEMO. Your current preset and PROJECT are unchanged.");
-                });
+                    const auto result = proc_.savePresetCopyWithProjectDemo (file, revision_, epoch_);
+                    if (result.failed()) show ("Copy not saved", result.getErrorMessage());
+                    else show ("Preset copy saved", file.getFileName()
+                               + "\nOpen the copy to play its DEMO. Your current preset and PROJECT are unchanged.");
+                }));
            #endif
         }
 
         ErraSynthAudioProcessor& proc_;
-        Action choose_ { juce::String::fromUTF8 ("Choose file…") };
-        juce::TextButton cancel_ { "Cancel" };
+        std::shared_ptr<Buttons> buttons_;
         juce::String title_, message_;
         std::uint32_t revision_ = 0;
         std::uint64_t epoch_ = 0;
+        bool retiring_ = false;
         std::unique_ptr<juce::FileChooser> chooser_;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProjectDemoSave)
     };
