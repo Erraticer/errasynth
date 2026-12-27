@@ -10,8 +10,9 @@ function showReleases() {
   const selected = buttons.find(b => b.dataset.platform === hash)?.dataset.platform || 'all'
   for (const b of buttons) b.setAttribute('aria-pressed', b.dataset.platform === selected)
   for (const row of rows) row.hidden = selected !== 'all' && row.dataset.os !== selected
-  other.href = alternate + (selected !== 'all' || rows.some(r => r.id === hash) ? location.hash : '')
-  download.href = '/#' + (selected === 'all' ? 'download' : selected)
+  const entry = rows.find(r => r.id === hash)
+  other.href = alternate + (selected !== 'all' || entry ? location.hash : '')
+  download.href = '/#' + (selected === 'all' ? entry?.dataset.os || 'download' : selected)
 }
 for (const b of buttons) b.onclick = () => {
   const key = b.dataset.platform

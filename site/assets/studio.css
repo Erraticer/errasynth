@@ -169,6 +169,13 @@ nav{gap:20px}
 .bar{gap:20px}
 .gallery article:not([hidden]){grid-template-columns:57% 38%;gap:5%}
 }
+@media(min-width:821px) and (max-width:980px){
+  header .bar{gap:10px;font-size:13px}
+  header .brand{font-size:18px;gap:6px}
+  header .brand img{width:36px}
+  header nav{gap:12px}
+  header .small{padding-inline:10px}
+}
 @media(max-width:820px){
 nav{display:none}
 .bar{height:66px;gap:16px}
@@ -231,6 +238,22 @@ footer .brand{flex-basis:100%}
 #showcase-page{font-size:14px;color:var(--accent)}
 #showcase-page:hover{color:white}
 #sound-player{display:block;min-height:520px}
+@media(pointer:coarse){
+  .lang{gap:0}
+  .lang button{min-width:32px;min-height:44px}
+  header .bar > a[lang]{min-width:32px;justify-content:center}
+  header .bar a,.download-title a,#windows .safety a,.linux-actions a{
+    display:inline-flex;align-items:center;min-height:44px
+  }
+  #platform-tabs a{min-height:44px;padding-block:12px}
+  .channel select{min-height:44px}
+  .mac-guide{padding-block:11px}
+}
+@media(pointer:coarse) and (max-width:380px){
+  header .bar{gap:6px}
+  header .small{padding-inline:7px}
+  header .brand img{width:32px}
+}
 @media(max-width:700px){
   #showcase .heading{margin-bottom:18px}
   #showcase-page{font-size:13px}

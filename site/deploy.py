@@ -108,7 +108,8 @@ def make_zip():
                 full = os.path.join(dp, f)
                 rel = os.path.relpath(full, DIST).replace(os.sep, "/")
                 z.write(full, rel)
-    names = zipfile.ZipFile(ZIP).namelist()
+    with zipfile.ZipFile(ZIP) as archive:
+        names = archive.namelist()
     if "index.html" not in names:
         return fail("zip does not have index.html at its root")
     return ZIP
@@ -123,7 +124,8 @@ def stage(root):
     os.makedirs(DIST, exist_ok=True)
     wipe(DIST)
 
-    html = open(src, encoding="utf-8").read()
+    with open(src, encoding="utf-8") as page_file:
+        html = page_file.read()
 
     # --- 4. nothing unresolved or machine-local -------------------------------
     left = sorted(set(re.findall(r"\{\{[A-Z0-9_]+\}\}", html)))
@@ -147,8 +149,9 @@ def stage(root):
         if re.search(r"\b[0-9a-fA-F]{64}\b", html):
             return fail("the beta page must not contain installer digests")
 
-    open(os.path.join(DIST, "index.html"), "w",
-         encoding="utf-8", newline="\n").write(html)
+    with open(os.path.join(DIST, "index.html"), "w",
+              encoding="utf-8", newline="\n") as index:
+        index.write(html)
 
     # --- 3. assets, referenced ones only ------------------------------------
     refs = set(REF_RE.findall(html))
@@ -211,7 +214,8 @@ def stage(root):
     # gets chopped.  Reading the PNG header keeps this dependency-free.
     if og_rel:
         og_path = os.path.join(DIST, og_rel.replace("/", os.sep))
-        head = open(og_path, "rb").read(24)
+        with open(og_path, "rb") as image:
+            head = image.read(24)
         if head[:8] != b"\x89PNG\r\n\x1a\n":
             return fail(f"og:image is not a PNG: {og_rel}")
         w = int.from_bytes(head[16:20], "big")
@@ -242,10 +246,12 @@ def stage(root):
         return fail("version.json is missing -- build.py writes it beside "
                     "index.html, and the update check cannot work without it")
     try:
-        vdoc = json.load(open(vpath, encoding="utf-8"))
+        with open(vpath, encoding="utf-8") as version_file:
+            vdoc = json.load(version_file)
     except json.JSONDecodeError as exc:
         return fail(f"version.json is not valid JSON: {exc}")
-    facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
+    with open(os.path.join(SITE, "facts.json"), encoding="utf-8") as facts_file:
+        facts = json.load(facts_file)
     if str(vdoc.get("version", "")) != str(facts["version"]):
         return fail(f"version.json says {vdoc.get('version')!r} but facts.json says "
                     f"{facts['version']!r} -- the site would advertise a version "
@@ -307,7 +313,8 @@ def stage(root):
                     "merges rules in file order and `!Header` only detaches a "
                     "header an earlier rule already set (measured 2026-12-13, "
                     "assets/og.png came back with two Cache-Control values)")
-    open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n").write(headers)
+    with open(os.path.join(DIST, "_headers"), "w", encoding="utf-8", newline="\n") as header_file:
+        header_file.write(headers)
 
     # A beta is a small private group, not something to index.  The release
     # page is the opposite: it is the whole point of having a domain.
@@ -322,8 +329,9 @@ def stage(root):
             for route in ("/", *guides):
                 sitemap.write(f"  <url><loc>{origin}{route}</loc></url>\n")
             sitemap.write("</urlset>\n")
-    open(os.path.join(DIST, "robots.txt"), "w",
-         encoding="utf-8", newline="\n").write(robots)
+    with open(os.path.join(DIST, "robots.txt"), "w",
+              encoding="utf-8", newline="\n") as robots_file:
+        robots_file.write(robots)
 
     total = sum(os.path.getsize(os.path.join(dp, f))
                 for dp, _, fs in os.walk(DIST) for f in fs)

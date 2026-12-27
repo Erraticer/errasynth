@@ -56,6 +56,11 @@ p{margin-top:10px;max-width:74ch;color:#d1cddb;line-height:1.75;text-wrap:pretty
  h2 a{position:relative;padding-right:24px}
  h2 i{position:absolute;top:2px;right:1px}
 }
+@media(pointer:coarse){
+ header .bar a,.back{min-height:44px}
+ #language,#download,.back{display:inline-flex;align-items:center;gap:4px}
+ #language{min-width:32px;justify-content:center}
+}
 @media(prefers-reduced-motion:no-preference){
  a,button{transition:color .16s,border-color .16s,background .16s}
  h2 i{transition:transform .16s}

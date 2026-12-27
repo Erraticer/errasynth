@@ -39,6 +39,12 @@ function translate(lang) {
 let language
 try { language = localStorage.getItem('errasynth.lang') } catch {}
 if (!['zh','en'].includes(language)) language = /^zh/i.test(navigator.language) ? 'zh' : 'en'
+// Follow the language of a local guide or changelog for this visit only.
+const fromPage = document.referrer && new URL(document.referrer)
+if (fromPage?.origin === location.origin && performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
+  const route = fromPage.pathname.match(/^\/(zh\/)?(?:guide|changelog)\/$/)
+  if (route) language = route[1] ? 'zh' : 'en'
+}
 translate(language)
 for (const btn of langs) btn.onclick = () => {
   translate(btn.dataset.lang)
@@ -76,11 +82,22 @@ let touch
 gallery.addEventListener('touchstart', e => {
   touch = e.touches.length === 1 ? e.touches[0] : null
 }, {passive:true})
+function horizontalDrag(point) {
+  const dx = point.clientX - touch.clientX
+  const dy = point.clientY - touch.clientY
+  return Math.abs(dx) > 2 * Math.abs(dy) ? dx : 0
+}
+// Keep a horizontal gallery gesture from turning into browser Back.
+gallery.addEventListener('touchmove', e => {
+  if (touch && e.cancelable && e.touches.length === 1 && Math.abs(horizontalDrag(e.touches[0])) > 8) {
+    e.preventDefault()
+  }
+}, {passive:false})
+gallery.addEventListener('touchcancel', () => { touch = null })
 gallery.addEventListener('touchend', e => {
   if (!touch || e.touches.length) return
-  const dx = e.changedTouches[0].clientX - touch.clientX
-  const dy = e.changedTouches[0].clientY - touch.clientY
-  if (Math.abs(dx) > 55 && Math.abs(dx) > 2 * Math.abs(dy)) show(current + (dx < 0 ? 1 : -1))
+  const dx = horizontalDrag(e.changedTouches[0])
+  if (Math.abs(dx) > 55) show(current + (dx < 0 ? 1 : -1))
   touch = null
 }, {passive:true})
 
@@ -137,6 +154,7 @@ function selectPlatform(name) {
   fxLabel.hidden = name !== 'linux'
   fxLink.href = name === 'linux' ? '#windows' : '#download'
 }
+selectPlatform(preference)
 platform.parentElement.hidden = false
 function rememberPlatform(name) {
   preference = name
@@ -145,7 +163,13 @@ function rememberPlatform(name) {
 }
 for (const choice of choices) {
   choice.onclick = e => {
-    if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) rememberPlatform(choice.hash.slice(1))
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+    rememberPlatform(choice.hash.slice(1))
+    // Repeating an anchor skips hashchange and otherwise scrolls past the picker.
+    if (choice.hash === location.hash) {
+      e.preventDefault()
+      reveal()
+    }
   }
 }
 platform.onchange = () => {
@@ -155,7 +179,8 @@ platform.onchange = () => {
 function reveal() {
   const target = document.getElementById(location.hash.slice(1))
   const owner = downloads.find(panel => panel.contains(target))
-  selectPlatform(owner?.id || preference)
+  // Generic anchors such as #download keep the active deep-linked panel.
+  if (owner) selectPlatform(owner.id)
   const detail = target?.closest('details')
   if (detail) detail.open = true
   if (owner && (target === owner || ['mac-beta', 'mac-download', 'linux-pilot', 'linux-download'].includes(target.id))) {
