@@ -163,7 +163,12 @@ function cancelPlayback(){
  $('toggle').removeAttribute('aria-busy')
  rows();progress()
 }
+// On the homepage only, a new play request also cancels pending playback in the other panel.
+function takePlayback(){
+ if(host)document.dispatchEvent(new CustomEvent('erra:preview',{detail:'showcase'}))
+}
 async function play(){
+ takePlayback()
  const ticket=++intent
  const t=tracks[cur],clip=t.ab[side]
  if(run&&!clip.pcm){offset=position();stop();run=false}
@@ -219,6 +224,11 @@ const englishCases=[
  ['Make this heavy bass with the quick hits at the end.','Compare the initial scrape, the drop in pitch and the burst of short hits at the end.']
 ]
 const film=$('film')
+if(host)document.addEventListener('erra:preview',event=>{
+ if(event.detail!=='solo')return
+ if(run||waiting)cancelPlayback()
+ film.pause()
+},options)
 let example=0,variant=0
 function clipURL(i,v){return assets+'case-0'+(i+1)+(v?'b':'a')+'.mp4'}
 cases.forEach(([title],i)=>{
@@ -249,6 +259,7 @@ function cue(which,playNow=true){
  updateClock()
 }
 function playFilm(){
+ takePlayback()
  film.play().catch(e=>{if(e.name!=='AbortError')film.onerror()})
 }
 function updateClock(){

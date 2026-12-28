@@ -1,5 +1,19 @@
 # site/ — 产品网站
 
+## 原厂预设试听
+
+首页 `#showcase` 保留原有对比和复刻。正式站需要在它后面显示 `#listen` 时，请向构建命令传入已核验的独立素材目录。
+
+```powershell
+python -B -X utf8 site/deploy.py --root release --factory-media <素材目录>
+```
+
+把 `<素材目录>` 换成实际路径。目录包含 `manifest.json`、`receipts.json` 和 `audio/`。只上传本次成功生成的 `site/_dist/`。不传素材参数时，构建跳过原厂试听区。素材缺件或有一项摘要不符时，带参数的构建失败。
+
+素材目录放在仓库之外。`factory_media.py` 固定两份输入的 SHA-256，只选清单列出的正式库独奏，逐件校验后生成前端索引、波形和 MP3。前 12 件按清单顺序推荐，其他波形随翻页或选曲加载。音频只在用户要求播放时加载。
+
+更新库时一起核对正式归属、分组数量、清单摘要、收录说明和缓存版本。双语列表的无障碍名称也要同步验证。不要把回执、源文件或音频提交到 Git。
+
 ## 版本档案与界面实拍
 
 [公开版本与更新详情](../docs/release-notes/README.md)和[首版前的开发记录](../docs/release-notes/development.md)由同一批双语数据生成。网页地址为 `/zh/changelog/` 和 `/changelog/`。版本锚点沿用 `#v0.4.25` 的写法。早期开发、发布间的改动和单个提交可分别用 `#early`、`#between`、`#c-61d45b1` 直达。

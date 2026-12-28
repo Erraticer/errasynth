@@ -18,8 +18,11 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="assets/studio.css?v=nav2">
 <script defer src="assets/studio.js?v=nav2"></script>
+<link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
+<script defer src="assets/solo/catalog.js?v=42c52d4b2fe4"></script>
+<script defer src="assets/solo/solo.js?v=sessions1"></script>
 <script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
-<script defer src="assets/showcase/01/player.js?v=home1"></script>
+<script defer src="assets/showcase/01/player.js?v=home2"></script>
 <style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
 </head>
 <body id="top">
@@ -61,12 +64,63 @@
 </section>
 <section class="wrap" id="showcase" aria-labelledby="showcase-title">
   <div class="heading">
-    <h2 id="showcase-title" data-zh="音色试听">Sound demos</h2>
+    <h2 id="showcase-title" data-zh="音色对比">Sound comparisons</h2>
     <a class="more" id="showcase-page" href="/showcase/" data-zh-href="/zh/showcase/" data-zh="独立打开 ↗" target="_blank" rel="noopener">Open player ↗</a>
   </div>
   <div id="sound-player"></div>
   <template id="sounds-en"><!-- sounds-en --></template>
   <template id="sounds-zh"><!-- sounds-zh --></template>
+</section>
+<section id="listen" class="solo wrap" aria-labelledby="solo-heading" hidden>
+  <div class="solo-head">
+    <h2 id="solo-heading" data-zh="原厂预设试听">Factory presets</h2>
+    <p id="solo-intro" data-zh="原厂预设持续增加中。试听 Windows 可选音色库中的 1,616 个预设，含 420 个正式音色和 1,196 个预览音色。">The factory collection keeps growing. Hear all 1,616 presets in the optional Windows library, including 420 regular presets and 1,196 previews.</p>
+    <button id="solo-random" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c6 0 7 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.3-1.5 4.7-3.6m4.6-4.8C15.7 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>
+      <span data-zh="随机听">Shuffle</span>
+    </button>
+  </div>
+  <div class="solo-grid">
+    <div class="solo-deck">
+      <div class="solo-song" aria-live="polite" aria-atomic="true"><h3 id="solo-name"></h3><p id="solo-meta"></p></div>
+      <div class="solo-rail" id="solo-rail">
+        <canvas id="solo-wave" aria-hidden="true"></canvas>
+        <span id="solo-tip" aria-hidden="true" hidden></span>
+        <input id="solo-position" type="range" min="0" max="1000" step="1" value="0" aria-label="Position / 播放位置">
+      </div>
+      <div class="solo-controls">
+        <button type="button" id="solo-previous" aria-label="Previous / 上一个"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h2v14H5zm14 0L8 12l11 7z"/></svg></button>
+        <button type="button" id="solo-play"></button>
+        <button type="button" id="solo-next" aria-label="Next / 下一个"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg></button>
+        <button type="button" id="solo-current" hidden></button>
+        <span class="solo-time"><b id="solo-now">0:00</b> / <span id="solo-end"></span></span>
+      </div>
+      <div id="solo-message" role="status"></div>
+    </div>
+    <div class="solo-browser">
+      <div class="solo-bar">
+        <div class="solo-scope">
+          <button type="button" id="solo-picks" aria-pressed="true" data-zh="推荐">Picks</button>
+          <button type="button" id="solo-all" aria-pressed="false"></button>
+          <input id="solo-search" type="search" aria-label="Search sounds / 搜索音色" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        </div>
+        <div class="solo-tools" hidden>
+          <span id="solo-count" role="status"></span>
+          <select id="solo-style" aria-label="Style / 风格"></select>
+          <select id="solo-type" aria-label="Sound type / 乐器类型"></select>
+          <button id="solo-reset" type="button" hidden data-zh="重置">Reset</button>
+        </div>
+      </div>
+      <div id="solo-items" role="group" aria-label="Factory presets / 原厂预设列表"></div>
+      <p id="solo-empty" role="status" hidden data-zh="没有找到匹配的音色。点「重置」查看全部。">No matching sounds. Reset to see them all.</p>
+      <div class="solo-nav" hidden>
+        <button id="solo-back" type="button" aria-controls="solo-items" data-zh="上一页">Previous</button>
+        <span id="solo-total"></span>
+        <select id="solo-page" aria-label="Page / 翻页" aria-controls="solo-items"></select>
+        <button id="solo-forward" type="button" aria-controls="solo-items" data-zh="下一页">Next</button>
+      </div>
+    </div>
+  </div>
 </section>
 <section class="gallery wrap" id="pages">
   <div class="heading"><h2 data-zh="探索合成器">Inside the synth</h2>

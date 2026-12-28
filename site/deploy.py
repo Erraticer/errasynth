@@ -28,6 +28,7 @@ Exit code 0 = `_dist/` is ready to upload; 1 = something was wrong, nothing kept
 """
 
 import argparse
+from pathlib import Path
 import json
 import os
 import re
@@ -115,7 +116,9 @@ def make_zip():
     return ZIP
 
 
-def stage(root):
+def stage(root, factory_media=None):
+    if factory_media and root != "release":
+        return fail("Factory media is available only for the release page")
     page, label = ROOTS[root]
     src = os.path.join(SITE, page)
     if not os.path.isfile(src):
@@ -126,6 +129,14 @@ def stage(root):
 
     with open(src, encoding="utf-8") as page_file:
         html = page_file.read()
+
+    if root == "release" and not factory_media:
+        # A source-only checkout can still stage the original player. No silent broken links.
+        html = re.sub(r'^<(?:link|script) [^>]*"assets/solo/[^\n]+\n', '', html, flags=re.M)
+        html = re.sub(r'<section id="listen" .*?</section>\s*', '', html, flags=re.S)
+        html = html.replace('data-zh="音色对比">Sound comparisons</h2>', 'data-zh="音色试听">Sound demos</h2>')
+        if "assets/solo/" in html or '<section id="listen"' in html:
+            return fail("Unexpected factory preview markup")
 
     # --- 4. nothing unresolved or machine-local -------------------------------
     left = sorted(set(re.findall(r"\{\{[A-Z0-9_]+\}\}", html)))
@@ -206,6 +217,17 @@ def stage(root):
         refs.add(og_rel)
 
     copied = []
+    if factory_media:
+        import factory_media as library
+        if library.CATALOG not in refs:
+            return fail("Missing factory catalog link")
+        refs.remove(library.CATALOG)
+        try:
+            files = library.stage(factory_media, Path(DIST) / "assets" / "solo")
+        except (OSError, ValueError, KeyError) as exc:
+            wipe(DIST)
+            return fail(f"Factory media rejected: {exc}")
+        copied.extend(p.relative_to(DIST).as_posix() for p in files)
     for ref in sorted(refs):
         path = os.path.join(SITE, ref.replace("/", os.sep))
         if not os.path.isfile(path):
@@ -362,7 +384,9 @@ if __name__ == "__main__":
                     help="which page becomes / (default: beta)")
     ap.add_argument("--no-build", action="store_true",
                     help="skip build.py (only if the HTML is known fresh)")
+    ap.add_argument("--factory-media", type=Path, metavar="DIR",
+                    help="verify and include the approved Sessions previews from DIR")
     a = ap.parse_args()
     if not a.no_build:
         build()
-    sys.exit(stage(a.root))
+    sys.exit(stage(a.root, a.factory_media))
