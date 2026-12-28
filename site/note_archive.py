@@ -66,9 +66,9 @@ def check_downloads(row, match, facts):
         if tuple(map(int, version.split("."))) >= (0, 4, 6):
             expected.append("SHA256SUMS.txt")
         if tuple(map(int, version.split("."))) >= (0, 4, 24):
-            # 0.4.25 and 0.4.26 reuse the *filename* from .24, not the old release URL.
+            # 0.4.25 through 0.4.27 reuse the *filename* from .24, not the old release URL.
             kits = [n for n in names if KIT.fullmatch(n)]
-            if len(kits) != 1 or (tag in ("v0.4.24", "v0.4.25", "v0.4.26")
+            if len(kits) != 1 or (tag in ("v0.4.24", "v0.4.25", "v0.4.26", "v0.4.27")
                                   and kits[0] != "ErraSynth-ModuleKit-Windows-source-0.4.24.zip"):
                 raise ValueError(f"Missing or incorrect ModuleKit for {tag}")
             expected += kits

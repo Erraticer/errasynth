@@ -228,7 +228,7 @@
         <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
         <li><p data-zh="合成器包含 Agent Bridge 和当前用户 Skill 注册，均可取消。FL Studio 建议为所有用户安装，完成后重新扫描 VST3。">You can opt out of the instrument’s Agent Bridge and per-user skill registration. For FL Studio, install for all users and rescan VST3.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
-        <li id="first-demo"><p data-zh="在 PRESETS 选一个带 MIDI 的音色，点底部 DEMO。切到 OSC 或 FX 可以边听边调。弹下琴键，示例停止。">Choose a preset with embedded MIDI in PRESETS and click DEMO at the bottom. Keep listening as you edit OSC or FX. Play a note to stop the demo.</p></li>
+        <li id="first-demo"><p data-zh="在 PRESETS 按住带 DEMO 的音色约 350 毫秒试听，松手停止。点 DEMO 可以边听边切页，弹下琴键即可接管。">In PRESETS, hold a sound with a DEMO for about 350 ms to listen. Release to stop. Click DEMO to listen across pages, or play a note to take over.</p></li>
       </ol>
       <p id="sessions-import"><span data-zh="若已勾选 Sessions 但导入未完成，请用目标账户以普通权限运行安装目录下的">If the selected Sessions library did not import, sign in as the intended user and run this file without elevation from the install folder</span> <samp>Sessions\AddSessions.exe</samp></p>
       <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
@@ -244,6 +244,7 @@
     </details>
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
       <p data-zh="{{HISTORY_ZH}}">{{HISTORY_EN}}</p>
+      <p data-zh="回退请用工程副本。0.4.26 重存会丢失 PROJECT 调制轮数据，请先在新版另存副本并导出 PROJECT MIDI。">Use a copy if you go back to 0.4.26. Saving there drops PROJECT mod-wheel data. Save a separate copy in the newer version and export PROJECT MIDI first.</p>
       <a class="localized" lang="zh-Hans" href="/zh/changelog/#{{RELEASE_TAG}}">更新详情与截图 →</a>
       <a class="localized" lang="en" href="/changelog/#{{RELEASE_TAG}}">Details and screenshots →</a>
     </details>

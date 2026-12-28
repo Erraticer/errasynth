@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.26",
+    "version": "0.4.27",
     "development_version": "0.4.27",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
     "category": "software synthesizer (VST3 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.26"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.27"
   },
 
   "platforms": {
@@ -60,7 +60,7 @@
 
   "requirements": {
     "os": "Windows 10/11 x64 正式版，或 Apple Silicon macOS 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
-    "host": "Windows 0.4.26 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
+    "host": "Windows 0.4.27 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
     "account": false,
     "internet": "手动演奏可离线。在线更新检查、远程模型及远程音频生成需要网络。",
     "ilok": false,
@@ -199,7 +199,7 @@
     "install_admin": "C:\\Program Files\\ErraSynth",
     "install_per_user": "%LOCALAPPDATA%\\Programs\\ErraSynth",
     "vst3": "公共 VST3 目录下的 ErraSynth.vst3（bundle，插件在自己旁边找 Modules\\）",
-    "vst2": "旧版目录由用户指定。Windows 0.4.26 不分发 VST2。",
+    "vst2": "旧版目录由用户指定。Windows 0.4.27 不分发 VST2。",
     "third_party_libs": {
       "serum1": "文档\\Xfer\\Serum Presets",
       "serum2": "Serum 2 自己的库（S2 Tables 子目录）",

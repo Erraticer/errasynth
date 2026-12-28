@@ -1,5 +1,78 @@
 [
   {
+    "tag": "v0.4.27",
+    "date": "2026-12-28",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.27",
+    "build": "0da763db7e4eaf33fa700b2915e424376a274b07",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.27_0da763d.exe",
+        "sha256": "3161b25b47468bc45625134875c0d0e51860bc1e10be533de3b94bc0c7a0fa89",
+        "bytes": 92474166
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.27_0da763d.exe",
+        "sha256": "1df00e7b79d570d27b658728f5d3b6dea678039b3b7ed39436fda1b8836b6b37",
+        "bytes": 25666063
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "sha256": "275d205af4baffedfbd7ef654b30f7cd5dac7fb3d480775ef20fab5266c00fb6",
+        "bytes": 519
+      },
+      {
+        "name": "errasynth-source-0.4.27.tar.gz",
+        "sha256": "62c3afdbc03b5e5cb4bb0156026eb0ae4a92977067e0a691ea020769154cf3a1",
+        "bytes": 7619733
+      },
+      {
+        "name": "errasynth-vital-source-0.4.27.tar.gz",
+        "sha256": "4ccc9a3d300ab04bb8acf4837e2e1c1c33885601aa9c13ef9e4a7f851530e2f7",
+        "bytes": 29126734
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5",
+        "bytes": 3798691
+      }
+    ],
+    "zh": "在 PRESETS 长按试听。把 DEMO 复制到 PROJECT 时，可一并保留调制轮。",
+    "en": "Hold a preset to listen. You can now keep mod-wheel data when copying a DEMO to PROJECT.",
+    "details": [
+      {
+        "zh": "回退到 0.4.26 前，请先在 0.4.27 另存工程副本并导出 PROJECT MIDI。0.4.26 能读取音符，但重存工程会丢失 PROJECT 的调制轮数据。请只用副本回退。",
+        "en": "Before going back to 0.4.26, save a project copy in 0.4.27 and export PROJECT MIDI. Version 0.4.26 reads the notes but drops PROJECT mod-wheel data when you save. Open only the copy in 0.4.26."
+      },
+      {
+        "zh": "在 PRESETS 点按加载音色。按住带 DEMO 的条目约 350 毫秒即可试听，松手停止，音色仍然保留。滚动或按 Esc 可取消。想切到别页边听边调，点 DEMO。",
+        "en": "In PRESETS, click to load a sound. Hold a row with a DEMO for about 350 ms to listen. Release to stop and keep the sound loaded. Scroll or press Esc to cancel. Click DEMO to keep listening across pages."
+      },
+      {
+        "zh": "在 ROLL → DEMO 点 Copy to PROJECT…，可选择「带 CC1 复制」或「仅复制音符」。复制会替换 PROJECT 的乐句、循环和轮控，可以撤销。原始 DEMO 保持不变。",
+        "en": "In ROLL → DEMO, choose Copy to PROJECT… and copy a compatible phrase with CC1 or notes only. This replaces the PROJECT phrase, loop and wheel data. You can undo it. The original DEMO stays intact.",
+        "image": "copy-cc1",
+        "caption": {
+          "zh": "这里选择「带 CC1 复制」，可保留 13 个音符和 220 个调制轮控制点。",
+          "en": "In this example, Copy with CC1 keeps 13 notes and 220 mod-wheel points."
+        }
+      },
+      {
+        "zh": "移动音符时，调制轮控制点留在原来的拍位。PROJECT 使用自己的速度，音符按 1/96 拍取整，不复制变速、弯音或其他控制器。要保留原始时值和速度，请另存 DEMO MIDI。",
+        "en": "Wheel points stay at their original beats when you move notes. PROJECT uses its own tempo and rounds notes to 1/96 of a beat. Tempo changes, pitch bend and other controllers are omitted. Save the original DEMO MIDI to keep its timing and tempo."
+      },
+      {
+        "zh": "导出 PROJECT MIDI 可保留 CC1。用 Save preset + MIDI… 把编辑后的乐句和轮控存进新预设。普通 SAVE 会保留原生预设已有的 DEMO。",
+        "en": "PROJECT MIDI exports keep CC1. Use Save preset + MIDI… to store the edited phrase and its wheel data in a new preset. Regular SAVE keeps the existing DEMO in native presets."
+      },
+      {
+        "zh": "修复列表边缘条目首次长按试听不灵，以及撤销或重新载入后调制轮数据未能正确恢复的问题。新建插件工程仍默认只播放宿主音符。",
+        "en": "Fixed long presses on partially visible rows and restored mod-wheel data after undo or reload. New plug-in projects still play host notes only by default."
+      }
+    ]
+  },
+  {
     "tag": "v0.4.26",
     "date": "2026-12-27",
     "platform": "Windows x64",

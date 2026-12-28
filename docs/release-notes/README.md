@@ -10,6 +10,7 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 | 官网 |
 | --- | --- | --- | --- | --- |
+| [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | 在 PRESETS 长按试听。把 DEMO 复制到 PROJECT 时，可一并保留调制轮。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | 快速重开 PROJECT 的另存窗口时，只响应当前窗口的操作。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.26) |
 | [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | 把 DEMO 复制到钢琴窗里编辑，再连同预设另存。调整键盘双轮、滑音和包络布局，修复工程恢复与 VST3 乐器的 MPE 换区问题。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.25) |
 | [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | 乐器可选安装 1,616 份 Sessions 预设，含 1,196 份新增预览音色。可跨页试听预设自带的 MIDI，改进预设索引、宿主同步和更新提示。Windows 包提供独立版与 VST3。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.24) |
@@ -35,6 +36,17 @@
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | 改进多连接下的控制响应、工具链和预设入口。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.0) |
+
+## Windows 0.4.27 更新详情
+
+[原始附件 · 6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.27) · [构建 0da763d](https://github.com/Erraticer/errasynth/commit/0da763db7e4eaf33fa700b2915e424376a274b07)
+
+- 回退到 0.4.26 前，请先在 0.4.27 另存工程副本并导出 PROJECT MIDI。0.4.26 能读取音符，但重存工程会丢失 PROJECT 的调制轮数据。请只用副本回退。
+- 在 PRESETS 点按加载音色。按住带 DEMO 的条目约 350 毫秒即可试听，松手停止，音色仍然保留。滚动或按 Esc 可取消。想切到别页边听边调，点 DEMO。
+- 在 ROLL → DEMO 点 Copy to PROJECT…，可选择「带 CC1 复制」或「仅复制音符」。复制会替换 PROJECT 的乐句、循环和轮控，可以撤销。原始 DEMO 保持不变。 [这里选择「带 CC1 复制」，可保留 13 个音符和 220 个调制轮控制点。](../../site/assets/notes/v0.4.27/copy-cc1.png)
+- 移动音符时，调制轮控制点留在原来的拍位。PROJECT 使用自己的速度，音符按 1/96 拍取整，不复制变速、弯音或其他控制器。要保留原始时值和速度，请另存 DEMO MIDI。
+- 导出 PROJECT MIDI 可保留 CC1。用 Save preset + MIDI… 把编辑后的乐句和轮控存进新预设。普通 SAVE 会保留原生预设已有的 DEMO。
+- 修复列表边缘条目首次长按试听不灵，以及撤销或重新载入后调制轮数据未能正确恢复的问题。新建插件工程仍默认只播放宿主音符。
 
 ## Windows 0.4.26 更新详情
 
@@ -257,6 +269,7 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 
 | Version | Released | Platform | Highlights | Website |
 | --- | --- | --- | --- | --- |
+| [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | Hold a preset to listen. You can now keep mod-wheel data when copying a DEMO to PROJECT. | [Details](https://errasynth.pages.dev/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | PROJECT now ignores actions from a previous save window after a quick reopen. | [Details](https://errasynth.pages.dev/changelog/#v0.4.26) |
 | [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | Edit a copy of a DEMO in the piano roll and save it with a new preset. This update refines the wheels, glide and envelope layout, and fixes project recall and MPE zone changes in the VST3 instrument. | [Details](https://errasynth.pages.dev/changelog/#v0.4.25) |
 | [0.4.24](https://github.com/Erraticer/errasynth/releases/tag/v0.4.24) | 2026-12-27 | Windows x64 | The instrument offers 1,616 optional Sessions presets, including 1,196 new previews. Audition embedded MIDI across tabs. This release improves preset indexing, host sync and update notices. Windows installers include standalone and VST3 builds. | [Details](https://errasynth.pages.dev/changelog/#v0.4.24) |
@@ -282,6 +295,17 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | Improved control responsiveness with multiple clients, external tools and preset access. | [Details](https://errasynth.pages.dev/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | The installer checks for busy files before writing. | [Details](https://errasynth.pages.dev/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX. | [Details](https://errasynth.pages.dev/changelog/#v0.4.0) |
+
+## Windows 0.4.27
+
+[Original files · 6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) · [Details](https://errasynth.pages.dev/changelog/#v0.4.27) · [Build 0da763d](https://github.com/Erraticer/errasynth/commit/0da763db7e4eaf33fa700b2915e424376a274b07)
+
+- Before going back to 0.4.26, save a project copy in 0.4.27 and export PROJECT MIDI. Version 0.4.26 reads the notes but drops PROJECT mod-wheel data when you save. Open only the copy in 0.4.26.
+- In PRESETS, click to load a sound. Hold a row with a DEMO for about 350 ms to listen. Release to stop and keep the sound loaded. Scroll or press Esc to cancel. Click DEMO to keep listening across pages.
+- In ROLL → DEMO, choose Copy to PROJECT… and copy a compatible phrase with CC1 or notes only. This replaces the PROJECT phrase, loop and wheel data. You can undo it. The original DEMO stays intact. [In this example, Copy with CC1 keeps 13 notes and 220 mod-wheel points.](../../site/assets/notes/v0.4.27/copy-cc1.png)
+- Wheel points stay at their original beats when you move notes. PROJECT uses its own tempo and rounds notes to 1/96 of a beat. Tempo changes, pitch bend and other controllers are omitted. Save the original DEMO MIDI to keep its timing and tempo.
+- PROJECT MIDI exports keep CC1. Use Save preset + MIDI… to store the edited phrase and its wheel data in a new preset. Regular SAVE keeps the existing DEMO in native presets.
+- Fixed long presses on partially visible rows and restored mod-wheel data after undo or reload. New plug-in projects still play host notes only by default.
 
 ## Windows 0.4.26
 

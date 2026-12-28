@@ -20,7 +20,7 @@ separate effects processor for audio tracks.
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | [Windows 0.4.26 installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26). The instrument and FX each offer standalone and VST3 builds. The instrument also offers Agent Bridge and the optional Sessions library. The installers are unsigned. |
+| Windows 10 / 11 x64 | [Windows 0.4.27 installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27). The instrument and FX each offer standalone and VST3 builds. The instrument also offers Agent Bridge and the optional Sessions library. The installers are unsigned. |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
 | Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
@@ -30,17 +30,19 @@ for platform options.
 
 ## Audition a preset
 
-With Sessions installed, select a sound in **PRESETS** and press **DEMO**.
+In **PRESETS**, click to load a sound. Hold a row with a DEMO for about 350 ms to listen. Release to stop and keep the sound loaded. For continuous playback across pages, click **DEMO**.
 Switch to **OSC** or **FX** while it plays. Use the top bar to stop.
-In **ROLL → DEMO**, use **Copy to PROJECT…** to edit a copy. Confirming replaces the current phrase, loop and swing. **Save preset + MIDI…** writes a new preset. Ordinary **SAVE** keeps the original demo.
+In **ROLL → DEMO**, use **Copy to PROJECT…** to edit a copy. For compatible phrases, choose **Copy with CC1** or **Copy notes only**. Either replaces the current phrase, loop, swing and wheel data. PROJECT uses its own tempo and rounds notes to 1/96 of a beat. Wheel points stay at their beat positions when notes move. **Save preset + MIDI…** writes a new preset. Ordinary **SAVE** keeps the original demo.
 
-Each of the 1,616 presets has an embedded MIDI phrase. The 1,196 additions
+**Before using 0.4.26**, save a separate project copy in 0.4.27 and export PROJECT MIDI. Saving in 0.4.26 drops PROJECT mod-wheel points.
+
+Sessions still includes 1,616 presets with embedded MIDI. Of these, 1,196
 are previews and independent listening review is still in progress.
 The instrument installer selects Sessions by default. You can deselect it.
 Existing files with matching names are preserved. The FX installer omits Sessions.
 
 Keep old VST2 plug-ins in their original locations for existing projects.
-Windows 0.4.26 does not ship VST2 or convert projects to VST3.
+Windows 0.4.27 does not ship VST2 or convert projects to VST3.
 
 ## Play a note and soften its attack
 
@@ -106,12 +108,15 @@ Query the connected build for its supported controls and capabilities.
 
 Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)。
 仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
-Windows 0.4.26 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+Windows 0.4.27 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
 
-在 **ROLL → DEMO** 点 **Copy to PROJECT…**。确认后替换当前乐句、循环和摇摆。点 **Save preset + MIDI…** 可将编辑后的乐句另存到新预设，普通 **SAVE** 保留原示范。
+在 **ROLL → DEMO** 点 **Copy to PROJECT…**。兼容乐句可选择「带 CC1 复制」或「仅复制音符」。两者都会替换当前乐句、循环、摇摆和轮控。PROJECT 使用自己的速度，音符按 1/96 拍取整。移动音符不会移动轮控点。点 **Save preset + MIDI…** 可将编辑后的乐句另存到新预设，普通 **SAVE** 保留原示范。
 
-乐器默认勾选 Sessions，可取消安装。全库 1,616 份预设均带 MIDI，保留原 420 份，新增 1,196 份为预览音色，尚未全部完成独立听审。同名文件会保留，FX 不带音色库。
-在 **PRESETS** 选好音色后点 **DEMO**，切到 **OSC** 或 **FX** 边听边调，顶栏可停止播放。
+乐器默认勾选 Sessions，可取消安装。全库 1,616 份预设均带 MIDI，沿用 420 份正式音色和 1,196 份预览音色，预览音色尚未全部完成独立听审。同名文件会保留，FX 不带音色库。
+
+**用 0.4.26 重存工程会丢失 PROJECT 调制轮控制点。** 请先在新版另存工程副本并导出 PROJECT MIDI。
+
+在 **PRESETS** 点按加载音色，按住带示范的条目约 350 毫秒试听。松手停止，音色保持加载。点 **DEMO** 后可切到 **OSC** 或 **FX** 边听边调，顶栏可停止播放。
 
 以下操作以 Windows 为例。
 

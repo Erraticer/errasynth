@@ -285,7 +285,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     release_tag = str(facts.get("release_tag", "")).strip()
     source_assets = facts.get("source_assets") or []
     version = facts["version"]
-    compiler_version = "0.4.24" if version in ("0.4.25", "0.4.26") else version
+    compiler_version = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27") else version
     if source_assets != [f"errasynth-source-{version}.tar.gz",
                          f"errasynth-vital-source-{version}.tar.gz",
                          f"ErraSynth-ModuleKit-Windows-source-{compiler_version}.zip"]:
