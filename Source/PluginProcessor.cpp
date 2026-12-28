@@ -1309,10 +1309,12 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
                                       .upToFirstOccurrenceOf (";", false, false);
             const auto length = pattern.fromFirstOccurrenceOf (";len=", false, false)
                                        .upToFirstOccurrenceOf (";", false, false);
-            if (! pattern.endsWithChar (';') || ! length.containsOnly ("0123456789")
+            bool wheelOk = false;
+            const auto decodedCount = errasynth::NotePattern::fromString (pattern.toStdString(), &wheelOk).count;
+            if (! wheelOk || ! pattern.endsWithChar (';') || ! length.containsOnly ("0123456789")
                 || length.getIntValue() <= 0
                 || count.isEmpty() || ! count.containsOnly ("0123456789")
-                || errasynth::NotePattern::fromString (pattern.toStdString()).count != count.getIntValue())
+                || decodedCount != count.getIntValue())
                 return false;
         }
     }
@@ -3133,7 +3135,10 @@ void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
         ++vital->modulation.notifyEpoch;
         if (vital->getControls().at ("pitch_wheel")->value() != 0.f)
             ++vital->bend.parameterWrites;
-        vital->modulation.external (vital->getControls().at ("mod_wheel")->value());
+        // Refresh the control and retire stale mouse writes. A recalled
+        // value is not an external input taking over the running PROJECT.
+        ++vital->modulation.parameterWrites;
+        vital->modulation.display.store (vital->getControls().at ("mod_wheel")->value());
     }
    #endif
     stopDemoPreview();
@@ -6209,6 +6214,12 @@ juce::Result ErraSynthAudioProcessor::savePresetCopyWithProjectDemo (const juce:
         const auto demo = errasynth::demo::decode (check);
         if (! demo || demo->pattern.count != pattern.count || demo->pattern.length != pattern.length)
             return Result::fail ("This PROJECT cannot be replayed as a DEMO.");
+        if (pattern.wheel.count)
+        {
+            errasynth::PatternWheel checkWheel;
+            if (demo->projectWheel (checkWheel) != PresetDemo::WheelCopy::available || ! (checkWheel == pattern.wheel))
+                return Result::fail ("Could not preserve every PROJECT mod wheel point.");
+        }
         if (! errasynth::demo::Live::bounded (*demo, 8000)) // minimum supported preview rate
             return Result::fail ("Reduce the number of simultaneous or closely spaced DEMO notes.");
 
@@ -7496,6 +7507,7 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
     // No new attacks, MIDI learn or deferred keyboard events. Keep held
     // host voices independent, and let releases elapse behind the mute.
     auto* engine = vital->getEngine();
+    rollWheelManual_.store (false, std::memory_order_relaxed);
     noteSequencer_.retireRoll ([engine] (int pitch) { engine->noteOff (pitch, 0.f, 0, 0); });
     const int frames = buffer.getNumSamples();
     // Use the normal preallocated scratch and keyboard lock so the displayed
@@ -7647,7 +7659,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         const double blockPpq = (double) totalSamples * bpm / 60.0 / rate;
         const bool   playing = hostBpm > 0.0
                                    ? hostPlaying
-                                   : internalRunning_.load (std::memory_order_relaxed);
+                                   : internalRunning_.load (std::memory_order_acquire);
 
         //  Where the pattern is, as opposed to what time it is.
         //
@@ -7701,13 +7713,25 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         // A host clock is not permission to perform a newly authored roll.
         // Standalone retains its explicit local transport.
         if (hostBpm <= 0.0 || legacyMix_.load())
+        {
+           #if ! ERRA_FX_ONLY
+            const auto revision = vital->modulation.revision.load();
+            const bool manual = vital->modulation.touched.load()
+                             || (hostBpm <= 0. && revision != rollWheelStart_.load());
+            noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing, revision, manual,
+                                    playing && ! noteSequencer_.wheel.running && vital->getEngine()->getNumPressedNotes() > 0);
+           #else
             noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing);
+           #endif
+        }
         else
             noteSequencer_.retireRoll ([this] (int pitch) { vital->getEngine()->noteOff (pitch, 0.f, 0, 0); });
     }
 
     const double sampleTime = 1.0 / juce::jmax (1.0, AudioProcessor::getSampleRate());
    #if ! ERRA_FX_ONLY
+    if (rollWheelManual_.load (std::memory_order_relaxed) != noteSequencer_.wheel.yielded)
+        rollWheelManual_.store (noteSequencer_.wheel.yielded, std::memory_order_relaxed);
     const int demoFrames = demoPlayer_->beginLive (*this, events, isNonRealtime(), totalSamples);
     if (auto* chain = getUserModuleChain())
         chain->beginTailProbe (! hostRecording && ! isNonRealtime() && demoFrames == 0);
@@ -7727,9 +7751,19 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         else
        #endif
         {
+           #if ! ERRA_FX_ONLY
+            auto& wheel = noteSequencer_.wheel;
+            const float expression = wheel.lane ? wheel.span (offset, numSamples, vital->modulation.revision.load()) : -1.f;
+           #endif
             vital->getEngine()->correctToTime (lastSecondsTime);
             vital->processMidiChunk (cursor, offset, numSamples);
+           #if ! ERRA_FX_ONLY
+            if (expression >= 0.f) vital::LiveDemoAccess::projectWheel (*vital->getEngine(), expression);
+           #endif
             vital->processAudio (&buffer, numChannels, numSamples, offset);
+           #if ! ERRA_FX_ONLY
+            if (expression >= 0.f) vital::LiveDemoAccess::projectWheel (*vital->getEngine(), -1.f);
+           #endif
         }
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;

@@ -100,6 +100,85 @@ namespace errasynth
         return id;
     }
 
+    // One fixed, ordered, channel-1 expression lane. Store points on the
+    // export clock so intervening notes can be edited without requantising CC1.
+    struct PatternWheel
+    {
+        static constexpr int ppq = 960, capacity = 1024;
+        int count = 0;
+        std::uint32_t points[capacity] {}; // high bits: tick, low seven: value
+
+        int tick (int i) const noexcept { return int (points[i] >> 7); }
+        int value (int i) const noexcept { return int (points[i] & 127u); }
+        bool operator== (const PatternWheel& other) const noexcept
+        {
+            return count == other.count && std::equal (points, points + count, other.points);
+        }
+        bool add (int t, int v) noexcept
+        {
+            if (count >= capacity || t < 0 || t > 256 * ppq || v < 0 || v > 127
+                || (count && t < tick (count - 1))) return false;
+            points[count++] = (std::uint32_t (t) << 7) | std::uint32_t (v);
+            return true;
+        }
+        bool closes (int end) const noexcept
+        {
+            if (! count || tick (count - 1) < end) return true;
+            if (tick (count - 1) != end || tick (0) != 0) return false;
+            // The end marker survives save/export. Rendering is [0,end):
+            // only a matching value at tick zero can stand in for the marker.
+            int first = 0;
+            while (first + 1 < count && tick (first + 1) == 0) ++first;
+            for (int i = count - 1; i >= 0 && tick (i) == end; --i)
+                if (value (i) != value (first)) return false;
+            return true;
+        }
+        // Bound control work even across a very short repeated loop. Equal
+        // timestamps stay in source order. The last value at a sample wins.
+        bool fits (int end) const noexcept
+        {
+            if (! count) return true;
+            if (count < 0 || count > capacity || end <= 0 || ! closes (end)) return false;
+            constexpr int limit = 16;
+            for (int i = 0; i < count; ++i)
+                if (tick ((i + limit) % count) + ((i + limit) / count) * end - tick (i) < 96)
+                    return false;
+            return true;
+        }
+        void append (std::string& out) const
+        {
+            if (! count) return;
+            out += "cc1=" + std::to_string (count);
+            for (int i = 0; i < count; ++i)
+                out += "," + std::to_string (tick (i)) + ":" + std::to_string (value (i));
+            out += ';';
+        }
+        bool read (const std::string& field)
+        {
+            size_t pos = 4;
+            auto number = [&]() -> int
+            {
+                int x = 0;
+                const size_t start = pos;
+                while (pos < field.size() && field[pos] >= '0' && field[pos] <= '9')
+                {
+                    if (pos - start >= 6) return -1;
+                    x = x * 10 + field[pos++] - '0';
+                }
+                return pos == start ? -1 : x;
+            };
+            const int n = number();
+            if (count || n <= 0 || n > capacity) return false;
+            for (int i = 0; i < n; ++i)
+            {
+                if (pos >= field.size() || field[pos++] != ',') return false;
+                const int t = number();
+                if (pos >= field.size() || field[pos++] != ':' || ! add (t, number())) return false;
+            }
+            return pos == field.size();
+        }
+    };
+
     class NotePattern
     {
     public:
@@ -128,6 +207,9 @@ namespace errasynth
         int   count  = 0;                          // how many of notes[] are in use
         int   length = kDefaultSteps * kTicksPerStep;   // pattern length in ticks, 1..kMaxTicks
         float swing  = 0.0f;                        // 0 = straight, 1 = half a step late
+
+        PatternWheel wheel;
+        static constexpr int wheelScale = PatternWheel::ppq / kPpq;
 
         // ---- pure geometry --------------------------------------------------
         static double ticksToPpq (int t) noexcept
@@ -210,6 +292,7 @@ namespace errasynth
         void clear() noexcept
         {
             count = 0;
+            wheel.count = 0;
         }
 
         void reset() noexcept
@@ -368,7 +451,7 @@ namespace errasynth
 
         bool operator== (const NotePattern& o) const noexcept
         {
-            if (count != o.count || clampedLength() != o.clampedLength()
+            if (count != o.count || ! (wheel == o.wheel) || clampedLength() != o.clampedLength()
                 || std::abs (clampedSwing() - o.clampedSwing()) > 1e-6f)
                 return false;
             for (int i = 0; i < count; ++i)
@@ -411,12 +494,14 @@ namespace errasynth
                                n.start, n.pitch, (double) n.velocity, n.length);
                 out += buf;
             }
+            wheel.append (out);
             return out;
         }
 
         // Total: never throws, never leaves the pattern half-written.
-        static NotePattern fromString (const std::string& s)
+        static NotePattern fromString (const std::string& s, bool* wheelOk = nullptr)
         {
+            bool ok = true;
             NotePattern p;
             p.clear();
             p.length = kDefaultSteps * kTicksPerStep;
@@ -461,6 +546,10 @@ namespace errasynth
                 {
                     p.swing = (float) std::strtod (tok.c_str() + 6, nullptr);
                 }
+                else if (tok.compare (0, 4, "cc1=") == 0)
+                {
+                    ok = ok && end != std::string::npos && p.wheel.read (tok);
+                }
                 else if (tok.compare (0, 2, "n=") == 0)
                 {
                     declared = (int) std::strtol (tok.c_str() + 2, nullptr, 10);
@@ -485,6 +574,9 @@ namespace errasynth
             }
 
             p.normalise();
+            ok = ok && p.wheel.fits (p.length * wheelScale);
+            if (! ok) p.wheel.count = 0;
+            if (wheelOk) *wheelOk = ok;
 
             // The declared count is a checksum, not a limit: a file that says
             // n=8 but carries 3 notes is a truncated file, and three notes is

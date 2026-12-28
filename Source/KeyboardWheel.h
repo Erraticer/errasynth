@@ -23,6 +23,7 @@ public:
         if (notifying) return false;
         end();
         if (! bridge || proc.isSuspended()) return false;
+        lane.touched.store (true);
         revision = ++lane.revision;
         parameterWrites = lane.parameterWrites;
         needsCentre = false;
@@ -40,7 +41,10 @@ public:
         bool accepted = false;
         {
             const juce::ScopedLock lock (proc.getCallbackLock());
-            if (lane.revision == revision && ! proc.isSuspended())
+            // A preset replacement invalidates the modulation gesture
+            // without claiming manual control of the PROJECT lane.
+            if (lane.revision == revision && (pitch || lane.parameterWrites == parameterWrites)
+                && ! proc.isSuspended())
             {
                 auto& e = proc.engine();
                 if (pitch)
@@ -79,6 +83,7 @@ public:
         // A nested end must not overtake the in-flight drag notification.
         if (notifying) { endRequested = true; return; }
         active = false;
+        lane.touched.store (false);
         notifying = true;
         if (pitch)
         {

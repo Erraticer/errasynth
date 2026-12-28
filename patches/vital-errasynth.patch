@@ -4606,7 +4606,12 @@
        void createStatusOutput(std::string name, Output* source);
 --- a/src/synthesis/framework/voice_handler.cpp
 +++ b/src/synthesis/framework/voice_handler.cpp
-@@ -213,7 +213,8 @@
+@@ -206,2 +206,3 @@
+-      mono_float mod_wheel = mod_wheel_values_[channel];
++      mono_float mod_wheel = channel == 0 && project_mod_wheel_ >= 0.0f ?
++                             project_mod_wheel_ : mod_wheel_values_[channel];
+       mod_wheel_.trigger_value = utils::maskLoad(mod_wheel_.trigger_value, mod_wheel, mask);
+@@ -213,7 +214,8 @@
        pitch_wheel_percent_.trigger_value = utils::maskLoad(pitch_wheel_percent_.trigger_value,
                                                             pitch_wheel_percent, mask);
  
@@ -4616,7 +4621,7 @@
        local_pitch_bend_.trigger_value = utils::maskLoad(local_pitch_bend_.trigger_value, local_pitch_bend, mask);
      }
    }
-@@ -235,2 +236,6 @@
+@@ -235,2 +237,6 @@
    void VoiceHandler::accumulateOutputs(int num_samples) {
 +    // All Sound Off retires a voice before its kill envelope runs.
 +    // Processing its SIMD sibling later must not mix the retired lane.
@@ -4628,7 +4633,7 @@
 -        dest[i] += source[i];
 +        dest[i] += source[i] & live;
      }
-@@ -456,6 +461,22 @@
+@@ -456,6 +462,22 @@
      }
    }
  
@@ -4651,7 +4656,7 @@
    void VoiceHandler::allSoundsOff() {
      pressed_notes_.clear();
  
-@@ -478,8 +499,3 @@
+@@ -478,8 +500,3 @@
    void VoiceHandler::allNotesOff(int sample, int channel) {
 -    pressed_notes_.clear();
 -
@@ -4661,7 +4666,7 @@
 -    }
 +    allNotesOffRange(sample, channel, channel);
    }
-@@ -487,4 +503,13 @@
+@@ -487,4 +504,13 @@
    void VoiceHandler::allNotesOffRange(int sample, int from_channel, int to_channel) {
 -    pressed_notes_.clear();
 -
@@ -4677,7 +4682,7 @@
 +      pressed_notes_.pop_back();
 +
      for (Voice* voice : active_voices_) {
-@@ -683,2 +708,6 @@
+@@ -683,2 +709,6 @@
        if (voice->state().midi_note == note && voice->state().channel == channel) {
 +        // A late Note Off after CC123 can still find the release tail.
 +        // It must not steal a voice or consume another channel's held key.
@@ -4686,10 +4691,12 @@
          if (sustain_[channel]) {
 --- a/src/synthesis/framework/voice_handler.h
 +++ b/src/synthesis/framework/voice_handler.h
-@@ -246,5 +246,17 @@
+@@ -246,5 +246,19 @@
 
    class VoiceHandler : public SynthModule, public NoteHandler {
 +    friend struct LiveDemoAccess;
++    // Audio thread only. Temporary PROJECT expression, never a MIDI/host write.
++    mono_float project_mod_wheel_ = -1.0f;
      public:
 +      // Offline renders only: keep groups scheduled through the kill ramp.
 +      void beginOfflineKill() {
@@ -4704,7 +4711,7 @@
 +      //  ±24 had no way to say so and every bend came out 24x the master one.
        static constexpr mono_float kLocalPitchBendRange = 48.0f;
 
-@@ -329,6 +341,12 @@
+@@ -329,6 +343,12 @@
          VITAL_ASSERT(channel < kNumMidiChannels && channel >= 0);
          pitch_wheel_values_[channel] = value;
 +        //  OpenSynth fork patch: a member channel's bend belongs to the channel,
@@ -4718,7 +4725,7 @@
 +          if (voice->state().channel == channel)
              voice->setLocalPitchBend(value);
          }
-@@ -343,4 +361,23 @@
+@@ -343,4 +363,23 @@
        }
 
 +      //  OpenSynth fork patch: how many semitones a member channel's bend is
@@ -4742,7 +4749,7 @@
 +
        force_inline Output* voice_event() { return &voice_event_; }
        force_inline Output* retrigger() { return &retrigger_; }
-@@ -467,4 +504,6 @@
+@@ -467,4 +506,6 @@
        mono_float pitch_wheel_values_[kNumMidiChannels];
        mono_float zoned_pitch_wheel_values_[kNumMidiChannels];
 +      //  OpenSynth fork patch: was kLocalPitchBendRange, a constant.

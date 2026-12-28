@@ -72,6 +72,7 @@ public:
         // write. Keep the two invalidation boundaries independent.
         std::atomic<unsigned> parameterWrites { 0 }, notifyEpoch { 0 };
         std::atomic<float> display { 0 };
+        std::atomic<bool> touched { false };
         void external (float raw) { display.store (raw); ++revision; }
     };
     Wheel bend, modulation;
@@ -789,7 +790,15 @@ public:
                                     : internalRunning_.load (std::memory_order_relaxed);
     }
     bool internalRunning() const { return internalRunning_.load (std::memory_order_relaxed); }
-    void setInternalRunning (bool r) { internalRunning_.store (r, std::memory_order_relaxed); }
+    void setInternalRunning (bool r)
+    {
+       #if ! ERRA_FX_ONLY
+        // A physical edit between Play and the first callback must win too.
+        if (r && vital) rollWheelStart_.store (vital->modulation.revision.load());
+       #endif
+        internalRunning_.store (r, std::memory_order_release);
+    }
+    bool projectWheelManual() const noexcept { return rollWheelManual_.load (std::memory_order_relaxed); }
     double internalBpm() const { return internalBpm_; }
     void setInternalBpm (double bpm)
     {
@@ -1643,7 +1652,8 @@ private:
     // a project load, read by the audio thread, hence the atomics.
     double internalBpm_ = 120.0;
     // Missing BPM (including the first block of a host) must not arm playback.
-    std::atomic<bool> internalRunning_ { false };
+    std::atomic<bool> internalRunning_ { false }, rollWheelManual_ { false };
+    std::atomic<unsigned> rollWheelStart_ { 0 };
     // Whether the host transport was rolling the last time processBlock looked,
     // so the grid's playhead and the sequencer agree about "playing".
     std::atomic<bool> hostPlaying_ { false };

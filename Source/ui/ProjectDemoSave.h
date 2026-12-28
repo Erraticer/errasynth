@@ -90,8 +90,10 @@ namespace osui
                       juce::String (count) + (count == 1 ? " PROJECT note" : " PROJECT notes")
                       + " will play as the DEMO in a new .errasynth file.\n"
                         "The copy keeps timing and velocity at one fixed tempo.\n"
-                        "It leaves out controllers and tempo changes.\n"
-                        "Anyone with the copy can export this MIDI.", true);
+                      + (proc_.notePattern().wheel.count
+                          ? "It includes PROJECT CC1 at the original beat positions.\n"
+                          : "It leaves out controllers and tempo changes.\n")
+                      + "Anyone with the copy can export this MIDI.", true);
         }
 
         void refreshColours()

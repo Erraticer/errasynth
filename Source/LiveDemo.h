@@ -138,6 +138,10 @@ struct LiveDemoAccess
         owned = true;
         return true;
     }
+    static void projectWheel (SoundEngine& engine, float value) noexcept
+    {
+        engine.voice_handler_->project_mod_wheel_ = value;
+    }
     static float wheel (SoundEngine& engine, int channel)
     {
         return engine.voice_handler_->mod_wheel_values_[channel];

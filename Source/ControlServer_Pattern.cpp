@@ -65,6 +65,7 @@ namespace
                                     { "velocity", n.velocity },
                                     { "length",   n.length   } });
         }
+        if (p.wheel.count) b["cc1Count"] = p.wheel.count;
         b["notes"] = notes;
         b["data"]  = p.toString();
         return b;
@@ -221,14 +222,20 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
             // defaults rather than "whatever was there".
             errasynth::NotePattern p;
             const FillReport fill = fillFromRequest (request, p);
+            // Preserve expression on note edits. Clear and serialized load
+            // are the explicit whole-pattern replacement paths.
 
             Json b;
-            if (! onMessageThread ([this, &p, &b]
+            bool conflict = false;
+            if (! onMessageThread ([this, &p, &b, &conflict]
                 {
+                    p.wheel = processor.notePattern().wheel;
+                    if (! p.wheel.fits (p.clampedLength() * p.wheelScale)) { conflict = true; return; }
                     processor.setNotePattern (p);
                     b = patternView (processor.notePattern());
                 }))
                 return fail ("pattern set timed out");
+            if (conflict) return fail ("Loop would truncate PROJECT CC1. Clear CC1 first or keep the loop length.");
             b["droppedOver"] = fill.droppedOver;
             b["droppedFull"] = fill.droppedFull;
             return reply (b, envelope);
@@ -245,7 +252,9 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
             if (data.empty())
                 return fail ("load needs 'data'");
 
-            errasynth::NotePattern p = errasynth::NotePattern::fromString (data);
+            bool wheelOk = false;
+            errasynth::NotePattern p = errasynth::NotePattern::fromString (data, &wheelOk);
+            if (! wheelOk) return fail ("Invalid or unsupported PROJECT CC1 data.");
 
             Json b;
             if (! onMessageThread ([this, &p, &b]

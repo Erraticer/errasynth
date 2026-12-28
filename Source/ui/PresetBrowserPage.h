@@ -186,6 +186,7 @@ namespace osui
                                     std::shared_ptr<PresetSelection> selection = std::make_shared<PresetSelection>(),
                                     std::shared_ptr<DemoTransport> transport = {});
 
+        ~PresetBrowserPage() override { if (list_) list_->cancelHold(); }
         void syncFromEngine();
         void setLibraryEditing (bool editing)
         {
@@ -342,7 +343,7 @@ namespace osui
         };
 
         // ---- the list --------------------------------------------------------
-        class List : public juce::Component, public juce::SettableTooltipClient
+        class List : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
         {
         public:
             explicit List (PresetBrowserPage& owner) : owner_ (owner)
@@ -351,9 +352,33 @@ namespace osui
                 setWantsKeyboardFocus (true);
             }
             void clearHover() { hover_ = -1; }
+            void cancelHold();
+            // Once armed, even a scroll away and back between timer ticks cancels.
+            void moved() override { cancelHold(); }
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                if (hold_ && e.source == hold_->source && e.mouseDownTime >= hold_->down) cancelHold();
+            }
+            void mouseDrag (const juce::MouseEvent& e) override
+            {
+                if (hold_ && (e.source != hold_->source || ! isPrimaryClick (e) || e.mods.isAnyModifierKeyDown()
+                              || e.getDistanceFromDragStart() > 5 || e.x < 30 || rowAt (e.getPosition()) != hold_->row))
+                    cancelHold();
+            }
+            void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+            {
+                cancelHold();
+                juce::Component::mouseWheelMove (e, wheel);
+            }
+            void focusLost (FocusChangeType) override { cancelHold(); }
             void focusGained (FocusChangeType) override { owner_.restoreListFocus_ = true; }
             bool keyPressed (const juce::KeyPress& key) override
             {
+                if (hold_ && key == juce::KeyPress::escapeKey)
+                {
+                    cancelHold();
+                    return true;
+                }
                 if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
                 {
                     owner_.step (key == juce::KeyPress::upKey ? -1 : 1);
@@ -368,6 +393,19 @@ namespace osui
             int  rows() const;
         private:
             int rowAt (juce::Point<int> p) const { return p.y / kRowH; }
+            struct Hold
+            {
+                juce::MouseInputSource source;
+                juce::Time down;
+                juce::uint32 started;
+                int row, scroll;
+                juce::File file;
+                std::shared_ptr<const ErraSynthAudioProcessor::PresetDemo> data;
+                std::uint64_t epoch, request;
+                bool playing = false;
+            };
+            std::optional<Hold> hold_;
+            void timerCallback() override;
             PresetBrowserPage& owner_;
             int hover_ = -1;
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (List)
@@ -423,8 +461,8 @@ namespace osui
         void updateEmptyState();
         void toggleRailMode();
         void finishRow (const juce::File&, bool loaded);
-        void loadRow (int row, bool reviewBank = false);
-        void loadFile (const juce::File&, ErraSynthAudioProcessor::BankApproval = {});
+        bool loadRow (int row, bool reviewBank = false);
+        bool loadFile (const juce::File&, ErraSynthAudioProcessor::BankApproval = {});
         void keepLoadedRowVisible();
         void sizeResults();
 
@@ -497,6 +535,64 @@ namespace osui
         bool browseStyles_ = false, restoreListFocus_ = false;
         bool outsideResults_ = false, mixedLibraries_ = false;
         int folderTotal_ = 0;
+        bool groupSessions_ = true;
+        static constexpr char sessionsRoot[] = "ErraSynth Sessions/";
+
+        std::set<juce::String> expandable_, otherNames_;
+
+        // Index paths are relative. Reserve a leading slash for lookalike paths
+        // from external banks, and a trailing slash for a Sessions series.
+        static juce::String folderKey (const Entry& e)
+        {
+            const auto folder = folderOf (e.relPath);
+            if (folder.startsWith (sessionsRoot)
+                && (e.library != "ErraSynth" || ! e.file.hasFileExtension ("errasynth")))
+                return "/" + e.library + "/" + folder;
+            return folder;
+        }
+
+        static juce::String folderPath (const juce::String& key)
+        {
+            return key.startsWithChar ('/') ? key.substring (1) : key;
+        }
+
+        static juce::String seriesKey (const juce::String& folder)
+        {
+            if (! folder.startsWith (sessionsRoot)) return {};
+            const auto split = folder.indexOfChar ((int) sizeof (sessionsRoot) - 1, '/');
+            return split < 0 ? folder + "/" : folder.substring (0, split + 1);
+        }
+
+        juce::String folderLabel (const juce::String& key) const
+        {
+            if (key.startsWithChar ('/'))
+                return folderPath (key).replace ("/ErraSynth Sessions/", " / ");
+            if (! groupSessions_) return key;
+            const auto parent = seriesKey (key);
+            if (parent.isEmpty()) return key;
+            if (key != parent) return key.substring (parent.length());
+            const auto name = leafName (key.dropLastCharacters (1));
+            return otherNames_.count (name.toLowerCase()) ? "Sessions / " + name : name;
+        }
+
+        void toggleSessionGrouping()
+        {
+            groupSessions_ = ! groupSessions_;
+            if (folderFilter_.endsWithChar ('/')) folderFilter_.clear();
+            else if (groupSessions_ && folderFilter_.startsWith (sessionsRoot))
+            {
+                // A flat selection can point directly at a series with no genre folder.
+                const auto parent = folderFilter_ + "/";
+                for (const auto& e : all_)
+                    if ((libraryFilter_.isEmpty() || libraryFilter_ == e.library)
+                        && seriesKey (folderKey (e)) == parent)
+                    {
+                        folderFilter_ = parent;
+                        break;
+                    }
+            }
+            refilter();
+        }
         std::map<juce::String, int> folderCounts_;
         std::shared_ptr<DemoTransport> transport_;
         struct Phrase : juce::Component, juce::SettableTooltipClient
@@ -684,7 +780,7 @@ namespace osui
 
         juce::String query_;              // search_, trimmed
         juce::String libraryFilter_;      // empty = all four roots
-        juce::String folderFilter_;       // empty = every folder
+        juce::String folderFilter_;       // empty = every folder; trailing slash = Sessions series
         juce::String styleFilter_;        // empty = every style; "none" = unlabelled
         juce::String hoverDetail_;        // a full path, while the pointer is on a row
         juce::String statusText_;         // the counts, when the pointer is nowhere
@@ -892,7 +988,7 @@ namespace osui
         styleButton_.setComponentID ("presetStyle");
         options_.setComponentID ("presetOptions");
         libraryButton_.setTooltip ("Filter by library");
-        styleButton_.setTooltip ("Filter by style or switch the sidebar to styles");
+        styleButton_.setTooltip ("Filter by style or browse styles. In Sessions, styles are sound types. Search all folders for a genre.");
         options_.setTooltip ("Duplicates, Serum 2 compatibility and library refresh");
         libraryButton_.onClick = [this] { showLibraryMenu(); };
         styleButton_.onClick = [this] { showStyleMenu(); };
@@ -967,6 +1063,7 @@ namespace osui
 
     inline void PresetBrowserPage::visibilityChanged()
     {
+        if (! isShowing() && list_) list_->cancelHold();
         if (isVisible()) syncDemo();
         //  The scan is 750 ms, so it is paid where a user asked for the page
         //  rather than on a timer. Switching tabs hides and shows the content
@@ -1065,13 +1162,15 @@ namespace osui
     inline void PresetBrowserPage::refilter (bool checkFolder)
     {
         const auto terms = Entry::searchTerms (query_, false);
-        if (list_) list_->clearHover();
+        if (list_) { list_->cancelHold(); list_->clearHover(); }
         hoverDetail_.clear();
         error_.clear();
 
         styles_.clear();
         styleCounts_.clear();
         folderCounts_.clear();
+        expandable_.clear();
+        otherNames_.clear();
         folderTotal_ = 0;
         mixedLibraries_ = false;
         unstyled_ = 0;
@@ -1092,13 +1191,15 @@ namespace osui
             //  the junction's folders beside their originals with nothing in them.
             if (hideDups_ && (size_t) i < dupOf_.size() && dupOf_[(size_t) i] >= 0)
                 continue;
-            if (checkFolder && ! folderExists && folderFilter_.isNotEmpty()
-                && (e.library != kSerum2Library || showsSerum2()) && folderOf (e.relPath) == folderFilter_)
+            const bool checkScope = checkFolder && ! folderExists && folderFilter_.isNotEmpty();
+            const bool hit = matchesSearch (e, terms);
+            if (! hit && ! checkScope) continue;
+            const auto folder = folderKey (e);
+            const auto series = groupSessions_ ? seriesKey (folder) : juce::String();
+            const bool matchesFolder = folderFilter_.isEmpty() || folder == folderFilter_ || series == folderFilter_;
+            if (checkScope && matchesFolder && (e.library != kSerum2Library || showsSerum2()))
                 folderExists = true;
-            if (! matchesSearch (e, terms)) continue;
-
-            const auto folder = folderOf (e.relPath);
-            const bool matchesFolder = folderFilter_.isEmpty() || folder == folderFilter_;
+            if (! hit) continue;
             if (matchesFolder && (e.library != kSerum2Library || showsSerum2()))
             {
                 if (e.styleFrom == Entry::styleNone) ++unstyled_;
@@ -1119,15 +1220,32 @@ namespace osui
                 continue;
             }
 
-            //  The rail is built from the library and the search alone, never
-            //  from the folder that happens to be selected. Built after the
-            //  folder test it would collapse to that one row as soon as a folder
-            //  was picked, leaving no way back except the ALL FOLDERS row.
+            // Keep sibling folders and series visible when narrowing the results.
             ++folderTotal_;
-            if (folder.isNotEmpty() && ++folderCounts_[folder] == 1) folders_.add (folder);
+            if (series.isNotEmpty())
+            {
+                if (++folderCounts_[series] == 1) folders_.add (series);
+                if (folder.length() >= series.length())
+                {
+                    expandable_.insert (series);
+                    if (folderFilter_.startsWith (series) && ++folderCounts_[folder] == 1)
+                        folders_.add (folder);
+                }
+            }
+            else if (folder.isNotEmpty() && ++folderCounts_[folder] == 1)
+            {
+                folders_.add (folder);
+                if (groupSessions_)
+                {
+                    const auto name = folder.startsWithChar ('/')
+                        ? folder.fromFirstOccurrenceOf ("/ErraSynth Sessions/", false, false)
+                                .upToFirstOccurrenceOf ("/", false, false)
+                        : leafName (folder);
+                    otherNames_.insert (name.toLowerCase());
+                }
+            }
 
-            if (folderFilter_.isNotEmpty() && folder != folderFilter_)
-                continue;
+            if (! matchesFolder) continue;
 
             if (! shown_.empty() && all_[(size_t) shown_.front()].library != e.library)
                 mixedLibraries_ = true;
@@ -1147,7 +1265,25 @@ namespace osui
 
         //  Sorted so the rail reads as a table of contents rather than in scan
         //  order, which follows the filesystem.
-        folders_.sort (true);
+        if (groupSessions_ && folders_.size() > 1)
+        {
+            // Sort by the visible top row. A direct bank like Reed belongs
+            // beside Reef; all genre rows travel with their own parent.
+            const auto top = [] (const juce::String& key)
+            {
+                const auto parent = seriesKey (key);
+                return parent.isEmpty() ? key : parent;
+            };
+            std::sort (folders_.begin(), folders_.end(), [this, &top] (const auto& a, const auto& b)
+            {
+                const auto left = top (a), right = top (b);
+                if (left == right) return a.compareIgnoreCase (b) < 0;
+                const int order = folderLabel (left).compareIgnoreCase (folderLabel (right));
+                return order != 0 ? order < 0 : left < right;
+            });
+        }
+        else
+            folders_.sort (true);
         for (const auto& entry : styleCounts_) styles_.add (entry.first);
         if (unstyled_ > 0) styles_.add ("none");
         if (recent_.getToggleState())
@@ -1258,6 +1394,7 @@ namespace osui
     {
         juce::PopupMenu menu;
         menu.addItem (1, "Hide duplicates", true, hideDups_);
+        menu.addItem (7, "Group Sessions by series", true, groupSessions_);
         menu.addItem (2, "Show Serum 2 presets", true, showSerum2_);
         menu.addItem (4, "Partial support. Some sounds may differ.", false);
         if (showsSerum2())
@@ -1275,6 +1412,7 @@ namespace osui
                     safe->setLibraryFilter ({});
                 else safe->refilter (true);
             }
+            if (id == 7) safe->toggleSessionGrouping();
             if (id == 3) safe->refresh_.onClick();
             if (id == 6 && safe->onImport) safe->onImport();
         });
@@ -1575,16 +1713,17 @@ namespace osui
         return loadedIndex_ >= 0 ? &all_[(size_t) loadedIndex_] : nullptr;
     }
 
-    inline void PresetBrowserPage::loadRow (int row, bool reviewBank)
+    inline bool PresetBrowserPage::loadRow (int row, bool reviewBank)
     {
+        if (list_) list_->cancelHold();
         // A row index from the previous root must never select a different file.
         if (editingPaths_ || scannedPaths_ != libraryPaths())
         {
             if (needsRescan()) rescan();
-            return;
+            return false;
         }
         if (row < 0 || row >= (int) shown_.size())
-            return;
+            return false;
 
         //  The one load path, shared with `<`/`>` and the top bar's menu.
         //
@@ -1602,7 +1741,7 @@ namespace osui
         const auto file = all_[(size_t) index].file;
         if (reviewBank && all_[(size_t) index].library == kSerum2Library)
         {
-            if (! proc_.canQueueSerum2 (file)) return;
+            if (! proc_.canQueueSerum2 (file)) return false;
             auto safe = juce::Component::SafePointer<PresetBrowserPage> (this);
             proc_.requestSerum2 (file, {}, {}, [safe, file] (ErraSynthAudioProcessor::BankApproval offer)
             {
@@ -1632,14 +1771,14 @@ namespace osui
                             safe->loadFile (offer->file, offer);
                     }));
             });
-            return;
+            return false;
         }
-        loadFile (file);
+        return loadFile (file);
     }
 
-    inline void PresetBrowserPage::loadFile (const juce::File& file, ErraSynthAudioProcessor::BankApproval approved)
+    inline bool PresetBrowserPage::loadFile (const juce::File& file, ErraSynthAudioProcessor::BankApproval approved)
     {
-        selection_->load (proc_, file, [safe = juce::Component::SafePointer<PresetBrowserPage> (this), file]
+        return selection_->load (proc_, file, [safe = juce::Component::SafePointer<PresetBrowserPage> (this), file]
                           (bool loaded, bool cancelled)
         {
             if (safe && ! cancelled) safe->finishRow (file, loaded);
@@ -1864,8 +2003,11 @@ namespace osui
             const auto& filter = byStyle ? owner_.styleFilter_ : owner_.folderFilter_;
             const auto& entries = byStyle ? owner_.styles_ : owner_.folders_;
             const auto key = isAll ? juce::String() : entries[i - 1];
+            const bool series = ! byStyle && key.endsWithChar ('/');
+            const bool child = ! byStyle && ! series && owner_.groupSessions_ && key.startsWith (sessionsRoot);
             const auto folder = isAll ? juce::String (byStyle ? "ALL STYLES" : "ALL FOLDERS")
-                                      : (byStyle && key == "none" ? juce::String ("No style") : key);
+                              : ! byStyle ? owner_.folderLabel (key)
+                              : key == "none" ? juce::String ("No style") : key;
             const bool selected = filter == key;
 
             juce::Rectangle<int> row (0, i * kRowH, getWidth(), kRowH);
@@ -1893,17 +2035,31 @@ namespace osui
             auto text = row.reduced (8, 0);
             if (! byStyle && ! isAll)
             {
+                if (child) text.removeFromLeft (12);
                 auto icon = text.removeFromLeft (19).toFloat();
                 const float x = icon.getX(), y = icon.getCentreY() - 4.5f;
-                juce::Path folderIcon;
-                folderIcon.startNewSubPath (x, y);
-                folderIcon.lineTo (x + 5, y);
-                folderIcon.lineTo (x + 7, y + 2);
-                folderIcon.lineTo (x + 13, y + 2);
-                folderIcon.lineTo (x + 13, y + 9);
-                folderIcon.lineTo (x, y + 9);
-                folderIcon.closeSubPath();
-                g.strokePath (folderIcon, juce::PathStrokeType (1.0f));
+                if (series && owner_.expandable_.count (key))
+                {
+                    juce::Path arrow;
+                    arrow.startNewSubPath (x + 4, y);
+                    arrow.lineTo (x + 9, y + 4.5f);
+                    arrow.lineTo (x + 4, y + 9);
+                    if (owner_.folderFilter_.startsWith (key))
+                        arrow.applyTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::halfPi, x + 6.5f, y + 4.5f));
+                    g.strokePath (arrow, juce::PathStrokeType (1.6f));
+                }
+                else
+                {
+                    juce::Path folderIcon;
+                    folderIcon.startNewSubPath (x, y);
+                    folderIcon.lineTo (x + 5, y);
+                    folderIcon.lineTo (x + 7, y + 2);
+                    folderIcon.lineTo (x + 13, y + 2);
+                    folderIcon.lineTo (x + 13, y + 9);
+                    folderIcon.lineTo (x, y + 9);
+                    folderIcon.closeSubPath();
+                    g.strokePath (folderIcon, juce::PathStrokeType (1.0f));
+                }
             }
             if (! byStyle || ! isAll)
             {
@@ -1939,8 +2095,16 @@ namespace osui
         if (owner_.browseStyles_)
             owner_.setStyleFilter (i == 0 ? juce::String() : owner_.styles_[i - 1]);
         else
-            owner_.setFolderFilter (i == 0 ? juce::String() : owner_.folders_[i - 1]);
+        {
+            const auto key = i == 0 ? juce::String() : owner_.folders_[i - 1];
+            const int y = owner_.railView_.getViewPositionY();
+            owner_.setFolderFilter (key);
+            // Collapsing the previous branch may have moved the clicked row.
+            if (i > 0)
+                owner_.railView_.setViewPosition (0, y + (owner_.folders_.indexOf (key) + 1 - i) * kRowH);
+        }
         repaint();
+        if (owner_.list_->isShowing()) owner_.list_->grabKeyboardFocus();
     }
 
     inline void PresetBrowserPage::Rail::mouseMove (const juce::MouseEvent& e)
@@ -1963,11 +2127,9 @@ namespace osui
             return;
         }
         const bool onAFolder = (hover_ > 0 && hover_ <= owner_.folders_.size());
-        owner_.setHoverDetail (onAFolder
-                                 ? (owner_.libraryFilter_.isNotEmpty()
-                                      ? owner_.libraryFilter_ + "  /  " + owner_.folders_[hover_ - 1]
-                                      : owner_.folders_[hover_ - 1])
-                                 : juce::String());
+        const auto key = onAFolder ? owner_.folders_[hover_ - 1] : juce::String();
+        owner_.setHoverDetail (onAFolder && owner_.libraryFilter_.isNotEmpty() && ! key.startsWithChar ('/')
+                                 ? owner_.libraryFilter_ + "  /  " + key : folderPath (key));
     }
 
     inline void PresetBrowserPage::Rail::mouseExit (const juce::MouseEvent&)
@@ -2011,7 +2173,7 @@ namespace osui
             if (! owner_.scanned_) message = "Opening the library...";
             else if (owner_.all_.empty()) message = "No presets in the library";
             else if (owner_.folderFilter_.isNotEmpty())
-                message = "No matches in " + elideMiddle (g.getCurrentFont(), owner_.folderFilter_, getWidth() * 0.65f);
+                message = "No matches in " + elideMiddle (g.getCurrentFont(), folderPath (owner_.folderFilter_), getWidth() * 0.65f);
             else if (owner_.recent_.getToggleState() && owner_.recentOrder_.isEmpty()) message = "No recent presets";
             else if (owner_.favoritesOnly_.getToggleState() && owner_.favorites_.empty()) message = "No favorites yet";
             else if (owner_.serum2Hidden_ > 0 && ! owner_.showsSerum2()) message = "Only hidden Serum 2 presets match";
@@ -2130,6 +2292,7 @@ namespace osui
 
     inline void PresetBrowserPage::List::mouseDown (const juce::MouseEvent& e)
     {
+        cancelHold();
         if (! isPrimaryClick (e))
             return;
         const int row = rowAt (e.getPosition());
@@ -2148,7 +2311,65 @@ namespace osui
             else { owner_.error_.clear(); owner_.detail_->repaint(); repaint(); }
             return;
         }
-        owner_.loadRow (row, e.mods.isShiftDown());
+        const auto started = juce::Time::getMillisecondCounter();
+        const auto file = owner_.all_[(size_t) owner_.shown_[(size_t) row]].file;
+        const int pressY = e.y - owner_.listView_.getViewPositionY();
+        const bool eligible = ! e.mods.isAnyModifierKeyDown() && ! owner_.proc_.canQueueSerum2 (file);
+        juce::Component::SafePointer<List> safe (this);
+        if (! owner_.loadRow (row, e.mods.isShiftDown()) || ! safe || ! eligible) return;
+
+        // finishRow may have revealed a clipped row. Anchor the hold to
+        // the settled viewport only if the press still hits the same row.
+        const int scroll = owner_.listView_.getViewPositionY();
+        if ((pressY + scroll) / kRowH != row) return;
+
+        // Arm only after synchronous import succeeded. A failed or queued bank
+        // must never inherit the previous preset's demo.
+        const auto data = owner_.proc_.presetDemo();
+        if (! data || owner_.proc_.demoPreviewActive() || ! isShowing()) return;
+        hold_.emplace (Hold { e.source, e.mouseDownTime, started, row, scroll, file, data,
+                              owner_.proc_.previewEditEpoch(), owner_.transport_->requestId() });
+        startTimer (20);
+    }
+
+    inline void PresetBrowserPage::List::cancelHold()
+    {
+        if (! hold_) return;
+        stopTimer();
+        const bool ours = hold_->playing && hold_->request == owner_.transport_->requestId();
+        hold_.reset();
+        // An expired retry already stopped. Preserve its status in the footer.
+        if (ours && owner_.proc_.demoPreviewActive()) owner_.transport_->stop (true);
+    }
+
+    inline void PresetBrowserPage::List::timerCallback()
+    {
+        if (! hold_) return;
+        auto& h = *hold_;
+        const auto mods = h.source.getCurrentModifiers();
+        if (! isShowing() || isCurrentlyBlockedByAnotherModalComponent()
+            || ! h.source.isDragging() || h.source.getComponentUnderMouse() != this
+            || mods.withOnlyMouseButtons().getRawFlags() != juce::ModifierKeys::leftButtonModifier
+            || mods.isAnyModifierKeyDown() || owner_.editingPaths_
+            || owner_.listView_.getViewPositionY() != h.scroll || h.row >= rows()
+            || owner_.loadedIndex_ != owner_.shown_[(size_t) h.row]
+            || owner_.all_[(size_t) owner_.loadedIndex_].file != h.file
+            || owner_.proc_.presetDemo() != h.data || owner_.proc_.previewEditEpoch() != h.epoch
+            || owner_.transport_->requestId() != h.request)
+            return cancelHold();
+
+        if (h.playing)
+        {
+            if (! owner_.proc_.demoPreviewActive()) cancelHold();
+            return;
+        }
+        if (owner_.proc_.demoPreviewActive()) return cancelHold();
+        if (juce::Time::getMillisecondCounter() - h.started < 350) return;
+        owner_.transport_->toggle (h.data);
+        h.request = owner_.transport_->requestId();
+        h.playing = owner_.transport_->requestedHere();
+        if (! h.playing) cancelHold();
+        owner_.syncDemo();
     }
 
     inline void PresetBrowserPage::List::mouseMove (const juce::MouseEvent& e)
@@ -2164,7 +2385,7 @@ namespace osui
             : owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].name
                 + (owner_.all_[(size_t) owner_.shown_[(size_t) hover_]].library == kSerum2Library
                     ? "\nClick to load. Shift-click to check larger sample banks."
-                    : "\nClick to load. Use Up and Down to step through results."));
+                    : "\nClick to load. Hold to hear the demo if available. Use Up and Down to step through results."));
         setMouseCursor (hover_ >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         //  What is under the pointer, in full, on the foot line. The row cannot
         //  show it: the folder column is 466px against a 122 character worst case

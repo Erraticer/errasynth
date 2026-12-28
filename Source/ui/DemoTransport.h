@@ -19,6 +19,7 @@ namespace osui
             if (proc_.demoPreviewActive()) { stop (true); return; }
             if (! data || data != proc_.presetDemo()) return;
             stopTimer();
+            ++requestId_;
             data_ = std::move (data);
             ticket_.reset();
             error_.clear();
@@ -27,12 +28,16 @@ namespace osui
             attempt();
         }
 
+        // A release belongs only to the request made by that gesture.
+        // Retries keep the same identity, even when the same SMF is replayed.
+        std::uint64_t requestId() const { return requestId_; }
         bool requestedHere() const { return requested_; }
 
         void stop (bool manual = false)
         {
             stopTimer();
             ticket_.reset();
+            ++requestId_;
             requested_ = false;
             data_.reset();
             error_.clear();
@@ -94,6 +99,7 @@ namespace osui
         juce::String error_;
         juce::uint32 clickedAt_ = 0;
         bool requested_ = false;
+        std::uint64_t requestId_ = 0;
         int retries_ = 0;
     };
 

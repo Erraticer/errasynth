@@ -56,24 +56,64 @@ namespace errasynth
     // ========================================================================
     // A preset DEMO needs an explicit tempo. Ordinary MIDI exports continue
     // to leave that decision to the receiving host.
-    inline bool writePatternMidiStream (const NotePattern& pat, juce::OutputStream& stream, int micros = 0)
+    inline bool writePatternMidiStream (const NotePattern& pat, juce::OutputStream& stream, int micros = 0,
+                                        juce::String* whyNot = nullptr)
     {
-        constexpr int tpq = 960;
+        constexpr int tpq = PatternWheel::ppq;
+        auto refuse = [whyNot] (const char* reason)
+        {
+            if (whyNot) *whyNot = reason;
+            return false;
+        };
+        // PROJECT can sustain across the wrap. A one-pass file cannot do
+        // that without changing its length or losing the release. Keep the
+        // original performance and let the user choose the edit instead.
+        const int end = pat.clampedLength();
+        if (! pat.wheel.fits (end * NotePattern::wheelScale))
+            return refuse ("Check the PROJECT CC1 points against the loop.");
+        if (pat.count < 1 || pat.count > pat.kMaxNotes || ! std::isfinite (pat.swing))
+            return refuse ("Check the PROJECT notes and swing.");
+        const Note* ordered[NotePattern::kMaxNotes];
+        for (int i = 0; i < pat.count; ++i)
+        {
+            const auto& n = pat.notes[i];
+            if (n.start < 0 || n.start >= end || n.length < 1 || n.length > end || pat.noteEndTicks (n) > end)
+                return refuse ("Shorten notes or extend the loop (including swing).");
+            if (n.pitch < 0 || n.pitch > 127 || ! std::isfinite (n.velocity)
+                || n.velocity < 0.f || n.velocity > 1.f || ! juce::MidiMessage::noteOn (1, n.pitch, n.velocity).isNoteOn())
+                return refuse ("Check pitches and raise any zero MIDI velocities.");
+            ordered[i] = &n;
+        }
+        // The editor stores insertion order. An earlier note's Off must
+        // precede a retrigger at the same tick, including a reverse edit.
+        std::stable_sort (ordered, ordered + pat.count, [&pat] (const Note* a, const Note* b) {
+            return pat.noteStartTicks (*a) < pat.noteStartTicks (*b);
+        });
+        int ends[128] {};
+        for (int i = 0; i < pat.count; ++i)
+        {
+            const Note& n = *ordered[i];
+            if (pat.noteStartTicks (n) < ends[n.pitch])
+                return refuse ("Separate overlapping notes of the same pitch in PROJECT.");
+            ends[n.pitch] = pat.noteEndTicks (n);
+        }
         static_assert (tpq % NotePattern::kPpq == 0,
                        "the .mid resolution must be a whole multiple of the pattern's");
         constexpr int kMidiPerTick = tpq / NotePattern::kPpq;   // 960 / 96 = 10
 
         juce::MidiMessageSequence seq;
         if (micros > 0) seq.addEvent (juce::MidiMessage::tempoMetaEvent (micros));
+        for (int i = 0; i < pat.wheel.count; ++i)
+            seq.addEvent (juce::MidiMessage::controllerEvent (1, 1, pat.wheel.value (i)), pat.wheel.tick (i));
         for (int i = 0; i < pat.count; ++i)
         {
-            const Note& n = pat.notes[i];
+            const Note& n = *ordered[i];
             seq.addEvent (juce::MidiMessage::noteOn  (1, n.pitch, n.velocity),
                           (double) (pat.noteStartTicks (n) * kMidiPerTick));
             seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch),
                           (double) (pat.noteEndTicks (n) * kMidiPerTick));
         }
-        seq.updateMatchedPairs();
+        // Equal timestamps preserve insertion order. EOT is always last.
         seq.addEvent (juce::MidiMessage::endOfTrack(),
                       (double) (pat.clampedLength() * kMidiPerTick));
 
@@ -94,7 +134,8 @@ namespace errasynth
         juce::TemporaryFile temp (out);
         if (auto os = std::unique_ptr<juce::FileOutputStream> (temp.getFile().createOutputStream()))
         {
-            const bool wrote = writePatternMidiStream (pat, *os);
+            whyNot.clear();
+            const bool wrote = writePatternMidiStream (pat, *os, 0, &whyNot);
             os->flush();
 
             // The stream has to go before the swap. Windows will not rename a
@@ -102,9 +143,11 @@ namespace errasynth
             // overwriteTargetFileWithTemporary() fail - and the failure looks
             // like "the MIDI writer refused", which is not what happened. This
             // is the reset() in JUCE's own example (juce_TemporaryFile.h:59).
+            const bool flushed = os->getStatus().wasOk();
             os.reset();
+            if (! wrote && whyNot.isNotEmpty()) return false;
 
-            if (wrote && temp.overwriteTargetFileWithTemporary())
+            if (wrote && flushed && temp.overwriteTargetFileWithTemporary())
                 return true;
         }
 
@@ -124,11 +167,89 @@ namespace errasynth
     class NoteSequencer
     {
     public:
+        // Audio-thread cursor over the same immutable snapshot as the notes.
+        // No CC is inserted in the MIDI stream: doing so would trigger learn,
+        // change the physical wheel and post a message for every point.
+        struct WheelCursor
+        {
+            static constexpr double tickSlack = 1.e-8;
+            const PatternWheel* lane = nullptr;
+            double start = 0, period = 0, perSample = 0;
+            unsigned revision = 0;
+            bool running = false, yielded = false;
+
+            void reset() noexcept { lane = nullptr; running = yielded = false; }
+
+            void begin (const NotePattern& pat, const juce::MidiBuffer& input,
+                        double ppq, double step, unsigned rev, bool touching, bool busy) noexcept
+            {
+                lane = nullptr;
+                // Clearing only CC1 does not release PROJECT notes. Until
+                // transport stops keep tracking real takeovers, so undo
+                // cannot mistake our own held note for an external one.
+                if (! pat.wheel.count && ! running) return;
+                if (! running)
+                {
+                    revision = rev;
+                    yielded = busy;
+                    running = true;
+                }
+                if (touching || rev != revision) yielded = true;
+                if (yielded) return;
+                // Only real input is present here. Give an incoming performance
+                // the whole block, including an attack on its last sample.
+                for (const auto m : input)
+                {
+                    if (m.numBytes < 3) continue;
+                    const auto status = m.data[0] & 0xf0;
+                    if ((status == 0x90 && m.data[2])
+                        || (status == 0xb0 && (m.data[1] == 1 || m.data[1] == 121)))
+                    {
+                        yielded = true;
+                        return;
+                    }
+                }
+                if (! pat.wheel.count) return;
+                period = pat.clampedLength() * NotePattern::wheelScale;
+                perSample = step * PatternWheel::ppq;
+                start = std::fmod (ppq, pat.patternLengthPpq()) * PatternWheel::ppq;
+                if (std::isfinite (start) && perSample > 0 && std::isfinite (perSample))
+                    lane = &pat.wheel;
+            }
+
+            // Chase the last point on seek. Before the first point of *each*
+            // iteration use the untouched external wheel, never the last loop.
+            float span (int offset, int& frames, unsigned rev) noexcept
+            {
+                if (! lane || revision != rev)
+                {
+                    if (lane) yielded = true;
+                    lane = nullptr;
+                    return -1.f;
+                }
+                double now = std::fmod (start + offset * perSample + tickSlack, period);
+                if (now < 0.) now += period;
+                int lo = 0, hi = lane->count;
+                while (lo < hi)
+                {
+                    const int mid = (lo + hi) / 2;
+                    if (lane->tick (mid) <= now) lo = mid + 1;
+                    else hi = mid;
+                }
+                const double next = lo == lane->count ? period : double (lane->tick (lo));
+                const double until = (next - now) / perSample;
+                if (until < frames) frames = std::max (1, int (std::ceil (until)));
+                return lo ? lane->value (lo - 1) / 127.f : -1.f;
+            }
+        };
+        WheelCursor wheel;
+
         // Audio thread or suspended engine. Project restore can reuse voices.
         // Retire held roll keys before the next host event, without CC123.
         template <class Release>
         void retireRoll (Release&& release) noexcept
         {
+            wheel.reset();
             if (! wasPlaying_ && ! pendingCount_) return;
             for (int i = 0; i < pendingCount_; ++i) release (pending_[i].pitch);
             pendingCount_ = 0;
@@ -184,7 +305,8 @@ namespace errasynth
         void process (juce::MidiBuffer& midi,
                       int numSamples,
                       double ppq0, double ppq1,
-                      bool playing) noexcept
+                      bool playing, unsigned wheelRevision = 0,
+                      bool touching = false, bool busy = false) noexcept
         {
             if (numSamples <= 0)
                 return;
@@ -195,6 +317,7 @@ namespace errasynth
             if (allOffRequested_.exchange (false, std::memory_order_acq_rel)
                 || ! playing)
             {
+                wheel.reset();
                 if (wasPlaying_ || pendingCount_ > 0)
                     allNotesOff (midi, 0);
                 pendingCount_ = 0;
@@ -208,6 +331,7 @@ namespace errasynth
 
             if (patLen <= 0.0 || pat->count <= 0)
             {
+                wheel.reset();
                 // Nothing to play - but a note may still be ringing from before
                 // the pattern was emptied, and the transport is still rolling.
                 // One all-notes-off, not one per block: wasPlaying_ is only set
@@ -227,6 +351,7 @@ namespace errasynth
             }
 
             const double blockLen = ppq1 - ppq0;
+            wheel.begin (*pat, midi, ppq0, blockLen / numSamples, wheelRevision, touching, busy);
 
             // Continuity. The host jumps when the user clicks the timeline,
             // loops a section, or restarts; the first block after a start is a
@@ -258,12 +383,31 @@ namespace errasynth
                 pendingCount_ = 0;
             }
 
+            // A wheel point changes on the first sample at or after its
+            // beat. Use that clock for both edges of a note too, even if a
+            // manual takeover occurs mid-phrase. Preserve old rolls verbatim.
+            const bool aligned = pat->wheel.count && blockLen > 0.;
+            const double step = blockLen / numSamples;
+            constexpr double slack = WheelCursor::tickSlack / PatternWheel::ppq;
+            const double first = aligned && ! jumped && wheelClock_ ? lastWheelSample_ : ppq0 - slack;
+            const double last = ppq1 - step + slack;
+            lastWheelSample_ = last;
+            wheelClock_ = aligned;
+            auto sampleAt = [=] (double beat) noexcept
+            {
+                if (! aligned) return offsetFor (beat, ppq0, ppq1, numSamples);
+                const double pos = (beat - ppq0 - slack) / step;
+                if (pos <= 0.) return 0;
+                if (pos >= numSamples - 1) return numSamples - 1;
+                return int (std::ceil (pos));
+            };
+
             // Release a prior note before re-triggering its pitch. Overlapping
             // notes retain the latest end through pushPending. Drain the rest
             // after scheduling so notes can start and end in the same block.
             auto release = [&] (int i)
             {
-                const int off = offsetFor (pending_[i].endPpq, ppq0, ppq1, numSamples);
+                const int off = sampleAt (pending_[i].endPpq);
                 midi.addEvent (juce::MidiMessage::noteOff (1, pending_[i].pitch), off);
                 pending_[i] = pending_[--pendingCount_];
             };
@@ -271,8 +415,8 @@ namespace errasynth
             // Note-ons. The pattern repeats for as long as the host rolls,
             //    so every repetition the block overlaps is walked - a block
             //    longer than the pattern catches more than one.
-            const long long repFirst = (long long) std::floor (ppq0 / patLen);
-            const long long repLast  = (long long) std::floor (ppq1 / patLen);
+            const long long repFirst = (long long) std::floor ((aligned && ! jumped ? first : ppq0) / patLen);
+            const long long repLast  = (long long) std::floor ((aligned ? last : ppq1) / patLen);
             for (long long rep = repFirst; rep <= repLast; ++rep)
             {
                 const double base = (double) rep * patLen;
@@ -280,7 +424,7 @@ namespace errasynth
                 {
                     const Note&  n     = pat->notes[i];
                     const double start = base + pat->noteStartPpq (n);
-                    if (start < ppq0 || start >= ppq1)
+                    if (aligned ? (start <= first || start > last) : (start < ppq0 || start >= ppq1))
                         continue;                      // not this block
 
                     for (int k = 0; k < pendingCount_; ++k)
@@ -289,7 +433,7 @@ namespace errasynth
                             release (k);
                             break;
                         }
-                    const int on = offsetFor (start, ppq0, ppq1, numSamples);
+                    const int on = sampleAt (start);
                     midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), on);
                     pushPending (n.pitch, base + pat->noteEndPpq (n));
                 }
@@ -297,7 +441,7 @@ namespace errasynth
 
             for (int k = 0; k < pendingCount_; )
             {
-                if (pending_[k].endPpq < ppq1) release (k);
+                if (aligned ? pending_[k].endPpq <= last : pending_[k].endPpq < ppq1) release (k);
                 else ++k;
             }
 
@@ -403,6 +547,8 @@ namespace errasynth
         Pending             pending_[kPendingMax];
         int                 pendingCount_ = 0;
         double              lastPpq_ = -1.0;
+        double              lastWheelSample_ = 0.;
+        bool                wheelClock_ = false;
         bool                wasPlaying_ = false;
 
         JUCE_DECLARE_NON_COPYABLE (NoteSequencer)

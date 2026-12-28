@@ -128,6 +128,13 @@ endforeach()
 
 # The master-channel fix alone still clears keys held by other zones.
 set(ERRA_VOICE_SOURCE "${VITAL_SRC}/src/synthesis/framework/voice_handler.cpp")
+set(ERRA_VOICE_HEADER "${VITAL_SRC}/src/synthesis/framework/voice_handler.h")
+file(STRINGS "${ERRA_VOICE_SOURCE}" ERRA_PROJECT_WHEEL REGEX "project_mod_wheel_ : mod_wheel_values_")
+file(STRINGS "${ERRA_VOICE_HEADER}" ERRA_PROJECT_WHEEL_FIELD REGEX "mono_float project_mod_wheel_")
+if(NOT ERRA_PROJECT_WHEEL OR NOT ERRA_PROJECT_WHEEL_FIELD)
+    message(FATAL_ERROR "Vital fork lacks isolated PROJECT CC1. Rebuild via scripts/setup-vital.sh in a fresh VITAL_DST and use a clean build directory.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ERRA_VOICE_HEADER}")
 file(STRINGS "${ERRA_VOICE_SOURCE}" ERRA_SCOPED_KEYS REGEX "pressed_notes_[.]size[(][)] > kept")
 if(NOT ERRA_SCOPED_KEYS)
     message(FATAL_ERROR "Vital fork lacks per-channel held-key cleanup. Rebuild with scripts/setup-vital.sh into a fresh VITAL_DST and configure VITAL_SRC to match.")

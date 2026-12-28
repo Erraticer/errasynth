@@ -73,6 +73,10 @@ struct Reader
             const int a = (int) read (1);
             const int b = kind == 12 || kind == 13 ? 0 : (int) read (1);
             check (a < 128 && b < 128);
+            if (kind == 11 && a == 1) ++d.modWheelCount;
+            else if (kind == 14) ++d.pitchBendCount;
+            else if (kind == 11) ++d.otherControlCount;
+            else if (kind != 8 && kind != 9) ++d.otherChannelCount;
             if (kind == 8 || kind == 9 || (kind == 11 && a == 1))
                 d.events.push_back ({tick, status, a, b});
         }

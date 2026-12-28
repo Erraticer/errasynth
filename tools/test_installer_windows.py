@@ -1,4 +1,5 @@
-"""Windows/Inno acceptance test for the two installers, using a packed release.
+"""Windows/Inno acceptance test for the two installers, using a packed no-VST2 release.
+The instrument uses LiteInstrument (no external Sessions inputs).
 
 Run python tools/test_installer_windows.py RELEASE_DIRECTORY. Builds separate
 test wizards with disposable AppIds. Only the per-test HKCU uninstall entry is
@@ -40,6 +41,8 @@ def probe(compiler, package, work, fx):
     for key, target in [('Vst3Dir', 'TestVST3'), ('Vst2BaseDir', 'TestVST2')]:
         src = src.replace('DestDir: "{code:' + key + '}', 'DestDir: "{app}\\' + target)
     src = src.replace('DestDir: "{userdocs}', 'DestDir: "{app}\\TestDocuments')
+    if not all(x in src for x in ('PrivilegesRequired=lowest', 'CloseApplications=no', "HostLoaded := '';")):
+        raise ValueError('Unsafe test setup')
     if ('AppId=' + uid not in src or not all(d.startswith('{app}') for d in re.findall('DestDir: "([^"]+)', src))
         or any(x in src for x in ['[Icons]', '[Registry]', '[Run]', '[UninstallRun]', 'ExecAsOriginalUser'])):
         raise ValueError('Test isolation failure')
@@ -48,22 +51,25 @@ def probe(compiler, package, work, fx):
     shared = work / 'installer' / 'PluginWizard.iss'
     code = (ROOT / 'installer' / shared.name).read_text('utf-8-sig')
     code = code.replace("Other := ExpandConstant('{commoncf64}\\VST3');", "Other := ExpandConstant('{app}\\Other');")
-    code = code.replace("Folder := DefaultVst2Dir();", "Folder := ExpandConstant('{param:TESTDIR|}');")
-    code = code.replace('  Vst2Page.Values[0] := Folder;', """  Vst2Page.Values[0] := Folder;
-  Log('QA previous [' + Previous + ']');
-  Log('QA suggested ' + Folder);""")
-    code = code.replace('  Result := (PageID = Vst2Page.ID)', """  if PageID = Vst2Page.ID then
-    Log('QA skip ' + IntToStr(Ord(not WantVst2)));
-  Result := (PageID = Vst2Page.ID)""")
+    code = re.sub(r'(?s)function Vst3Dir\(Param: String\): String;.*?\nend;',
+                  lambda _: "function Vst3Dir(Param: String): String;\nbegin\n"
+                            "  Result := ExpandConstant('{app}\\TestVST3');\nend;", code)
+    code = code.replace("  LegacyBase := GetPreviousData('{#Vst2Key}', '');",
+                        "  LegacyBase := GetPreviousData('{#Vst2Key}', '');\n  Log('QA previous [' + LegacyBase + ']');")
     code = code.replace('or WizardSilent or WizardForm.YesRadio.Visible', 'or False')
     code = code.replace('  Memo.Text := Text;', """  Memo.Text := Text;
   Log('QA finish ' + IntToStr(Memo.Height) + ' ' + IntToStr(Memo.Width));""")
+    if not all(token in code for token in ("Result := ExpandConstant('{app}\\TestVST3')",
+                                           "Other := ExpandConstant('{app}\\Other')")):
+        raise ValueError('Unsafe test VST3 probe')
     write(shared, code)
     app = work / label
     exe = work / (label + '.exe')
-    with (work / (label + '.build')).open('wb') as out:
-        subprocess.run([compiler, '/DReleaseDir=' + str(package), '/O' + str(work), '/F' + label, script],
-                       stdout=out, stderr=subprocess.STDOUT, check=True)
+    flags = ['/DNoVst2'] + ([] if fx else ['/DLiteInstrument'])
+    build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
+                            '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if build.returncode:
+        raise RuntimeError(build.stdout[-1500:].decode('utf-8', errors='replace'))
     common = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS']
     base = str(work / 'My VST2')
     marker = app / 'Other' / (name + '.vst3') / 'Contents/x86_64-win' / (name + '.vst3')
@@ -76,12 +82,15 @@ def probe(compiler, package, work, fx):
                               '/LANG=' + lang, *args], timeout=100)
         text = log.read_text('utf-8-sig', errors='replace')
         assert (ret.returncode == 0) == valid, (log, ret.returncode, text[-700:])
+        if not valid:
+            assert 'Select the standalone app or VST3.' in text
         print(name, tag, ret.returncode, flush=True)
         return text
 
     def uninstall():
-        for uninstaller in app.glob('unins*.exe'):
-            subprocess.run([uninstaller, *common], timeout=90, check=True)
+        for folder in (app / 'Uninstall-Standalone-VST3', app):
+            for uninstaller in folder.glob('unins[0-9][0-9][0-9].exe'):
+                subprocess.run([uninstaller, *common], timeout=90, check=True)
 
     dll = app / 'TestVST2' / name / (name + '.dll')
     binary = app / 'TestVST3' / marker.relative_to(app / 'Other')
@@ -91,28 +100,26 @@ def probe(compiler, package, work, fx):
         run('invalid', '/COMPONENTS=' + ('' if fx else 'bridge'), valid=False)
         run('empty', '/COMPONENTS=vst2', valid=False)
         assert not any(p.exists() for p in (dll, binary, standalone, bridge))
-        a = run('default', '/TESTDIR=' + base, lang='chinesesimplified')
+        a = run('default', lang='chinesesimplified')
         size = re.search(r'QA finish (\d+) (\d+)', a)
         assert size and min(map(int, size.groups())) > 60
-        assert 'QA skip 0' in a and '另一目录已有同名' in a and 'FL Studio' in a
+        assert '另一目录已有同名' in a and 'FL Studio' in a
         assert ('QA tasks desktopicon' if fx else 'QA tasks agentskill,desktopicon') in a
-        for target, original in [(dll, package/'VST'/dll.name), (binary, marker),
+        for target, original in [(binary, marker),
                                  (standalone, package/'Standalone'/standalone.name)]:
             assert target.read_bytes() == original.read_bytes()
             assert len(list((target.parent/'ModuleKit/faust/offline').glob('*.tgz'))) == 2
         assert bridge.exists() == (not fx)
+        assert not dll.exists() and not (app / 'Sessions').exists()
         a = run('optout', '/COMPONENTS=vst3', '/TASKS=')
-        assert 'QA skip 1' in a and 'Another VST3 copy exists' in a
+        assert 'Another VST3 copy exists' in a
         assert re.search(r'QA tasks *$', a, re.MULTILINE)
-        assert 'VST2    Skipped' in a and 'Standalone app    Skipped' in a
-        assert dll.exists() and standalone.exists()
+        assert 'Standalone app    Skipped' in a
+        assert not dll.exists() and standalone.exists()
         a = run('upgrade')
-        assert 'QA suggested ' + base in a and 'QA skip 1' in a and 'VST2    Skipped' in a
-        a = run('restore', '/COMPONENTS=vst2')
-        assert 'QA skip 0' in a and 'VST3    Skipped' in a and 'Another VST3 copy' not in a
-        assert 'QA suggested ' + base in a
+        assert 'Standalone app    Skipped' in a and 'Another VST3 copy exists' in a
         a = run('standalone', '/COMPONENTS=standalone', '/TASKS=desktopicon')
-        assert 'QA skip 1' in a and 'VST3    Skipped' in a and 'QA tasks desktopicon' in a
+        assert 'VST3    Skipped' in a and 'QA tasks desktopicon' in a
         uninstall()
         assert marker.exists() and not any(p.exists() for p in (dll, binary, standalone, bridge))
         run('vst3-only', '/COMPONENTS=vst3')
@@ -143,17 +150,22 @@ end;
     with (work / (label + '.prior-build')).open('wb') as out:
         subprocess.run([compiler, '/O' + str(work), '/Fprior', legacy],
                        stdout=out, stderr=subprocess.STDOUT, check=True)
+    old_plugin = Path(base) / name / dll.name
+    old_plugin.parent.mkdir(parents=True)
+    old_plugin.write_bytes(b'legacy fixture')
     for tag, path in [('prior-blank', ''), ('prior-custom', base)]:
         try:
             subprocess.run([work / 'prior.exe', *common, '/PRIOR=' + path], check=True, timeout=60)
-            a = run(tag, '/TESTDIR=' + str(work/'fallback'))
+            a = run(tag)
             assert 'QA tasks desktopicon' in a and 'agentskill' not in a
-            assert dll.is_file() == bool(path)
+            assert not dll.exists()
             assert binary.exists() and standalone.exists()
-            if path:
-                assert 'QA suggested ' + path in a
+            for log in (a, run(tag + '-again')):
+                assert 'QA previous [' + path + ']' in log
         finally:
             uninstall()
+        assert old_plugin.read_bytes() == b'legacy fixture'
+        assert not any(p.exists() for p in (dll, binary, standalone, bridge))
 
 
 def main():

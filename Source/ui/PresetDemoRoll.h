@@ -4,6 +4,7 @@
 #include "PianoRollParts.h"
 #include "DemoTransport.h"
 #include "ProjectDemoSave.h"
+#include "UiSettings.h"
 #include <memory>
 
 namespace osui
@@ -122,6 +123,15 @@ namespace osui
             addAndMakeVisible (copy_);
         }
 
+        ~PresetDemoRoll() override
+        {
+            // Native dialog teardown can pump events while SafePointer still resolves.
+            retiring_ = true;
+            chooser_.reset();
+        }
+
+        void saveOriginal (Snapshot snap) { save (std::move (snap), stem_); }
+
         void stopPreview() { transport_->stop(); poll(); }
 
         bool refresh()
@@ -199,7 +209,8 @@ namespace osui
             const auto& pat = snap->pattern;
             auto bar = getLocalBounds().removeFromTop (40).withTrimmedLeft (180).withRight (copy_.getX() - 10);
             g.setColour (kBodyText);
-            g.setFont (labelFont (12.f));
+            g.setFont (! error_.isEmpty() && UiSettings::get().factLanguage() == "zh"
+                           ? juce::Font (juce::FontOptions (12.f)) : labelFont (12.f));
             const auto info = juce::String (snap->bpm, 1) + " BPM     " + juce::String (snap->seconds, 1) + " s     READ ONLY";
             g.drawText (status_.isEmpty() ? info : status_, bar, juce::Justification::centredLeft);
             const int top = 68, h = getHeight() - top, w = getWidth() - 46;
@@ -287,25 +298,45 @@ namespace osui
             error_ = std::move (message);
             poll();
         }
+        static juce::String text (const char* en, const char* zh)
+        {
+            return juce::String::fromUTF8 (UiSettings::get().factLanguage() == "zh" ? zh : en);
+        }
         bool write (const juce::File& file, const Snapshot& snap)
         {
             if (writeMidi (file, snap))
                 return true;
-            fail ("Could not write MIDI.");
+            fail (text ("Could not write MIDI.", "无法写入 MIDI 文件。"));
             return false;
         }
-        void save (Snapshot snap, const juce::String& stem)
+        bool current (const Snapshot& snap)
         {
-            chooser_ = std::make_unique<juce::FileChooser> ("Save demo MIDI", Processor::generatedMidiDir().getChildFile (stem + ".mid"), "*.mid");
+            if (snap && snap == data_ && snap == proc_.presetDemo()) return true;
+            fail (text ("DEMO changed. MIDI not saved.", "DEMO 已更改，未保存 MIDI。"));
+            return false;
+        }
+        void save (Snapshot snap, juce::String stem)
+        {
+            if (retiring_ || choosing_ || ! current (snap)) return;
             juce::Component::SafePointer<PresetDemoRoll> safe (this);
+            choosing_ = true;
+            chooser_.reset();
+            if (! safe) return;
+            error_.clear();
+            chooser_ = std::make_unique<juce::FileChooser> (text ("Save original DEMO MIDI", "保存原始 DEMO MIDI"),
+                Processor::generatedMidiDir().getChildFile (stem + ".mid"), "*.mid");
             chooser_->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                                   | juce::FileBrowserComponent::warnAboutOverwriting,
                 [safe, snap] (const juce::FileChooser& c)
                 {
+                    if (! safe || safe->retiring_ || ! safe->choosing_ || safe->chooser_.get() != &c) return;
+                    safe->choosing_ = false;
                     const auto file = c.getResult();
-                    if (! safe || file == juce::File()) return;
+                    if (file == juce::File() || ! safe->current (snap)) return;
                     const auto dest = file.hasFileExtension ("mid") ? file : file.withFileExtension ("mid");
-                    if (dest != file && dest.existsAsFile()) safe->fail ("Choose a new MIDI filename.");
+                    // A native overwrite confirmation applies only to the path it showed.
+                    if (dest != file && dest.exists())
+                        safe->fail (text ("Choose a new MIDI filename.", "请使用新的 MIDI 文件名。"));
                     else safe->write (dest, snap);
                 });
         }
@@ -317,6 +348,7 @@ namespace osui
         Play play_;
         ProjectDemoSave::Action copy_ { juce::String::fromUTF8 ("Copy to PROJECT…") };
         Export midi_ { *this };
+        bool choosing_ = false, retiring_ = false;
         std::unique_ptr<juce::FileChooser> chooser_;
     };
 }

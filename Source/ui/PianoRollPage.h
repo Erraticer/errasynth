@@ -1130,14 +1130,19 @@ namespace osui
         void redoPattern();                      // Ctrl+Y - take a restore back
         void applyCellWidth();                 // derive the step width and re-lay the grid
         void followPlayhead (int x);            // page the view along while playing
-        void setPatternLength (int steps);
+        bool setPatternLength (int steps, bool resetSwing = false);
         void setSwing (float amount);
         void clearPattern();
         void updateButtons();
         juce::String projectSource() const
         {
-            if (proc_.legacyPatternMix()) return "LEGACY MIX";
-            return proc_.hostClockAvailable() ? "HOST ONLY" : "";
+            juce::String label = proc_.legacyPatternMix() ? "LEGACY MIX" : proc_.hostClockAvailable() ? "HOST ONLY" : "";
+            if (const int n = proc_.notePattern().wheel.count)
+            {
+                label << (label.isEmpty() ? "CC1 " : "  CC1 ") << n;
+                if (proc_.projectWheelManual()) label << " (manual)";
+            }
+            return label;
         }
         void updateReadout();
         void dragReadout (const errasynth::Note* n);  // live info while a note is held
@@ -1178,6 +1183,7 @@ namespace osui
         static constexpr int   kMoreReset       = 1201;
         // Only ever listed when no host is driving the pattern - see openDropMenu.
         static constexpr int   kMoreClock       = 1202;
+        static constexpr int   kMoreClearWheel  = 1203;
         // The two rows of choices the length and swing buttons used to be, kept
         // as data because the menu builds itself from them.
         //  Eight: half a bar, then 1 / 2 / 4 / 8 / 16 / 32 / 64. The menu lays
@@ -1460,6 +1466,7 @@ namespace osui
         scaleBtn_.setTooltip ("Scale highlighting and snapping");
         scaleBtn_.onClick = [this] { openDropMenu (2); };
 
+        moreBtn_.setComponentID ("rollMore");
         moreBtn_.setTooltip ("Actions on the whole pattern");
         moreBtn_.onClick = [this] { openDropMenu (4); };
         addAndMakeVisible (chip_);
@@ -1500,16 +1507,22 @@ namespace osui
             syncHistory();
             copyPrompt_.open (std::move (snapshot));
         };
-        copyPrompt_.onConfirmed = [this] (auto snapshot)
+        copyPrompt_.onExport = [this] (auto snapshot)
+        {
+            if (demo_.isVisible()) demo_.saveOriginal (std::move (snapshot));
+        };
+        auto copyDemo = [this] (auto snapshot, bool withWheel)
         {
             if (! demo_.isVisible() || ! snapshot || snapshot != proc_.presetDemo()) return;
+            auto target = snapshot->pattern;
+            if (withWheel && snapshot->projectWheel (target.wheel) != errasynth::PresetDemo::WheelCopy::available) return;
             syncHistory();
             demo_.stopPreview();
             grid_->retireGesture();
             const auto before = proc_.notePattern();
-            if (before.toString() != snapshot->pattern.toString())
+            if (before.toString() != target.toString())
             {
-                proc_.notePattern() = snapshot->pattern;
+                proc_.notePattern() = target;
                 pushEditGesture (before);
             }
             if (snapshot != proc_.presetDemo()) return;
@@ -1519,6 +1532,8 @@ namespace osui
                                        juce::jmax (0, first.getCentreY() - viewport_.getViewHeight() / 2));
             if (isShowing()) grid_->grabKeyboardFocus();
         };
+        copyPrompt_.onConfirmed = [copyDemo] (auto snapshot) { copyDemo (snapshot, false); };
+        copyPrompt_.onWheel = [copyDemo] (auto snapshot) { copyDemo (snapshot, true); };
         addChildComponent (demoTab_);
         addChildComponent (projectTab_);
         demoTab_.setComponentID ("rollDemoTab");
@@ -2026,13 +2041,38 @@ namespace osui
             viewport_.setViewPosition (juce::jmax (0, x - viewW / 2), y);
     }
 
-    inline void PianoRollPage::setPatternLength (int steps)
+    inline bool PianoRollPage::setPatternLength (int steps, bool resetSwing)
     {
         syncHistory();
-        proc_.notePattern().length = juce::jlimit (1, errasynth::NotePattern::kMaxTicks,
-                                                   steps * errasynth::NotePattern::kTicksPerStep);
-        proc_.notePattern().normalise();      // notes past a shorter end are dropped
+        const int length = juce::jlimit (1, errasynth::NotePattern::kMaxTicks,
+                                        steps * errasynth::NotePattern::kTicksPerStep);
+        auto& pat = proc_.notePattern();
+        if (! pat.wheel.fits (length * pat.wheelScale))
+        {
+            closeDropMenu();
+            dismisser_.setVisible (false);
+            updateButtons();
+            hint_.setText ("Keep a longer loop or clear CC1 first", juce::dontSendNotification);
+            return false;
+        }
+        // normalise() would erase an onset outside the shorter loop.
+        // Retain cross-boundary sustains in PROJECT, but never lose an attack.
+        if (length < pat.clampedLength())
+            for (int i = 0; i < pat.count; ++i)
+            {
+                const auto& note = pat.notes[i];
+                if ((resetSwing ? note.start : pat.noteStartTicks (note)) < length) continue;
+                closeDropMenu();
+                dismisser_.setVisible (false);
+                updateButtons();
+                hint_.setText ("Move notes inside the shorter loop first", juce::dontSendNotification);
+                return false;
+            }
+        if (resetSwing) pat.swing = 0.f;
+        pat.length = length;
+        pat.normalise();
         pushEdit();
+        return true;
     }
 
     inline void PianoRollPage::setSwing (float amount)
@@ -2446,6 +2486,8 @@ namespace osui
         }
         else                                                             // more
         {
+            if (proc_.notePattern().wheel.count)
+                items.push_back ({ kMoreClearWheel, "clear CC1 only" });
             items.push_back ({ kMoreClear, "clear the pattern" });
             items.push_back ({ kMoreReset, "reset length and swing" });
 
@@ -2520,15 +2562,21 @@ namespace osui
             else if (which == 2 && id >= 300 && id < 300 + roll::kScaleCount)
                 st.setRollScaleType (id - 300);
             else if (which == 3 && id >= kGridLenBase && id < kGridLenBase + kGridLenCount)
-                setPatternLength (kGridLens[id - kGridLenBase]);
+            {
+                if (! setPatternLength (kGridLens[id - kGridLenBase])) return;
+            }
             else if (which == 3 && id >= kGridSwingBase && id < kGridSwingBase + kGridSwingCount)
                 setSwing (kGridSwings[id - kGridSwingBase]);
             else if (which == 4 && id == kMoreClear)
                 clearPattern();
             else if (which == 4 && id == kMoreReset)
             {
-                proc_.notePattern().swing = 0.0f;
-                setPatternLength (errasynth::NotePattern::kDefaultSteps);
+                if (! setPatternLength (errasynth::NotePattern::kDefaultSteps, true)) return;
+            }
+            else if (which == 4 && id == kMoreClearWheel)
+            {
+                proc_.notePattern().wheel.count = 0;
+                pushEdit();
             }
             else if (which == 4 && id == kMoreClock)
                 proc_.setInternalRunning (! proc_.internalRunning());

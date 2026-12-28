@@ -1,10 +1,14 @@
 // Standalone native regression. Run only under an isolated profile.
 #include "PluginProcessor.h"
+#include "value_bridge.h"
+#include "KeyboardWheel.h"
 #include "wavetable_creator.h"
 #include "DemoPlayback.h"
 #include "PresetAssets.h"
 #include "sample_source.h"
 #include "ui/ProjectDemoSave.h"
+#include "ui/PresetDemoRoll.h"
+#include "ui/DemoProjectCopy.h"
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -546,6 +550,455 @@ void lifecycle()
     REQUIRE (peak>.001f && !r.p.demoPreviewActive());
     std::puts ("PASS stop, bypass, reprepare, stale, restore, offline isolation");
 }
+void projectExportEdges()
+{
+    using namespace errasynth;
+    for (bool withWheel : {false, true})
+    {
+        auto pattern = std::make_unique<NotePattern>();
+        auto& p = *pattern;
+        p.length = 288;
+        if (withWheel)
+            REQUIRE (p.wheel.add (0, 8) && p.wheel.add (960, 127) && p.wheel.add (2880, 8));
+        const auto target = local (withWheel ? "guard-wheel.mid" : "guard-plain.mid");
+        REQUIRE (target.replaceWithText ("untouched"));
+        auto reject = [&] {
+            const auto before = p.toString();
+            juce::String reason;
+            juce::MemoryOutputStream out;
+            REQUIRE (! writePatternMidiStream (p, out) && out.getDataSize() == 0);
+            REQUIRE (! writePatternMidi (p, target, reason) && reason.isNotEmpty());
+            REQUIRE (target.loadFileAsString() == "untouched" && p.toString() == before);
+        };
+        p.place ({0, 57, .8f, 360}); reject();
+        p.notes[0].length = 289; reject();
+        p.notes[0] = {288, 57, .8f, 1}; reject();
+        p.notes[0].start = 300; reject();
+        p.swing = 1.f;
+        p.notes[0] = {264, 57, .8f, 13}; reject();
+        p.notes[0] = {276, 57, .8f, 1}; reject();
+        p.swing = 0.f;
+        p.notes[0] = {144, 57, .001f, 144}; reject();
+        p.notes[0].velocity = .8f;
+        p.place ({0, 57, .8f, 145}); reject();
+        p.notes[1].length = 144;
+        juce::String why;
+        REQUIRE (writePatternMidi (p, target, why));
+        juce::MemoryBlock raw;
+        REQUIRE (target.loadFileAsData (raw));
+        const auto* bytes = static_cast<const unsigned char*> (raw.getData());
+        const auto size = raw.getSize();
+        REQUIRE (size >= 3 && bytes[size-3] == 255 && bytes[size-2] == 47 && bytes[size-1] == 0);
+        juce::MidiFile midi;
+        juce::MemoryInputStream stream (raw, false);
+        REQUIRE (midi.readFrom (stream) && midi.getNumTracks() == 1);
+        const auto& track = *midi.getTrack (0);
+        int notes = 0, cc = 0, eot = 0;
+        for (int i = 0; i < track.getNumEvents(); ++i)
+        {
+            const auto& m = track.getEventPointer (i)->message;
+            if (m.isNoteOnOrOff())
+            {
+                REQUIRE (m.isNoteOn() == (notes % 2 == 0));
+                REQUIRE (m.getTimeStamp() == ((notes + 1) / 2) * 1440);
+                ++notes;
+            }
+            if (m.isController()) ++cc;
+            if (m.isEndOfTrackMetaEvent())
+            {
+                REQUIRE (i == track.getNumEvents() - 1 && m.getTimeStamp() == 2880);
+                ++eot;
+            }
+        }
+        REQUIRE (notes == 4 && eot == 1 && cc == p.wheel.count);
+    }
+    std::puts ("PASS MIDI loop bounds, swing, reverse retrigger, sole final EOT, no overwrite");
+}
+
+void projectWheelClock()
+{
+    using namespace errasynth;
+    for (int n : {64, 127, 256, 257, 512, 1024})
+        for (int rate : {44100, 48000})
+            for (int bpm : {120, 131})
+            {
+                auto p = std::make_unique<NotePattern>();
+                p->length = 384;
+                p->place ({0, 57, .8f, 360});
+                REQUIRE (p->wheel.add (0, 11) && p->wheel.add (0, 8) && p->wheel.add (2880, 100));
+                auto seq = std::make_unique<NoteSequencer>();
+                seq->publish (*p);
+                juce::MidiBuffer events;
+                const double step = double (bpm) / (60 * rate);
+                double start = 0.;
+                int count = 0;
+                for (int frame = 0; frame < 12. / step; frame += n)
+                {
+                    const double end = start + n * step;
+                    events.clear();
+                    seq->process (events, n, start, end, true);
+                    start = end;
+                    for (auto e : events)
+                    {
+                        const auto msg = e.getMessage();
+                        if (! msg.isNoteOnOrOff()) continue;
+                        const bool on = count % 2 == 0;
+                        REQUIRE (msg.isNoteOn() == on);
+                        const int tick = count / 2 * 384 + (on ? 0 : 360);
+                        const int denom = bpm * 96;
+                        const auto sample = (std::int64_t (tick) * 60 * rate + denom - 1) / denom;
+                        REQUIRE (frame + e.samplePosition == sample);
+                        int frames = n - e.samplePosition;
+                        REQUIRE (seq->wheel.span (e.samplePosition, frames, 0) == (on ? 8.f : 100.f) / 127.f);
+                        ++count;
+                    }
+                }
+                REQUIRE (count == 6 || count == 7); // final block may also contain the next attack
+            }
+    std::puts ("PASS PROJECT note and CC1 frame alignment, 24 rate/tempo/block combinations");
+}
+
+
+void projectWheelRecall()
+{
+    // An empty CC1 lane is reversible while PROJECT notes keep sounding.
+    // A preset refresh must retire stale gestures, not pose as a new one.
+    for (int test = 0; test < 7; ++test)
+    {
+        Run r (256, 48000, false);
+        r.load();
+        auto& p = r.p;
+        auto pat = std::make_unique<errasynth::NotePattern>();
+        pat->length = 384;
+        REQUIRE (pat->place ({0, 57, .8f, 360}));
+        REQUIRE (pat->wheel.add (0, 8) && pat->wheel.add (960, 127)
+                 && pat->wheel.add (1920, 8) && pat->wheel.add (2880, 100));
+        p.setNotePattern (*pat);
+        p.setInternalBpm (120.);
+        p.setInternalRunning (true);
+        const bool rest = test == 1 || test == 2 || test == 5;
+        r.many (rest ? 358 : 50);
+        REQUIRE (! p.projectWheelManual() && r.held() == (rest ? 0 : 1));
+        if (test == 2 || test == 5 || test == 6)
+        {
+            osui::KeyboardWheel mouse (p, osui::KeyboardWheel::Mod);
+            if (test == 5) p.findBridge ("mod_wheel")->setValue (.375f);
+            if (test == 6) REQUIRE (mouse.begin() && mouse.setRaw (.5f));
+            r.load();
+            if (test == 6) REQUIRE (! mouse.setRaw (.75f));
+        }
+        else
+        {
+            p.notePattern().wheel.count = 0;
+            p.notePatternChanged();
+            if (test == 3) r.add (M::controllerEvent (1, 1, 0));
+            if (test == 4) r.add (M::noteOn (2, 81, .7f));
+            r.many (4);
+            if (test == 4) r.add (M::noteOff (2, 81));
+            r.block();
+            REQUIRE (! p.noteSequencer().wheel.lane);
+            p.setNotePattern (*pat);
+        }
+        r.many (376);
+        REQUIRE (p.notePattern().toString() == pat->toString());
+        REQUIRE (p.projectWheelManual() == (test >= 3));
+        REQUIRE ((p.noteSequencer().wheel.lane != nullptr) == (test < 3));
+        p.setInternalRunning (false);
+        r.block();
+        REQUIRE (! p.projectWheelManual() && ! p.noteSequencer().wheel.running);
+    }
+    std::puts ("PASS PROJECT wheel clear/restore, recall, stale gesture, real takeover and stop");
+}
+
+
+void projectExpression()
+{
+    using NP = errasynth::NotePattern;
+    using Choice = P::PresetDemo::WheelCopy;
+    using W = errasynth::PatternWheel;
+    static_assert (std::is_trivially_copyable_v<NP>);
+    auto alg = std::make_unique<NP>();
+    const auto old = alg->toString();
+    REQUIRE (NP::fromString (old).toString() == old && old.find ("cc1=") == std::string::npos);
+    for (const char* bad : { "cc1=1,0:128;", "cc1=2,2:3,1:6;", "cc1=1,1:7", "cc1=2,0:8;",
+                             "cc1=1,0:8;cc1=1,0:5;", "cc1=1,245759:1;", "cc1=20000000,0:0;" })
+    {
+        bool ok = true;
+        REQUIRE (! NP::fromString (old + bad, &ok).wheel.count && ! ok);
+    }
+    W dense;
+    for (int i = 0; i < 17; ++i) REQUIRE (dense.add (i, i));
+    REQUIRE (! dense.fits (960));
+    W cap;
+    for (int i = 0; i < W::capacity; ++i) REQUIRE (cap.add (10 * i, i % 128));
+    REQUIRE (cap.fits (10240) && ! cap.add (10240, 0));
+    auto d = std::make_unique<P::PresetDemo>();
+    d->division = 960; d->pattern.length = 96; d->modWheelCount = 2;
+    d->events = { {0,145,60,90}, {25,177,1,12}, {25,177,1,114}, {90,129,60,0} };
+    W copy;
+    REQUIRE (d->projectWheel (copy) == Choice::available && copy.count == 2 && copy.value (1) == 114);
+    d->events[2].status = 176;
+    REQUIRE (d->projectWheel (copy) == Choice::channels && ! copy.count);
+    d->events[2].status = 177; d->division = 1000;
+    d->events[2].tick = 26;
+    REQUIRE (d->projectWheel (copy) == Choice::grid && ! copy.count);
+    d->division = 960; d->events[2].tick = 961;
+    REQUIRE (d->projectWheel (copy) == Choice::grid && ! copy.count);
+    d->events[2].tick = 960;
+    REQUIRE (d->projectWheel (copy) == Choice::boundary && ! copy.count);
+    d->events[1].tick = 0;
+    REQUIRE (d->projectWheel (copy) == Choice::boundary && ! copy.count);
+    d->events[2].value = 12;
+    REQUIRE (d->projectWheel (copy) == Choice::available && copy.tick (1) == 960);
+    d->events.clear(); d->modWheelCount = 17;
+    for (int i = 0; i < 17; ++i) d->events.push_back ({i, 176, 1, i});
+    REQUIRE (d->projectWheel (copy) == Choice::density && ! copy.count);
+    d->modWheelCount = W::capacity + 1;
+    REQUIRE (d->projectWheel (copy) == Choice::density && ! copy.count);
+
+    // Delayed first point, ties, wrap and arbitrary seek. Nothing allocates.
+    errasynth::NoteSequencer::WheelCursor cursor;
+    auto& test = *alg;
+    test.length = 96;
+    REQUIRE (test.wheel.add (25, 12) && test.wheel.add (25, 114) && test.wheel.add (900, 0));
+    juce::MidiBuffer empty;
+    cursor.begin (test, empty, 0., 1. / 960., 1, false, false);
+    int size = 1024;
+    REQUIRE (cursor.span (0, size, 1) < 0 && size == 25);
+    size = 1024;
+    REQUIRE (cursor.span (25, size, 1) == 114.f / 127.f && size == 875);
+    size = 1024;
+    REQUIRE (cursor.span (900, size, 1) == 0 && size == 60);
+    size = 1024;
+    REQUIRE (cursor.span (960, size, 1) < 0 && size == 25);
+    cursor.begin (test, empty, 14.75, 1. / 960., 1, false, false);
+    REQUIRE (cursor.span (0, size, 1) == 114.f / 127.f);
+    REQUIRE (cursor.span (0, size, 2) < 0);
+    cursor.begin (test, empty, 0., .001, 2, false, false);
+    REQUIRE (cursor.span (40, size, 2) < 0);
+    cursor.reset(); test.wheel.count = 0;
+    REQUIRE (test.wheel.add (0,0) && test.wheel.add (424,120) && test.wheel.add (960,0));
+    REQUIRE (test.wheel.fits (960) && NP::fromString (test.toString()).wheel == test.wheel);
+    cursor.begin (test, empty, 0., 1. / 960., 1, false, false);
+    size = 128;
+    REQUIRE (cursor.span (959, size, 1) == 120.f / 127.f && size == 1);
+    REQUIRE (cursor.span (960, size, 1) == 0.f);
+    std::puts ("PASS PROJECT CC1 exact clock, closed end, chase/loop, channel, bounds and malformed histories");
+
+    for (int n : { 64, 257, 1024 })
+    {
+        Run r (n, 48000, false);
+        r.load(); auto& p = r.p;
+        auto original = p.presetDemo();
+        auto pat = std::make_unique<NP> (original->pattern);
+        REQUIRE (original->projectWheel (pat->wheel) == Choice::available);
+        REQUIRE (pat->wheel.count == 2 && pat->wheel.tick (1) == 960);
+        pat->notes[0].pitch = 64;
+        pat->notes[0].velocity = .75f;
+        r.set ("osc_1_level", .12f);
+        const int slot = p.connectModulation ("mod_wheel", "osc_1_level");
+        REQUIRE (slot > 0);
+        r.set (("modulation_" + std::to_string (slot) + "_amount").c_str(), .25f);
+        p.setInternalBpm (120.);
+        p.setNonRealtime (n == 1024);
+        r.set ("mod_wheel", .375f);
+        p.setNotePattern (*pat);
+        p.setInternalRunning (true);
+        auto drive = [&] (int samples) { return r.many (samples / n); };
+        drive (5400);
+        const auto high = drive (9600);
+        drive (18000);
+        const auto low = drive (9600);
+        drive (13000);
+        const auto loop = drive (7600);
+        std::printf ("CC1 block %d levels %.7f -> %.7f -> %.7f, physical %.6f\n", n, high, low, loop,
+                     vital::LiveDemoAccess::wheel (*p.engine().getEngine(), 0));
+        REQUIRE (high > low * 1.5f && loop > low * 1.5f);
+        REQUIRE (vital::LiveDemoAccess::wheel (*p.engine().getEngine(), 0) == .375f);
+        REQUIRE (p.engine().getControls().at ("mod_wheel")->value() == .375f);
+        // A seek retires all old notes. Start new voices at both targets:
+        // a status read from an empty voice pool is not a wheel sample.
+        pat->place ({24, 67, .8f, 48}); pat->place ({120, 69, .8f, 48});
+        p.setNotePattern (*pat);
+        p.setLocatePpq (1.25); r.block();
+        std::printf ("seek %.6f held %d\n", p.randomValue ("mod_wheel"), r.held());
+        REQUIRE (r.held() == 1);
+        REQUIRE (std::abs (p.randomValue ("mod_wheel") - 16.f / 127.f) < .001f);
+        p.setLocatePpq (.25); r.block();
+        REQUIRE (std::abs (p.randomValue ("mod_wheel") - 103.f / 127.f) < .001f);
+        if (n == 64) r.add (M::controllerEvent (1, 1, 49));
+        if (n == 257) p.findBridge ("mod_wheel")->setValue (.25f);
+        if (n == 1024) r.set ("mod_wheel", .75f);
+        const float external = n == 64 ? 49.f / 127.f : n == 257 ? .25f : .75f;
+        r.block(); REQUIRE (p.noteSequencer().wheel.yielded);
+        REQUIRE (std::abs (p.randomValue ("mod_wheel") - external) < .001f);
+        drive (51000);
+        REQUIRE (std::abs (p.randomValue ("mod_wheel") - external) < .001f);
+        p.setInternalRunning (false); r.block();
+        REQUIRE (! p.noteSequencer().wheel.running && ! p.noteSequencer().wheel.lane);
+        REQUIRE (std::abs (vital::LiveDemoAccess::wheel (*p.engine().getEngine(), 0) - external) < .001f);
+        REQUIRE (p.presetDemo() == original);
+        if (n == 64)
+        {
+            juce::MemoryBlock state; p.getStateInformation (state);
+            Run fresh (n, 48000, false);
+            fresh.p.setStateInformation (state.getData(), int (state.getSize()));
+            REQUIRE (fresh.p.notePattern().toString() == pat->toString());
+            REQUIRE (fresh.p.presetDemo()->smf == original->smf);
+            fresh.p.setInternalRunning (true);
+            REQUIRE (fresh.many (92) > .001f && fresh.p.noteSequencer().wheel.lane);
+            REQUIRE (fresh.block (true) == 0 && ! fresh.p.noteSequencer().wheel.lane);
+            const auto path = local ("with-wheel.errasynth");
+            REQUIRE (p.savePresetCopyWithProjectDemo (path, p.notePatternRevision(), p.previewEditEpoch()).wasOk());
+            REQUIRE (fresh.p.importPreset (path));
+            REQUIRE (fresh.p.presetDemo()->projectWheel (copy) == Choice::available && copy == pat->wheel);
+            REQUIRE (fresh.p.presetDemo()->pattern.notes[0].pitch == 64);
+        }
+    }
+    Run host;
+    host.load();
+    auto orig = host.p.presetDemo();
+    *alg = orig->pattern;
+    REQUIRE (orig->projectWheel (alg->wheel) == Choice::available);
+    host.p.setNotePattern (*alg); host.clock.running = true; host.p.setInternalRunning (true);
+    REQUIRE (host.many (12) < 1.e-6f && ! host.held() && ! host.p.noteSequencer().wheel.lane);
+    {
+        Run a (257, 44100, false);
+        a.load(); auto& processor = a.p;
+        processor.setNotePattern (*alg);
+        processor.setInternalBpm (123.);
+        processor.setInternalRunning (true);
+        processor.findBridge ("mod_wheel")->setValue (.625f); // after Play, before audio
+        a.block();
+        REQUIRE (processor.projectWheelManual() && ! processor.noteSequencer().wheel.lane);
+        a.block (true); a.block();
+        REQUIRE (processor.projectWheelManual());
+        processor.setInternalRunning (false); a.block();
+        processor.setLocatePpq (0.); processor.setInternalRunning (true); a.block();
+        REQUIRE (processor.noteSequencer().wheel.lane && ! processor.projectWheelManual());
+        a.midi.addEvent (M::noteOn (2, 81, .7f), 256); a.block();
+        REQUIRE (processor.projectWheelManual() && ! processor.noteSequencer().wheel.lane);
+        a.add (M::noteOff (2, 81)); processor.setInternalRunning (false); a.block();
+        processor.setLocatePpq (0.); processor.setInternalRunning (true); a.block();
+        REQUIRE (processor.noteSequencer().wheel.lane);
+        osui::KeyboardWheel mouse (processor, osui::KeyboardWheel::Mod);
+        REQUIRE (mouse.begin() && mouse.setRaw (.5f)); a.block(); mouse.end(); a.block();
+        REQUIRE (processor.projectWheelManual() && ! processor.noteSequencer().wheel.lane);
+        REQUIRE (vital::LiveDemoAccess::wheel (*processor.engine().getEngine(), 0) == .5f);
+        REQUIRE (vital::LiveDemoAccess::wheel (*processor.engine().getEngine(), 1) == .5f);
+        processor.setInternalRunning (false); a.block();
+        processor.setLocatePpq (0.); processor.setInternalRunning (true);
+        a.midi.addEvent (M::controllerEvent (1, 1, 0), 256); a.block();
+        REQUIRE (processor.projectWheelManual() && ! processor.noteSequencer().wheel.lane);
+        REQUIRE (vital::LiveDemoAccess::wheel (*processor.engine().getEngine(), 0) == 0.f);
+        processor.setInternalRunning (false); a.block();
+        REQUIRE (! processor.projectWheelManual());
+        std::puts ("PASS pre-callback host automation, last-sample keyboard and CC1 zero, bypass, restart and mouse");
+    }
+
+    std::puts ("PASS PROJECT CC1 audio, host, hardware and UI writes, stop, reload, bypass, save and host-only");
+}
+
+
+void originalPerformanceCopy()
+{
+    Run r;
+    r.load();
+    const auto a = r.p.presetDemo();
+    REQUIRE (a->modWheelCount == 2 && a->pitchBendCount == 0);
+    // Two tracks, running status, channel 16, repeated and centred wheel values.
+    // Controller 33 is not CC1. Data bytes inside meta events are not messages.
+    std::vector<unsigned char> smf {
+        'M','T','h','d',0,0,0,6,0,1,0,2,0,96,
+        'M','T','r','k',0,0,0,12, 0,144,60,90, 96,128,60,0, 0,255,47,0,
+        'M','T','r','k',0,0,0,0, 0,255,1,3,176,1,224,
+        0,191,1,0, 0,1,0, 0,33,10, 0,239,0,64, 12,127,127, 84,0,64, 0,255,47,0 };
+    smf[41] = (unsigned char) (smf.size() - 42);
+    auto doc = json::parse (local ("plain.errasynth").loadFileAsString().toStdString());
+    doc["erra_demo"] = { { "version", 1 }, { "smfBase64", juce::Base64::toBase64 (smf.data(), smf.size()).toStdString() } };
+    REQUIRE (local ("wheels.errasynth").replaceWithText (juce::String (doc.dump())));
+    REQUIRE (r.p.importPreset (local ("wheels.errasynth")));
+    const auto d = r.p.presetDemo();
+    REQUIRE (d && d->modWheelCount == 2 && d->pitchBendCount == 3 && d->otherControlCount == 1);
+    REQUIRE (d->events.size() == 4 && d->pattern.count == 1);
+    REQUIRE (osui::PresetDemoRoll::writeMidi (local ("original.mid"), d));
+    juce::MemoryBlock bytes;
+    REQUIRE (local ("original.mid").loadFileAsData (bytes) && bytes == juce::MemoryBlock (smf.data(), smf.size()));
+
+    juce::Component parent;
+    parent.setVisible (true);
+    osui::DemoProjectCopy prompt (r.p);
+    parent.addChildComponent (prompt);
+    prompt.setSize (1060, 643);
+    int saves = 0, copies = 0;
+    prompt.onExport = [&] (auto source) { REQUIRE (source == d); ++saves; };
+    prompt.onConfirmed = [&] (auto) { ++copies; };
+    auto click = [&] (const char* id) {
+        auto* b = dynamic_cast<juce::Button*> (prompt.findChildWithID (id));
+        REQUIRE (b && b->isVisible());
+        auto cb = b->onClick;
+        cb();
+    };
+    const auto revision = r.p.notePatternRevision();
+    prompt.open (d);
+    REQUIRE (prompt.getName().contains ("CC1"));
+    REQUIRE (! prompt.getName().contains ("channel 1") && ! prompt.getName().contains (juce::String::fromUTF8 ("通道 1")));
+    click ("rollDemoCopyCancel");
+    prompt.open (d);
+    click ("rollDemoCopyExport");
+    REQUIRE (saves == 1 && copies == 0 && r.p.notePatternRevision() == revision);
+    prompt.open (d);
+    auto old = dynamic_cast<juce::Button*> (prompt.findChildWithID ("rollDemoCopyExport"))->onClick;
+    prompt.dismiss();
+    // Keep the first track only. The existing chord fixture deliberately
+    // overlaps the same pitch across two channels and cannot be copied.
+    smf.resize (34);
+    smf[9] = 0;
+    smf[11] = 1;
+    doc["erra_demo"]["smfBase64"] = juce::Base64::toBase64 (smf.data(), smf.size()).toStdString();
+    REQUIRE (local ("notes.errasynth").replaceWithText (juce::String (doc.dump())));
+    REQUIRE (r.p.importPreset (local ("notes.errasynth")));
+    prompt.open (r.p.presetDemo());
+    REQUIRE (! prompt.findChildWithID ("rollDemoCopyExport"));
+    old();
+    click ("rollDemoCopyConfirm");
+    REQUIRE (saves == 1 && copies == 1);
+    // One note on channel 2. Channel 16 only carries controllers, and
+    // repeating the same tempo in a separate track is not a tempo change.
+    smf[9] = 1;
+    smf[11] = 2;
+    smf[23] = 145;
+    smf[27] = 129;
+    smf.insert (smf.end(), { 'M','T','r','k',0,0,0,22,
+        0,255,81,3,7,161,32, 0,191,1,48, 48,255,81,3,7,161,32, 48,255,47,0 });
+    const auto zh = osui::UiSettings::get().factLanguage() == "zh";
+    for (bool changing : { false, true })
+    {
+        if (changing) smf[smf.size() - 5] = 64;
+        doc["erra_demo"]["smfBase64"] = juce::Base64::toBase64 (smf.data(), smf.size()).toStdString();
+        REQUIRE (local ("timing.errasynth").replaceWithText (juce::String (doc.dump())));
+        REQUIRE (r.p.importPreset (local ("timing.errasynth")));
+        auto source = r.p.presetDemo();
+        REQUIRE (source && source->modWheelCount == 1 && source->pattern.count == 1);
+        r.set ("mod_wheel", .625f);
+        r.set ("pitch_wheel", -.375f);
+        prompt.open (source);
+        const auto text = prompt.getName();
+        REQUIRE (text.contains (juce::String::fromUTF8 (zh ? "通道 1 导出" : "export on channel 1")));
+        REQUIRE (! text.contains (juce::String::fromUTF8 (zh ? "合并" : "merge")));
+        REQUIRE (text.contains (juce::String::fromUTF8 (zh ? "不复制变速" : "Tempo changes")) == changing);
+        click ("rollDemoCopyCancel");
+        REQUIRE (osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source));
+        juce::MemoryBlock saved;
+        REQUIRE (local ("timing.mid").loadFileAsData (saved) && saved == juce::MemoryBlock (smf.data(), smf.size()));
+        REQUIRE (r.p.engine().getControls().at ("mod_wheel")->value() == .625f);
+        REQUIRE (r.p.engine().getControls().at ("pitch_wheel")->value() == -.375f);
+    }
+    std::puts ("PASS repeated vs changed tempo, note channel 2, controls on 16, wheel values intact");
+    std::puts ("PASS original MIDI bytes, per-channel CC1/bend counts, copy, cancel, stale action and notes only");
+}
+
+
 void projectSaveSessions()
 {
     Run r;
@@ -900,6 +1353,11 @@ int main()
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     {Run r;r.make();r.make(true);}
+    originalPerformanceCopy();
+    projectExportEdges();
+    projectWheelClock();
+    projectExpression();
+    projectWheelRecall();
     projectSaveSessions();
     projectDemoCopy();
     bool revised=freshSound();
