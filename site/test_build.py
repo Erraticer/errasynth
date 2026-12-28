@@ -338,6 +338,17 @@ class GuideTests(unittest.TestCase):
                     self.assertEqual((media / f"{key}-{side}.wav").read_bytes()[:4], b"RIFF")
                     self.assertEqual((media / f"case-{i:02}{side}.mp4").read_bytes()[4:8], b"ftyp")
 
+    def test_chinese_home_uses_root_assets(self):
+        dist = self.stage("release")
+        page = (dist / "zh/index.html").read_text("utf8")
+        self.assertNotRegex(page, r'(?:src|href)="assets/')
+        self.assertIn('src="/assets/studio.js?entry=zh&amp;', page)
+        self.assertIn('href="#showcase"', page)
+        self.assertIn('href="#windows"', page)
+        self.assertIn('href="/zh/changelog/"', page)
+        self.assertNotIn('<section id="listen"', page)
+        self.assertFalse((dist / "zh/assets").exists())
+
     def test_private_stage_excludes_guides(self):
         dist = self.stage("beta")
         self.assertIn("Disallow: /", (dist / "robots.txt").read_text("utf8"))

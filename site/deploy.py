@@ -217,6 +217,16 @@ def stage(root, factory_media=None):
         refs.add(og_rel)
 
     copied = []
+    if root == "release":
+        # Pages otherwise falls back to the root document, resolving its files under /zh/assets/.
+        # Keep local fragments and the canonical home URL. Share all media with the root page.
+        zh = re.sub(r'((?:src|href)=")assets/', r'\1/assets/', html)
+        # Give the new entry a fresh script URL even when the root script is cached.
+        zh = zh.replace('src="/assets/studio.js?', 'src="/assets/studio.js?entry=zh&amp;')
+        home = Path(DIST) / "zh" / "index.html"
+        home.parent.mkdir(exist_ok=True)
+        home.write_text(zh, encoding="utf-8", newline="\n")
+        copied.append("zh/index.html")
     if factory_media:
         import factory_media as library
         if library.CATALOG not in refs:

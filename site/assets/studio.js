@@ -45,6 +45,9 @@ if (fromPage?.origin === location.origin && performance.getEntriesByType('naviga
   const route = fromPage.pathname.match(/^\/(zh\/)?(?:guide|changelog)\/$/)
   if (route) language = route[1] ? 'zh' : 'en'
 }
+// The Chinese home link applies to this visit without changing the visitor's preference.
+const chineseHome = location.pathname === '/zh/' || location.pathname === '/zh'
+if (chineseHome) language = 'zh'
 translate(language)
 for (const btn of langs) btn.onclick = () => {
   translate(btn.dataset.lang)
@@ -178,6 +181,10 @@ platform.onchange = () => {
 }
 function reveal() {
   const target = document.getElementById(location.hash.slice(1))
+  if (chineseHome && !target && location.hash === '#listen') {
+    document.getElementById('showcase').scrollIntoView()
+    return
+  }
   const owner = downloads.find(panel => panel.contains(target))
   // Generic anchors such as #download keep the active deep-linked panel.
   if (owner) selectPlatform(owner.id)
