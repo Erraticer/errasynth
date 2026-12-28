@@ -7,11 +7,12 @@ import re
 
 
 # Pin the exact ordered display list and the separate file receipts. Neither input is published.
-MANIFEST = "42c52d4b2fe4d0b789b71050fa189828feb894139ca4a10e490ba218d3415315"
-RECEIPTS = "0f3fb8f9190f46a6de6ea158803b0a8a9b53b1fa75e5f688c0bfce7c52eb50af"
+MANIFEST = "f3066300a7fec3a3344307ecc0f600bfffeb01facc7347c9c6dc668a70c523a9"
+RECEIPTS = "1762da10b4a11a8d73bd04101047abc985bb489defdab9d16d9b2fc39d694774"
 CATALOG = "assets/solo/catalog.js"
 FIRST = 12
 BATCH = 60
+RATE_COUNTS = {128: 1611, 192: 5}
 
 
 def read_list(root, filename, digest):
@@ -24,6 +25,18 @@ def read_list(root, filename, digest):
     return json.loads(content)
 
 
+def check_clip(proof):
+    # Coordinates refer to the source recording. The endpoint is exclusive.
+    start, stop = proof["start_frame"], proof["stop_frame"]
+    frames, source = proof["frames"], proof["source_frames"]
+    if (not all(type(n) is int for n in (start, stop, frames, source))
+            or not 0 <= start < stop <= source or stop - start != frames):
+        raise ValueError("Invalid factory clip boundaries")
+    if ((proof["channels"], proof["sample_rate"]) != (2, 48000)
+            or proof["kbps"] not in RATE_COUNTS):
+        raise ValueError("Invalid factory audio format")
+
+
 def load(root):
     root = Path(root).resolve(strict=True)
     rows = read_list(root, "manifest.json", MANIFEST)
@@ -32,13 +45,15 @@ def load(root):
             or len(rows) != len(receipts) or {r["file"] for r in rows} != set(receipts)
             or Counter(r["source_batch"] for r in receipts.values()) != {"base420": 420, "extra1196": 1196}):
         raise ValueError("Incomplete Sessions collection")
+    if Counter(r["kbps"] for r in receipts.values()) != RATE_COUNTS:
+        raise ValueError("Unexpected factory bitrate distribution")
     for row in rows:
         filename = row["file"]
         receipt = receipts[filename]
+        check_clip(receipt)
         if (row["group"] != "released" or row["collection"] != "ErraSynth Sessions"
-                or receipt["collection"] != row["collection"] or receipt["release"] != "0.4.26"
-                or (receipt["channels"], receipt["kbps"], receipt["sample_rate"]) != (2, 128, 48000)):
-            raise ValueError("Unapproved collection or format")
+                or receipt["collection"] != row["collection"] or receipt["release"] != "0.4.26"):
+            raise ValueError("Unapproved collection")
         if not all(re.fullmatch(r"[\w &'()+.-]{1,60}", row[field]) for field in ("name", "type", "style")):
             raise ValueError("Unexpected display text")
         slug = re.sub("[^a-z0-9]+", "-", row["name"].lower()).strip("-")

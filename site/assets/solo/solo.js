@@ -387,7 +387,7 @@
     all = true
     filter()
   }
-  $('search').oncompositionend = $('search').oninput
+  $('search').addEventListener('compositionend', $('search').oninput)
   $('search').onkeydown = e => {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault()
@@ -461,11 +461,16 @@
   reduced.addEventListener?.('change', animate)
   new MutationObserver(language).observe(document.documentElement, {attributes:true, attributeFilter:['lang']})
   new ResizeObserver(peaks).observe(canvas)
-  if ('IntersectionObserver' in window) new IntersectionObserver(entries => {
-    visible = entries[0].isIntersecting
-    $('current').hidden = entries[0].boundingClientRect.bottom > 0
-    animate()
-  }).observe(canvas)
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting
+      animate()
+    }).observe(canvas)
+    // Keep the name with the controls as soon as the main title starts scrolling offscreen.
+    new IntersectionObserver(entries => {
+      $('current').hidden = entries[entries.length - 1].boundingClientRect.top >= 0
+    }, {threshold:1}).observe($('name'))
+  }
   host.hidden = false
   rebuild()
   language()

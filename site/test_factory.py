@@ -20,10 +20,26 @@ class FactoryTests(unittest.TestCase):
             self.assertLess(text.index("assets/solo/catalog.js"), text.index("assets/solo/solo.js"))
             self.assertIn('id="showcase-link" href="#showcase"', text)
             self.assertIn(media.CATALOG + "?v=" + media.MANIFEST[:12], text)
+            self.assertIn("assets/solo/solo.js?v=sessions2", text)
             part = text.split('<section id="listen"', 1)[1].split("</section>", 1)[0]
             for title in ("Factory presets", "原厂预设试听", "随机听", "1,616", "1,196", 'id="solo-search"'):
                 self.assertIn(title, part)
             self.assertNotRegex(part, r"\b(?:autoplay|download|src|preload|href)\b")
+
+    def test_clip_format_and_source_range(self):
+        proof = dict(start_frame=24000, stop_frame=120000, source_frames=144000,
+                     frames=96000, channels=2, kbps=128, sample_rate=48000)
+        self.assertEqual(media.RATE_COUNTS, {128: 1611, 192: 5})
+        for rate in (128, 192):
+            media.check_clip(dict(proof, kbps=rate))
+            media.check_clip(dict(proof, kbps=rate, start_frame=0, frames=120000,
+                                  source_frames=120000))
+        for override in (dict(start_frame=-1), dict(start_frame=24000.0),
+                         dict(stop_frame=24000, frames=0), dict(stop_frame=120001),
+                         dict(start_frame=120000), dict(source_frames=119999),
+                         dict(kbps=160), dict(channels=1), dict(sample_rate=44100)):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                media.check_clip({**proof, **override})
 
     def test_unknown_inputs_rejected(self):
         with tempfile.TemporaryDirectory() as d:
