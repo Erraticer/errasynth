@@ -7,9 +7,29 @@ import re
 
 
 # Pin the exact ordered display list and the separate file receipts. Neither input is published.
-MANIFEST = "f3066300a7fec3a3344307ecc0f600bfffeb01facc7347c9c6dc668a70c523a9"
-RECEIPTS = "1762da10b4a11a8d73bd04101047abc985bb489defdab9d16d9b2fc39d694774"
+MANIFEST = "e16754be73f1bb09471d2f02762c4cba31d35f5b1d5d29984408732650ea083b"
+RECEIPTS = "00fd5de3485ab83c23ec520dd7ae56610b5bd2509083c142002b66873171c4b6"
 CATALOG = "assets/solo/catalog.js"
+# Keep the original wave paths. Only revised clips and their peak blocks need cache keys.
+WAVE_BASE = "f3066300a7fe"
+# Keep this set cumulative for files that have changed since their first public preview.
+REVISED = frozenset({
+    "factory-bent-horsehair-solo.mp3",
+    "factory-distant-pylon-solo.mp3",
+    "factory-dune-chanter-solo.mp3",
+    "factory-frozen-root-solo.mp3",
+    "factory-green-loom-solo.mp3",
+    "factory-high-meadow-solo.mp3",
+    "factory-kindle-air-solo.mp3",
+    "factory-lake-brass-wire-solo.mp3",
+    "factory-pallbearer-solo.mp3",
+    "factory-porch-cello-solo.mp3",
+    "factory-pressure-leak-solo.mp3",
+    "factory-ridge-pulse-solo.mp3",
+    "factory-seated-ivory-solo.mp3",
+    "factory-turnstile-fern-solo.mp3",
+    "factory-underpass-felt-solo.mp3",
+})
 FIRST = 12
 BATCH = 60
 RATE_COUNTS = {128: 1611, 192: 5}
@@ -42,6 +62,7 @@ def load(root):
     rows = read_list(root, "manifest.json", MANIFEST)
     receipts = read_list(root, "receipts.json", RECEIPTS)
     if (len(rows) != 1616 or len({row["name"] for row in rows}) != len(rows)
+            or not REVISED.issubset(receipts)
             or len(rows) != len(receipts) or {r["file"] for r in rows} != set(receipts)
             or Counter(r["source_batch"] for r in receipts.values()) != {"base420": 420, "extra1196": 1196}):
         raise ValueError("Incomplete Sessions collection")
@@ -88,6 +109,7 @@ def stage(source, destination):
     if audio.resolve(strict=True) != audio:
         raise ValueError("Expected a local audio directory")
     written = []
+    versions = {}
     for row in rows:
         filename = row["file"]
         path = audio / filename
@@ -97,6 +119,8 @@ def stage(source, destination):
         content = path.read_bytes()
         if len(content) != proof["bytes"] or sha256(content).hexdigest() != proof["sha256"]:
             raise ValueError(f"Factory preview mismatch: {filename}")
+        if filename in REVISED:
+            versions[filename] = proof["sha256"][:12]
         target = destination / "audio" / filename
         target.parent.mkdir(exist_ok=True, parents=True)
         target.write_bytes(content)
@@ -104,13 +128,18 @@ def stage(source, destination):
     (destination / "waves").mkdir(exist_ok=True)
     for start in range(FIRST, len(rows), BATCH):
         i = (start - FIRST) // BATCH
-        peaks = [r["wave"] for r in rows[start:start+BATCH]]
-        target = destination / "waves" / f"{MANIFEST[:12]}-{i}.js"
+        block = rows[start:start+BATCH]
+        peaks = [r["wave"] for r in block]
+        target = destination / "waves" / f"{WAVE_BASE}-{i}.js"
         text = f"window.ErraFactoryWaves[{i}]={serialize(peaks)};\n"
+        if any(r["file"] in REVISED for r in block):
+            versions[target.name] = sha256(text.encode("utf8")).hexdigest()[:12]
         target.write_text(text, encoding="utf8", newline="\n")
         written.append(target)
     catalog = destination / "catalog.js"
-    text = f"window.ErraFactory={serialize(pack(rows))};\n"
+    data = pack(rows)
+    data.update(waveBase=WAVE_BASE, versions=versions)
+    text = f"window.ErraFactory={serialize(data)};\n"
     catalog.write_text(text, encoding="utf8", newline="\n")
     written.append(catalog)
     return written

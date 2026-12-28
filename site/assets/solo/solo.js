@@ -13,6 +13,12 @@
   const pending = new Set()
   const peaksBase = new URL('waves/', document.currentScript.src)
   const base = new URL('audio/', document.currentScript.src)
+  function assetURL(file, folder) {
+    const url = new URL(file, folder)
+    const revision = data.versions?.[file]
+    if (revision) url.searchParams.set('v', revision)
+    return url.href
+  }
   const $ = id => document.getElementById('solo-' + id)
   const t = (zh, en) => document.documentElement.lang.startsWith('zh') ? zh : en
   const types = {Keys:'键盘', Lead:'主音', Bass:'低音', Pluck:'拨弦',
@@ -159,7 +165,7 @@
       }
       if (track.index >= start && track.index < start + chunk.length) peaks()
     }
-    script.src = new URL(data.rev + '-' + i + '.js', peaksBase).href
+    script.src = assetURL((data.waveBase || data.rev) + '-' + i + '.js', peaksBase)
     document.head.append(script)
   }
   function paintState() {
@@ -289,7 +295,7 @@
     wait()
     if (fresh) {
       a.preload = 'none'
-      a.src = new URL(track.file, base).href
+      a.src = assetURL(track.file, base)
     } else if (a.duration) a.currentTime = position * a.duration
     a.play().catch(e => { if (e.name !== 'AbortError') fail() })
   }

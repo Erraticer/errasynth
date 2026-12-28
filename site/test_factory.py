@@ -20,7 +20,7 @@ class FactoryTests(unittest.TestCase):
             self.assertLess(text.index("assets/solo/catalog.js"), text.index("assets/solo/solo.js"))
             self.assertIn('id="showcase-link" href="#showcase"', text)
             self.assertIn(media.CATALOG + "?v=" + media.MANIFEST[:12], text)
-            self.assertIn("assets/solo/solo.js?v=sessions2", text)
+            self.assertIn("assets/solo/solo.js?v=sessions3", text)
             part = text.split('<section id="listen"', 1)[1].split("</section>", 1)[0]
             for title in ("Factory presets", "原厂预设试听", "随机听", "1,616", "1,196", 'id="solo-search"'):
                 self.assertIn(title, part)
@@ -48,6 +48,7 @@ class FactoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 media.load(folder)
 
+    @patch.object(media, "REVISED", {"factory-sound-0-solo.mp3", "factory-sound-12-solo.mp3"})
     def test_one_public_file_per_row(self):
         with tempfile.TemporaryDirectory() as d:
             source, dest = Path(d) / "source", Path(d) / "dest"
@@ -55,7 +56,7 @@ class FactoryTests(unittest.TestCase):
             audio.mkdir(parents=True)
             rows = []
             proofs = {}
-            for i in range(13):
+            for i in range(73):
                 file = f"factory-sound-{i}-solo.mp3"
                 data = str(i).encode()
                 (audio / file).write_bytes(data)
@@ -65,10 +66,17 @@ class FactoryTests(unittest.TestCase):
             (audio / "exclude.mp3").write_bytes(b"unlisted")
             with patch.object(media, "load", return_value=(rows, proofs)):
                 result = media.stage(source, dest)
-                self.assertEqual(len(result), 15)
+                self.assertEqual(len(result), 76)
                 self.assertEqual({p.name for p in (dest / "audio").iterdir()}, set(proofs))
                 load = (dest / "catalog.js").read_text(encoding="utf8").split("=", 1)[1].strip()[:-1]
-                self.assertEqual(len(json.loads(load)["first"]), 12)
+                data = json.loads(load)
+                self.assertEqual(len(data["first"]), 12)
+                wave = dest / "waves" / (data["waveBase"] + "-0.js")
+                self.assertEqual(data["versions"], {
+                    rows[0]["file"]: proofs[rows[0]["file"]]["sha256"][:12],
+                    rows[12]["file"]: proofs[rows[12]["file"]]["sha256"][:12],
+                    wave.name: hashlib.sha256(wave.read_bytes()).hexdigest()[:12],
+                })
                 (audio / rows[0]["file"]).write_bytes(b"!")
                 with self.assertRaises(ValueError):
                     media.stage(source, Path(d) / "other")
