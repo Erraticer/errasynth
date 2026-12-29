@@ -46,6 +46,7 @@ namespace osui
             // Only intervals of positive duration count. Repeated tempo
             // events or same-tick overrides need not change the performance.
             int micros = 500000, firstTempo = 0;
+            bool tempoAtStart = false;
             double since = 0;
             auto observeTempo = [&] (double time)
             {
@@ -58,6 +59,7 @@ namespace osui
                 const int kind = event.status >> 4;
                 if (event.status == 255)
                 {
+                    if (event.tick == 0) tempoAtStart = true;
                     observeTempo (event.time);
                     since = event.time;
                     micros = event.value;
@@ -126,9 +128,29 @@ namespace osui
                                  : "Copy " + notes + " to the editable piano roll.";
             }
             message_ << tr ("\nThe DEMO loop replaces the current loop and swing.", "\nDEMO 循环将替换当前循环和摇摆设置。")
-                     << tr ("\nVelocities stay. Timing rounds to 1/96 of a beat.", "\n保留力度，时值按 1/96 拍取整。")
-                     << tr ("\nPROJECT uses its own tempo.", "\n采用 PROJECT 的速度。");
-            if (tempoChanges) message_ << tr (" Tempo changes are skipped.", "不复制变速。");
+                     << tr ("\nVelocities stay. Timing rounds to 1/96 of a beat.", "\n保留力度，时值按 1/96 拍取整。");
+
+            // Same clock choice as Save preset + MIDI, sampled only when opening.
+            // uiBpm retains the last host report even if the host stops sending it.
+            const double host = proc_.uiBpm();
+            const double project = host > 0.0 ? host : proc_.internalBpm();
+            const auto bpm = [] (double value)
+            {
+                return juce::String (value, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
+            };
+            if (tempoChanges)
+                message_ << tr ("\nTempo changes skipped.", "\n不复制变速。");
+            else if (tempoAtStart && firstTempo > 0)
+                message_ << "\nDEMO " << bpm (60000000.0 / firstTempo) << tr (".", "。");
+            else
+                message_ << tr ("\nDEMO 120 BPM (default).", "\nDEMO 120 BPM（默认）。");
+
+            if (std::isfinite (project) && project >= 20.0 && project <= 300.0)
+                message_ << tr (" PROJECT uses ", "PROJECT 采用 ") << bpm (project)
+                         << (host > 0.0 ? tr (" (last host report).", "（宿主上次上报）。")
+                                        : tr (" (internal).", "（内部）。"));
+            else
+                message_ << tr (" PROJECT tempo unavailable.", "PROJECT 速度不可用。");
             if (multipleChannels) message_ << tr ("\nNote channels merge into channel 1.", "\n多个音符通道合并到通道 1。");
             else if (firstChannel > 0) message_ << tr ("\nNotes export on channel 1.", "\n音符将从通道 1 导出。");
             message_ << tr ("\nThe original DEMO stays intact. You can undo the copy.", "\n原始 DEMO 保持不变。复制后可撤销。");
