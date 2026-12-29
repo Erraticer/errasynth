@@ -2599,7 +2599,7 @@ void ErraSynthAudioProcessor::startSamplePreview()
         for (int i = 0; i < count; ++i)
             worst = juce::jmax (worst, std::abs (begin[i]), right ? std::abs (right[i]) : 0.0f);
 
-    samplePreview_.setSource (begin, count, (double) sample->sampleRate(), nullptr, right);
+    samplePreview_.setSource (begin, count, (double) sample->sampleRate(), right);
 
     //  The window, as fractions of the picture, for the played-region highlight.
     //  Recorded before start() so a tick that lands between the two cannot see
@@ -2626,34 +2626,25 @@ void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& 
                                                const osui::sampleedit::Edit& shape)
 {
     const int length = take.getNumSamples();
-    if (length < 2 || take.getNumChannels() < 1 || sampleRate <= 0.0)
+    if (length < 2 || take.getNumChannels() < 1 || ! std::isfinite (sampleRate) || sampleRate <= 0.0)
     {
         samplePreview_.reset();
         return;
     }
 
-    // REC keeps its existing mono, shaped take preview.
-    //
-    //  The whole buffer, not just [in, out): the shape's fractions are fractions
-    //  of this same buffer, so trimming by copying first would need the trim
-    //  re-expressed in slice coordinates - two mappings where envelopeAt() needs
-    //  one. The copy is a few megabytes of memcpy on the message thread, which
-    //  is what setTake() already pays.
-    samplePreview_.setSource (take.getReadPointer (0), length, sampleRate, &shape);
-
-    //  A take's shape always covers the whole picture, so the highlight's frame
-    //  is the picture. The trim is inside the shape, not around it.
-    previewFrom_ = 0.0f;
-    previewTo_   = 1.0f;
+    // Use exactly the trimmed stereo edit that SAVE AS and drag-out use,
+    // including their common gain reduction when either channel exceeds 1.
+    int first = 0;
+    auto edited = osui::sampleedit::bake (take, shape, first);
+    previewFrom_ = (float) first / (float) length;
+    previewTo_ = (float) (first + edited.getNumSamples()) / (float) length;
+    samplePreview_.setPreparedSource (std::move (edited), sampleRate);
 
     samplePreview_.start();
 
     if (osui::moddrag::traceEnabled())
     {
-        float worst = 0.0f;
-        const float* pcm = take.getReadPointer (0);
-        for (int i = 0; i < length; ++i)
-            worst = juce::jmax (worst, std::abs (pcm[i]));
+        const float worst = take.getMagnitude (0, length);
 
         osui::moddrag::trace ("samplepreview src take samples " + juce::String (length)
                         + " rate " + juce::String (sampleRate)
@@ -2676,7 +2667,7 @@ std::uint64_t ErraSynthAudioProcessor::startSlicePreview (const juce::AudioBuffe
         return 0;
     previewFrom_ = 0.0f;
     previewTo_ = 1.0f;
-    samplePreview_.setSource (clip.getReadPointer (0), clip.getNumSamples(), rate, nullptr,
+    samplePreview_.setSource (clip.getReadPointer (0), clip.getNumSamples(), rate,
                               clip.getNumChannels() > 1 ? clip.getReadPointer (1) : nullptr, repeat);
     samplePreview_.start();
     return samplePreview_.sourceId();

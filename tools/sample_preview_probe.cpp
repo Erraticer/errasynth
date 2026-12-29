@@ -98,6 +98,66 @@ int main()
     block(); block();
     const float expected = .175f * shape.levelGain();
     check (flat (expected, expected), "REC shape and level");
+    clip.clear (0, 0, 8192);
+    p->startTakePreview (clip, 48000, shape);
+    block(); block();
+    check (flat (0.f, expected), "REC right channel and level");
+
+    // Deliberately distinct channels, loud unselected regions, and a boost.
+    // A left-only preview or an independent per-channel limiter cannot pass.
+    shape.in = .25f;
+    shape.out = .75f;
+    shape.levelDb = 6.f;
+    for (int i = 0; i < clip.getNumSamples(); ++i)
+    {
+        clip.setSample (0, i, i < 2048 || i >= 6144 ? 2.f : .50f);
+        clip.setSample (1, i, -1.25f);
+    }
+    p->startTakePreview (clip, 48000, shape);
+    block(); block();
+    check (flat (.28f, -.7f) && std::abs (p->samplePreviewPhase() - .28125f) < 1.e-5f,
+           "REC trim starts in place, linked gain matches stereo export");
+    check (p->samplePreviewPeak() <= .70001f && clip.getSample (1, 4000) == -1.25f,
+           "REC preview headroom without changing the take");
+
+    shape.fadeIn = .125f;
+    shape.fadeOut = .175f;
+    osui::sampleedit::Pcm source;
+    source.buffer.makeCopyOf (clip);
+    source.sampleRate = 48000.;
+    auto baked = osui::sampleedit::bake (source, shape);
+    if (baked.getNumSamples() != 4096 || baked.getNumChannels() != 2)
+    {
+        check (false, "REC export window");
+        return 1;
+    }
+    p->startTakePreview (clip, 48000, shape);
+    clip.clear();
+    float error = 0.f;
+    for (int n = 0; n < 32; ++n)
+    {
+        block();
+        if (n == 0) continue; // preview-only click suppression
+        for (int i = 0; i < 128; ++i)
+            for (int c = 0; c < 2; ++c)
+                error = std::max (error, std::abs (audio.getSample (c, i)
+                    - baked.getSample (c, n * 128 + i) * errasynth::SamplePreview::kGain));
+    }
+    check (error < 1.e-5f, "REC full stereo fades follow the exported edit on an independent copy");
+    block();
+    check (flat (0, 0) && p->samplePreviewPhase() < 0, "REC stops at trim end");
+    shape.reset();
+    juce::AudioBuffer<float> mono (1, 8192);
+    mono.copyFrom (0, 0, a.data(), 8192);
+    mono.setSample (0, 0, -.25f);
+    p->startTakePreview (mono, 24000, shape);
+    block(); block();
+    check (flat (.175f, .175f) && std::abs (p->samplePreviewPhase() - .015625f) < 1.e-5f,
+           "REC mono after stereo, 24 kHz into 48 kHz");
+    for (int i = 2; i < 128; ++i) block();
+    check (flat (.175f, .175f), "REC one-shot includes the final sample without wrapping");
+    block();
+    check (flat (0, 0) && p->samplePreviewPhase() < 0, "REC one-shot ends at source length");
     p->releaseResources();
     return failures ? 1 : 0;
 }

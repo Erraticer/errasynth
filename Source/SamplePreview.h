@@ -1,17 +1,9 @@
 #pragma once
-#include <juce_core/juce_core.h>
-
-//  The take path carries the editor's shape, and the shape is envelopeAt() - the
-//  same function the picture draws and the bake writes (see the two rules at the
-//  top of SampleEdit.h). A second copy of that mapping here is how "what I heard"
-//  and "what got exported" start disagreeing, so this header takes the model
-//  rather than the numbers.
-#include "ui/SampleEdit.h"
-
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <atomic>
 #include <cmath>
 #include <thread>
-#include <vector>
+#include <utility>
 
 namespace errasynth
 {
@@ -47,12 +39,8 @@ namespace errasynth
 //      play_end) exactly as the engine would. The zone's level and gain are
 //      NOT applied: those are mix decisions about the part this zone plays in
 //      the instrument, and the preview is not that.
-//    - On the REC page the *shape* IS applied, and the opposite argument holds
-//      there: a take's trim, fades and level have no meaning outside "this is
-//      what will be exported", so an audition that skipped them would be
-//      answering a question about a file that is never going to exist. The shape
-//      arrives as osui::sampleedit::Edit and is read through envelopeAt(), so
-//      the curve the picture draws is the curve the ear gets.
+//    - REC supplies the same trimmed stereo buffer as export. Both channels
+//      already share the edit's envelope and peak correction.
 //    - The fades are ours. With no envelope there is nothing to hide a step
 //      behind, so two milliseconds in and six out are ramps this class owns -
 //      without them every press would be a click.
@@ -83,51 +71,49 @@ public:
     //  Playback then uses only this private buffer. A long audition never
     //  pins an engine BankRead across callbacks or borrows the editor's PCM.
     void setSource (const float* pcm, int length, double sourceRate,
-                    const osui::sampleedit::Edit* shape = nullptr, const float* right = nullptr, bool repeat = false)
+                    const float* right = nullptr, bool repeat = false)
+    {
+        if (pcm == nullptr || length <= 0 || ! std::isfinite (sourceRate) || sourceRate <= 0.0)
+        {
+            reset();
+            return;
+        }
+
+        juce::AudioBuffer<float> next (right != nullptr ? 2 : 1, length);
+        next.copyFrom (0, 0, pcm, length);
+        if (right != nullptr) next.copyFrom (1, 0, right, length);
+        if (repeat)
+        {
+            // Smooth the seam once on the private copy, keeping the head and period intact.
+            const int count = juce::jmin (length / 4, (int) std::lround (sourceRate * 0.001));
+            for (int ch = 0; ch < next.getNumChannels(); ++ch)
+            {
+                auto* x = next.getWritePointer (ch);
+                for (int k = 0; k < count; ++k)
+                {
+                    auto& v = x[length - count + k];
+                    v += (x[0] - v) * ((k + 1.0f) / count);
+                }
+            }
+        }
+        setPreparedSource (std::move (next), sourceRate, repeat);
+    }
+
+    // Transfer owned PCM only. Allocation, edits and disposal of the old
+    // buffer all stay on the message thread outside the audio gate.
+    void setPreparedSource (juce::AudioBuffer<float>&& prepared, double sourceRate, bool repeat = false)
     {
         ++sourceId_;
         takeGate();
         active_.store (false, std::memory_order_relaxed);
-        length_ = 0;
         releasing_ = false;
         envelope_ = 0.0f;
         position_ = 0.0;
         progress_.store (0.0f, std::memory_order_relaxed);
-
-        //  The shape is copied with the audio and read on the audio thread, so
-        //  moving a fade handle while the button is held cannot make the block
-        //  half-old/half-new: the two are published together under the gate.
+        std::swap (source_, prepared);
+        length_ = source_.getNumSamples();
+        sourceRate_ = sourceRate;
         looping_ = repeat;
-        shapeOn_ = shape != nullptr;
-        shape_ = shape != nullptr ? *shape : osui::sampleedit::Edit();
-        shapeGain_ = shapeOn_ ? shape_.levelGain() : 1.0f;
-
-        right_.clear();
-        if (pcm != nullptr && length > 0 && sourceRate > 0.0)
-        {
-            pcm_.assign (pcm, pcm + length);
-            if (right != nullptr) right_.assign (right, right + length);
-            if (looping_)
-            {
-                // Smooth a non-zero boundary on the private preview copy only.
-                // Keep the head and period intact. No per-wrap work or allocation.
-                const auto bridge = [length, sourceRate] (std::vector<float>& x)
-                {
-                    if (x.empty()) return;
-                    const int count = juce::jmin (length / 4, (int) std::lround (sourceRate * 0.001));
-                    const float head = x.front();
-                    for (int k = 0; k < count; ++k)
-                    {
-                        auto& v = x[(size_t) (length - count + k)];
-                        v += (head - v) * ((k + 1.0f) / count);
-                    }
-                };
-                bridge (pcm_);
-                bridge (right_);
-            }
-            length_ = length;
-            sourceRate_ = sourceRate;
-        }
         giveGate();
     }
 
@@ -162,23 +148,7 @@ public:
     //  Nothing loaded, nothing playing, buffer released. Used when the press
     //  lands on a zone that has no file yet - a row waiting for one, not a
     //  failure.
-    void reset()
-    {
-        ++sourceId_;
-        takeGate();
-        active_.store (false, std::memory_order_relaxed);
-        releasing_ = false;
-        envelope_ = 0.0f;
-        position_ = 0.0;
-        length_ = 0;
-        progress_.store (0.0f, std::memory_order_relaxed);
-        shapeOn_ = false;
-        shape_ = osui::sampleedit::Edit();
-        shapeGain_ = 1.0f;
-        std::vector<float>().swap (pcm_);
-        std::vector<float>().swap (right_);
-        giveGate();
-    }
+    void reset() { setPreparedSource ({}, 44100.0); }
 
     bool isActive() const noexcept { return active_.load (std::memory_order_relaxed); }
 
@@ -239,17 +209,8 @@ private:
         const float fadeIn  = (float) (1.0 / (kFadeInSeconds * rate));
         const float fadeOut = (float) (1.0 / (kFadeOutSeconds * rate));
 
-        const float* pcm = pcm_.data();
-        const float* stereo = right_.empty() ? nullptr : right_.data();
-
-        //  The shape, read once per block. `invSpan` maps a slice position to
-        //  the file fraction envelopeAt() expects, and the gain is the edit's
-        //  level - both are copies taken under the gate when the source was set,
-        //  so nothing here reads a member the message thread can move.
-        const bool shaped = shapeOn_;
-        const float shapeFrom = shape_.in;
-        const float shapeSpan = juce::jmax (1.0e-6f, shape_.out - shape_.in);
-        const float shapeGain = shapeGain_;
+        const float* pcm = source_.getReadPointer (0);
+        const float* stereo = source_.getNumChannels() > 1 ? source_.getReadPointer (1) : nullptr;
         const double invLength = 1.0 / (double) length_;
 
         //  Accumulated across the block and published once, or the early exits
@@ -280,7 +241,7 @@ private:
             if (looping_ && position_ >= length_)
                 position_ = std::fmod (position_, (double) length_);
             const int index = (int) position_;
-            if (! looping_ && index >= last)
+            if (! looping_ && index > last)
             {
                 //  The window ran out under the button. Stopping is the honest
                 //  answer: the file is over, not the gesture.
@@ -291,19 +252,10 @@ private:
 
             const float fraction = (float) (position_ - index);
             const float a = pcm[index];
-            const int next = index == last ? 0 : index + 1;
+            // A one-shot includes its final sample, without wrapping interpolation to the head.
+            const int next = index == last ? (looping_ ? 0 : last) : index + 1;
             const float b = pcm[next];
             float value = (a + (b - a) * fraction) * envelope_ * kGain;
-
-            if (shaped)
-            {
-                //  The slice is the whole take; `in`/`out` are the trim. The
-                //  fraction handed to envelopeAt is a fraction of the FILE, so
-                //  the fades (stored against the file too) land where the
-                //  picture draws them.
-                const float u = shapeFrom + (float) (position_ * invLength) * shapeSpan;
-                value *= osui::sampleedit::envelopeAt (shape_, u) * shapeGain;
-            }
 
             float other = value;
             if (stereo != nullptr)
@@ -338,20 +290,13 @@ private:
     void giveGate() { gate_.clear (std::memory_order_release); }
 
     std::uint64_t sourceId_ = 0;
-    std::vector<float> pcm_, right_;
+    juce::AudioBuffer<float> source_;
     int length_ = 0;
     double sourceRate_ = 44100.0;
     double position_ = 0.0;
     float envelope_ = 0.0f;
     bool releasing_ = false;
     bool looping_ = false;
-
-    //  The take's edit, or a default one. Copied under the gate with the audio;
-    //  read on the audio thread only while the gate is held. shapeGain_ is
-    //  levelGain() hoisted out of the sample loop - one std::pow, not 48000.
-    osui::sampleedit::Edit shape_;
-    bool  shapeOn_ = false;
-    float shapeGain_ = 1.0f;
 
     //  Written by the audio thread once per block, read by the picture's timer.
     //  See progress().

@@ -42,6 +42,7 @@ class ControlServer;
 #include "Audio/CallbackMeter.h"
 #include "AudioTap.h"            // errasynth::AudioTap — the `listen` stream's ring
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
+#include "ui/SampleEdit.h"
 #include "Vst3ZoneInput.h"
 #include "InstrumentMidi.h"
 #include "PresetDemo.h"

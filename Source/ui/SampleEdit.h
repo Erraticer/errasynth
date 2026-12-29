@@ -317,27 +317,26 @@ namespace osui::sampleedit
     // level - and because the envelope function is shared, the audio that comes
     // out is the shape that was on screen even when the fade sits on the trim
     // edge, which is the case a hand-rolled second implementation gets wrong.
-    inline juce::AudioBuffer<float> bake (const Pcm& pcm, const Edit& e)
+    inline juce::AudioBuffer<float> bake (const juce::AudioBuffer<float>& source, const Edit& e, int& first)
     {
         juce::AudioBuffer<float> out;
-        if (! pcm.ok())
+        first = 0;
+        const int n = source.getNumSamples();
+        if (n <= 0 || source.getNumChannels() == 0)
             return out;
 
-        const int n = pcm.length();
         const int from = juce::jlimit (0, n - 1, (int) std::lround (e.in * (float) n));
         const int to   = juce::jlimit (from + 1, n, (int) std::lround (e.out * (float) n));
         const int length = to - from;
-        if (length <= 0)
-            return out;
-
-        out.setSize (pcm.buffer.getNumChannels(), length);
+        first = from;
+        out.setSize (source.getNumChannels(), length);
         const float gain = e.levelGain();
         const float invN = 1.0f / (float) n;
 
         float peak = 0.0f;
         for (int ch = 0; ch < out.getNumChannels(); ++ch)
         {
-            const float* src = pcm.buffer.getReadPointer (ch);
+            const float* src = source.getReadPointer (ch);
             float* dst = out.getWritePointer (ch);
             for (int i = 0; i < length; ++i)
             {
@@ -356,6 +355,13 @@ namespace osui::sampleedit
             out.applyGain (1.0f / peak);
 
         return out;
+    }
+
+    inline juce::AudioBuffer<float> bake (const Pcm& pcm, const Edit& e)
+    {
+        if (! pcm.ok()) return {};
+        int first = 0;
+        return bake (pcm.buffer, e, first);
     }
 
     // 24-bit rather than float: it is the format every host, sampler and editor
