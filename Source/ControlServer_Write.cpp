@@ -171,14 +171,17 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 
     // A separate verb makes preview fail closed even on older servers.
     const bool preview = cmd == "previewParameters";
-    if (cmd == "setMany" || cmd == "setManyStrict" || preview)
+    const bool presetEdit = cmd == "setPresetParameters";
+    if (cmd == "setMany" || cmd == "setManyStrict" || presetEdit || preview)
     {
+        if (presetEdit && ! processor.supportsPresetEdit())
+            return fail ("setPresetParameters requires a VST3 instrument");
         Json applied = Json::object();
         Json appliedHz = Json::object();
         Json errors = Json::array();
 
         // A distinct command prevents an older server silently ignoring strict mode.
-        const bool strict = preview || cmd == "setManyStrict";
+        const bool strict = preview || presetEdit || cmd == "setManyStrict";
         if (request.count ("dryRun") || request.count ("dry_run"))
             return fail ("use the previewParameters command for a dry run");
         if (strict && (! request.count ("values") || ! request["values"].is_object()
@@ -315,6 +318,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         if (strict && (errors.empty() || preview))
         {
             std::string failure;
+            bool writing = false;
             if (! onMessageThread ([&] {
                 auto& controls = controlsOf (processor);
                 std::vector<ParameterChange> changes;
@@ -355,19 +359,29 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                     }
                 }
                 if (preview || ! errors.empty()) return;
-                failure = editParameters (processor, changes,
-                    [&] (const std::string& key, float value, float& out) {
-                        return writeControl (processor, key, value, out);
-                    });
+                if (presetEdit)
+                {
+                    if ((writing = processor.rejectPresetDuringWrite())) return;
+                    failure = processor.editPresetParameters (changes);
+                }
+                else
+                    failure = editParameters (processor, changes,
+                        [&] (const std::string& key, float value, float& out) {
+                            return writeControl (processor, key, value, out);
+                        });
                 if (failure.empty())
                     for (const auto& item : changes)
                         applied[item.name] = item.actual;
             })) return fail ("strict batch did not complete; read back before retrying");
+            if (writing)
+                return reply (Json{{"ok", false}, {"code", "AUTOMATION_WRITING"},
+                                   {"error", processor.presetWriteReason().toStdString()}}, envelope);
             if (! failure.empty()) return fail (failure);
         }
 
         Json b;
         b["applied"] = applied;
+        if (presetEdit) b["presetEdit"] = true;
         if (! appliedHz.empty()) b["hz"] = appliedHz;
         if (preview)
         {

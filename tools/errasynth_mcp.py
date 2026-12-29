@@ -89,7 +89,7 @@ import agent_draft as draft  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.13.0"
+SERVER_VERSION = "1.14.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -553,7 +553,7 @@ def _first_patch(client, hello):
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
                  "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "parameterPreview", "physicalUnits", "isolatedAnalysis", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
-    for key in ("oscillators", "effectChain"):
+    for key in ("oscillators", "effectChain", "presetEdit"):
         if key in caps:
             patch["capabilities"][key] = caps[key]
     _read_patch(client, caps, patch)
@@ -583,6 +583,8 @@ def _first_patch(client, hello):
         steps.append("set_parameters strict=true validates the entire batch before writing.")
     else:
         steps.append("Legacy parameter batches can partially apply. Read back before retrying.")
+    if caps.get("presetEdit"):
+        steps.append("For stopped VST3 sound design use set_parameters presetEdit=true throughout. No automation points. Read back via get_parameter.")
     steps.append("analyze_preset isolated=true repeats=3 excludes the user rack. Add trackChanges=true for edit diffs. Pass the intact report as compareTo after editing." if caps.get("isolatedAnalysis")
                  else "Read settings first. Offline analysis may interrupt playback.")
     if caps.get("waveRecipe"):
@@ -652,7 +654,7 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "parameterPreview", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
                                            "waveAudition", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
                 "target": "port:%d" % item.port,
                 "editTarget": osx.edit_target(item.port, hello.get("instanceId"))}
@@ -781,6 +783,8 @@ def tool_get_status(args: dict) -> str:
                          "measure": "Compare the same input passage in the host."}
     if caps.get("strictBatch"):
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
+    if caps.get("presetEdit"):
+        info["guide"]["presetEdit"] = "For stopped VST3 sound design use set_parameters presetEdit=true throughout. Read via get_parameter. Host automation can override."
     if caps.get("parameterPreview"):
         info["guide"]["preview"] = "Use set_parameters dryRun=true for before/after. Check valid and errors."
     if caps.get("physicalUnits"):
@@ -878,11 +882,12 @@ def tool_set_parameters(args: dict) -> str:
     values = _require(args, "values")
     if not isinstance(values, dict):
         raise osx.ErraSynthError("'values' must be an object of name -> value", "BAD_ARGUMENT")
-    if set(args) - {"values", "strict", "dryRun", "instance"}:
+    if set(args) - {"values", "strict", "dryRun", "presetEdit", "instance"}:
         raise osx.ErraSynthError("Unexpected argument. Use dryRun=true to preview.", "BAD_ARGUMENT")
-    if "dryRun" in args:
-        result = client.batch_reply(values, strict=args.get("strict", False), dry_run=args["dryRun"])
-        return _as_text(result if args["dryRun"] else result["applied"])
+    if "dryRun" in args or "presetEdit" in args:
+        result = client.batch_reply(values, strict=args.get("strict", False), dry_run=args.get("dryRun", False),
+                                    preset_edit=args.get("presetEdit", False))
+        return _as_text(result if args.get("dryRun") else result["applied"])
     return _as_text(client.set_many(values, strict=args.get("strict", False)))
 
 
@@ -1526,6 +1531,8 @@ def tool_draft_preset(args: dict) -> str:
         _check_edit_fields(name, payload)
         if name == "set_parameters" and payload.setdefault("strict", True) is not True:
             bad("Draft parameter batches are strict")
+        if name == "set_parameters" and "presetEdit" in payload:
+            bad("Omit presetEdit on an isolated draft")
         if name == "wavetable" and (payload.get("action", "status") not in ("generate", "status")
                                     or "wavDir" in payload or "path" in payload):
             bad("Draft wavetable supports status and generate. Use wave_frame for edits.")
@@ -1598,6 +1605,7 @@ def run_draft(argv):
                     properties.pop(key, None)
             if argv[1] == "set_parameters":
                 properties.pop("strict", None)
+                properties.pop("presetEdit", None)
             print(json.dumps(dict(schema, properties=properties), ensure_ascii=False))
             return 0
         if argv == ["--stdin"]:
@@ -1913,6 +1921,8 @@ TOOLS = [
             "properties": {
                 "dryRun": {"type": "boolean", "default": False,
                            "description": "Requires parameterPreview. Strict read-only check. Review valid, errors and changes."},
+                "presetEdit": {"type": "boolean", "default": False,
+                               "description": "Requires presetEdit. Strict VST3 instrument edit without automation points. Use consistently when processing is stopped. Read back with get_parameter, as the host may cache old values."},
                 "strict": {"type": "boolean", "default": False,
                            "description": "0.4.8+: validate every control and range before any write, then group undo. Use JSON numbers, booleans or known labels. Older plugins reject this command."},
                 "values": {"type": "object", "description": "object of control name -> value"},

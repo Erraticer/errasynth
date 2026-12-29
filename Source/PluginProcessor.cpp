@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "BridgeParameterEdit.h"
 
 // The full JUCE tree includes Cockos' VST3 interface. A minimal JUCE tree
 // still supports the standard IComponentHandler2::setDirty notification.
@@ -1114,6 +1115,11 @@ void ErraSynthAudioProcessor::refreshGui()
 
 bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::mono_float value)
 {
+    return applyControlValue (name, value, true);
+}
+
+bool ErraSynthAudioProcessor::applyControlValue (const std::string& name, vital::mono_float value, bool notifyParameter)
+{
     if (vital == nullptr)
         return false;
 
@@ -1144,8 +1150,49 @@ bool ErraSynthAudioProcessor::setControlValue (const std::string& name, vital::m
     //  this is one of the two places the MPE flag crosses into MidiManager.
     if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
-    queueHostNotification (name, value, epoch); // the host, on the message thread
+    if (notifyParameter) queueHostNotification (name, value, epoch);
     return true;
+}
+
+bool ErraSynthAudioProcessor::supportsPresetEdit() const noexcept
+{
+   #if ERRA_FX_ONLY
+    return false;
+   #else
+    return wrapperType == wrapperType_VST3;
+   #endif
+}
+
+std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes)
+{
+    jassert (juce::MessageManager::existsAndIsCurrentThread());
+    if (! supportsPresetEdit()) return "preset edits require a VST3 instrument";
+    if (moduleEditBusy()) return "finish the current edit first";
+    if (changes.empty()) return "empty preset edit";
+    if (std::all_of (changes.begin(), changes.end(), [] (const auto& c) { return c.before == c.target; }))
+    {
+        for (auto& c : changes) c.actual = c.before;
+        return {};
+    }
+
+    // performEdit can return as a queued input point on the first block after
+    // undo. It is indistinguishable from real automation at the same value.
+    // For a requested preset edit, publish only the project dirty notification.
+    // Real host points keep their normal priority, including in that first block.
+    const auto failure = errasynth_control::editParameters (*this, changes,
+        [this] (const std::string& key, float value, float& out) {
+            if (! applyControlValue (key, value, false)) return false;
+            out = vital->getControls().at (key)->value();
+            return out == value;
+        });
+    if (! failure.empty()) return failure;
+
+    // Commit now, before any later host or editor changes can join this step.
+    stopTimer();
+    auto state = snapshotNow();
+    state.fromPresetEdit = true;
+    if (undoHistory_.commit (state)) notifyHostStateChange();
+    return {};
 }
 
 // ================= undo / redo =================
@@ -1649,6 +1696,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
     }
 
     const bool notify = fromEditor && undoHistory_.current() && undoHistory_.current()->fromPreset;
+    const bool presetEdit = undoHistory_.current() && undoHistory_.current()->fromPresetEdit;
     auto* target = undoHistory_.undo();
     if (target == nullptr)
         return false;
@@ -1671,7 +1719,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
     //  re-instantiated and its cards re-seed their slots. Give those a moment to
     //  land, then write the result into this entry rather than on top of it.
     settleAfterUndoApply();
-    commitPatternEdit (notify);
+    commitPatternEdit (notify, presetEdit);
     return true;
 }
 
@@ -1714,7 +1762,7 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
     }
 
     settleAfterUndoApply();
-    commitPatternEdit (fromEditor && state.fromPreset);
+    commitPatternEdit (fromEditor && state.fromPreset, state.fromPresetEdit);
     return true;
 }
 
@@ -5534,11 +5582,11 @@ void ErraSynthAudioProcessor::notifyEditorPresetChange()
     notifyHostStateChange();
 }
 
-std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall)
+std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall, bool otherStateChanged)
 {
     auto saved = notePattern_.toString();
     const bool changed = saved != committedPattern_;
-    if (! presetRecall && ! changed) return patternHistoryRevision();
+    if (! presetRecall && ! changed && ! otherStateChanged) return patternHistoryRevision();
     committedPattern_ = std::move (saved); // before any re-entrant host callback
     const auto ownRevision = changed ? ++patternHistoryRev_ : patternHistoryRevision();
     if (presetRecall) notifyEditorPresetChange();

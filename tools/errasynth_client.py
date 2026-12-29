@@ -931,8 +931,8 @@ class Client:
     def set_label(self, name: str, label: str) -> float:
         return self.call(cmd="set", name=name, label=label)["value"]
 
-    def set_many(self, values: dict, *, strict: bool = False) -> dict:
-        return self.batch_reply(values, strict=strict)["applied"]
+    def set_many(self, values: dict, *, strict: bool = False, preset_edit: bool = False) -> dict:
+        return self.batch_reply(values, strict=strict, preset_edit=preset_edit)["applied"]
 
     def modules(self, action="list", *, instanceId=None, **fields):
         """Operate on installed Faust effects. Never redirect a write to a replacement instance."""
@@ -981,15 +981,18 @@ class Client:
             raise ErraSynthError("This instance has no callback meter", "UNSUPPORTED")
         return self.call(cmd="performance", action=action)
 
-    def batch_reply(self, values: dict, *, strict: bool = False, dry_run: bool = False) -> dict:
-        """Preview and explicit units never fall back to legacy writes."""
-        if not isinstance(strict, bool) or not isinstance(dry_run, bool):
-            raise ErraSynthError("strict and dryRun must be boolean", "BAD_ARGUMENT")
+    def batch_reply(self, values: dict, *, strict: bool = False, dry_run: bool = False,
+                    preset_edit: bool = False) -> dict:
+        """Preview, preset edits and explicit units never fall back to legacy writes."""
+        if not all(isinstance(v, bool) for v in (strict, dry_run, preset_edit)):
+            raise ErraSynthError("strict, dryRun and presetEdit must be boolean", "BAD_ARGUMENT")
         if not isinstance(values, dict):
             raise ErraSynthError("values must be an object", "BAD_ARGUMENT")
         physical = any(isinstance(v, dict) for v in values.values())
-        if strict or physical or dry_run:
+        if strict or physical or dry_run or preset_edit:
             caps = self.hello().get("capabilities", {})
+            if preset_edit and caps.get("presetEdit") is not True:
+                raise ErraSynthError("Preset edit unavailable. No controls written. Check presetEdit.", "UNSUPPORTED")
             if dry_run and not caps.get("parameterPreview"):
                 raise ErraSynthError("Preview unavailable. No controls written.", "UNSUPPORTED")
             if physical and not caps.get("physicalUnits"):
@@ -999,7 +1002,8 @@ class Client:
             if dry_run:
                 return self.call(cmd="previewParameters", values=values)
             strict = True
-        result = self.call(cmd="setManyStrict" if strict else "setMany", values=values)
+        cmd = "setPresetParameters" if preset_edit else ("setManyStrict" if strict else "setMany")
+        result = self.call(cmd=cmd, values=values)
         if result.get("errors"):
             # Do not let an agent mistake a partial write for complete success.
             details = {"applied": result["applied"], "errors": result["errors"]}

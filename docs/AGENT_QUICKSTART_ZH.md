@@ -102,6 +102,14 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 - LFO 自由速率用 hz，freeRateActive 为 false 时该值未生效。切换到自由速率需明确指定 sync=0。保留节拍同步时读取对应 sync 和 tempo 的 currentLabel，按枚举标签设置。
 - 内置 Agent 用 set_many 的 values 和 dryRun，默认整批校验。源码 CLI 可用 setmany --dry-run env_1_attack=3ms volume=-6db，确认后改用 --strict。预演范围仅为参数，未包含波表替换、接线和效果器机架变更。
 
+在暂停处理音频的 VST3 乐器中反复改音色时，先确认实例的 `capabilities.presetEdit` 为 true，且 Bridge 的工具定义中有 `presetEdit`。从首批修改起一直用 `set_parameters` 的音色编辑选项，单个旋钮也可用。下面的请求会严格校验并合成一步撤销。加上 `"dryRun":true` 可先预演。
+
+```json
+{"presetEdit":true,"values":{"filter_1_cutoff":63,"env_1_attack":{"ms":8}}}
+```
+
+这种写法不发送自动化点。宿主的通用参数列表可能仍显示旧值，已排队的普通写入和宿主自动化仍会生效。恢复音频处理后，用 `get_parameter` 核对，再另存音色。需要给宿主发送参数变化时用原来的写法。旧版本、独立版、FX 和离线草稿没有此选项，不要自动改用普通写入。源码 CLI 对应 `setmany --preset-edit`。
+
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
 
 ## 替换音色前的只读检查

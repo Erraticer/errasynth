@@ -70,6 +70,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
                                  {"listen", instrument}};
        #if ! ERRA_FX_ONLY
         b["capabilities"]["isolatedAnalysis"] = true;
+        b["capabilities"]["presetEdit"] = processor.supportsPresetEdit();
         b["capabilities"]["waveAudition"] = true;
         b["capabilities"]["noteGrid"] = true;
         b["capabilities"]["phraseRender"] = true;
@@ -104,6 +105,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
             Json{{"cmd", "previewParameters"}, {"args", "values{}"}, {"does", "strict parameter dry run, returns valid, changes and errors without editing or adding undo history"}},
             Json{{"cmd", "setManyStrict"}, {"args", "values{}"}, {"does", "validate all names and ranges before writing a single undo group"}},
+            Json{{"cmd", "setPresetParameters"}, {"args", "values{}"}, {"does", "strict VST3 instrument edit without automation points. Check presetEdit and read back through the bridge."}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "undo|redo"}, {"does", "step the editor's undo stack; a drag is one step, a preset switch is one step, and the whole state (LFO shapes, routes, module rack) comes back with it"}},

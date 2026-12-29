@@ -50,6 +50,58 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     {
+        struct Watch final : juce::AudioProcessorListener
+        {
+            int points = 0, dirty = 0, programs = 0;
+            void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++points; }
+            void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override
+            {
+                dirty += d.nonParameterStateChanged;
+                programs += d.programChanged;
+            }
+        } watch;
+        using P = juce::AudioProcessor;
+        P::setTypeOfNextNewPlugin (P::wrapperType_VST3);
+        auto p = std::make_unique<ErraSynthAudioProcessor>();
+        P::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+        p->setRateAndBufferSizeDetails (48000, 128);
+        p->prepareToPlay (48000, 128);
+        CHECK (p->supportsPresetEdit());
+        auto read = [&] (const std::string& key) { return p->engine().getControls().at (key)->value(); };
+        std::vector<errasynth_control::ParameterChange> edits;
+        for (const auto* key : { "filter_1_cutoff", "mod_wheel", "pitch_wheel" })
+            edits.push_back ({key, read (key), edits.empty() ? 63.f : .5f, 0});
+        p->addListener (&watch);
+        p->beginUndoGesture();
+        CHECK (! p->editPresetParameters (edits).empty());
+        for (const auto& e : edits) CHECK (read (e.name) == e.before);
+        p->endUndoGesture();
+        CHECK (p->editPresetParameters (edits).empty());
+        for (const auto& e : edits) CHECK (read (e.name) == e.target && e.actual == e.target);
+        auto repeated = edits;
+        for (auto& e : repeated) e.before = e.target;
+        const auto position = p->undoPosition();
+        CHECK (p->editPresetParameters (repeated).empty() && p->undoPosition() == position);
+        CHECK (watch.dirty == 1 && p->undo());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+        juce::AudioBuffer<float> buffer (2, 128);
+        juce::MidiBuffer midi;
+        buffer.clear();
+        p->processBlock (buffer, midi);
+        for (const auto& e : edits) CHECK (read (e.name) == e.before);
+        CHECK (p->redo());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+        p->processBlock (buffer, midi);
+        for (const auto& e : edits) CHECK (read (e.name) == e.target);
+        CHECK (watch.points == 0 && watch.programs == 0 && watch.dirty == 3);
+        CHECK (p->setControlValue ("filter_1_cutoff", 87.f));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+        CHECK (watch.points == 1);
+        p->removeListener (&watch);
+        p->releaseResources();
+        std::puts ("PASS VST3 preset edit, undo and redo without automation, ordinary write still delivered");
+    }
+    {
         // Issue #2. Keep five identical instruments alive, including their
         // empty racks. An unregistered rack used to copy only the first half
         // of every 2x block, then bypass the decimator.

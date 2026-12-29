@@ -35,6 +35,7 @@ struct Snapshot
     std::shared_ptr<const SampleState> sample;
     // Describes the transition into this entry, never part of state equality.
     bool fromPreset = false;
+    bool fromPresetEdit = false;
 
     bool operator== (const Snapshot& other) const
     {
@@ -136,8 +137,10 @@ public:
         bytes_ -= states_[cursor_].byteSize();
         bytes_ += state.byteSize();
         const auto fromPreset = states_[cursor_].fromPreset;
+        const auto fromPresetEdit = states_[cursor_].fromPresetEdit;
         states_[cursor_] = state;
         states_[cursor_].fromPreset = fromPreset;
+        states_[cursor_].fromPresetEdit = fromPresetEdit;
         trim();
         return true;
     }

@@ -27,6 +27,7 @@
 
 class ErraSynthAudioProcessor;
 namespace osui { class KeyboardWheel; }
+namespace errasynth_control { struct ParameterChange; }
 
 class ControlServer;
 
@@ -824,6 +825,11 @@ public:
     // apart between the two. Returns false for an unknown name.
     bool setControlValue (const std::string& name, vital::mono_float value);
 
+    // Explicit sound-design edits affect the instrument state and its history.
+    // They never publish automation points to the VST3 host.
+    bool supportsPresetEdit() const noexcept;
+    std::string editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes);
+
     // ---- undo / redo ----
     //  Snapshots, not diffs: an LFO shape, a modulation route, a swapped
     //  wavetable and a dragged module card all change the engine without moving
@@ -1617,7 +1623,8 @@ private:
     errasynth::InstrumentMidi instrumentMidi_;
     errasynth::NotePattern notePattern_;
     std::string committedPattern_ = notePattern_.toString();
-    std::uint32_t commitPatternEdit (bool presetRecall = false);
+    bool applyControlValue (const std::string& name, vital::mono_float value, bool notifyParameter);
+    std::uint32_t commitPatternEdit (bool presetRecall = false, bool otherStateChanged = false);
     void notifyHostStateChange();
     // The AI page's conversation and undo stack. Declared after the notes and
     // before the engine like everything else here, and touched only from the

@@ -18,6 +18,7 @@ import errasynth_mcp as mcp
 
 def check(folder):
     live, writes, probes = {}, [], []
+    commands = []
     a, b = 47001, 47002
     responses = threading.local()
 
@@ -40,8 +41,11 @@ def check(folder):
         if request["cmd"] == "hello":
             probes.append(port)
             return dict(info)
-        assert request["cmd"] in ("set", "setManyStrict", "modules"), request
+        assert request["cmd"] in ("set", "setManyStrict", "modules", "setPresetParameters", "previewParameters"), request
         assert request.get("expectedInstanceId") == info["instanceId"] and info["instanceId"]
+        commands.append(request["cmd"])
+        if request["cmd"] == "previewParameters":
+            return dict(ok=True, valid=True, applied={}, changes={})
         writes.append((port, info["instanceId"]))
         return dict(ok=True, name=request.get("name"), applied=request.get("values"), value=request.get("value"))
 
@@ -134,6 +138,20 @@ def check(folder):
         edited(lambda: command(*cmd, "--port", str(b), "--instance-id", "B"), new)
         edited(lambda: command("--pid", "4001", *cmd), new)
         edited(lambda: session("B"), new)
+        refused(lambda: rpc(instance=target, presetEdit=True), "UNSUPPORTED")
+        refused(lambda: command("setmany", "--preset-edit", "osc_1_level=.42", *choice["cliArgs"]), "UNSUPPORTED")
+        live[b]["capabilities"].update(presetEdit=True, parameterPreview=True)
+        refused(lambda: rpc(instance=target, presetEdit="false"), "BAD_ARGUMENT")
+        n = len(writes)
+        assert rpc(instance=target, presetEdit=True, dryRun=True)["valid"]
+        assert len(writes) == n and commands[-1] == "previewParameters"
+        edited(lambda: rpc(instance=target, presetEdit=True), new)
+        edited(lambda: command("setmany", "--preset-edit", "osc_1_level=.42", *choice["cliArgs"]), new)
+        edited(lambda: rpc(instance=target), new)
+        assert commands[-3:] == ["setPresetParameters", "setPresetParameters", "setManyStrict"]
+        live[b]["capabilities"].pop("presetEdit")
+        live[b]["capabilities"].pop("parameterPreview")
+        print("PASS preset edit capability, read-only preview and independent legacy path")
         def rack(spec, identity):
             return rpc("modules", instance=spec, instanceId=identity, action="remove", moduleId=1)
         edited(lambda: rack(port, "B"), new)

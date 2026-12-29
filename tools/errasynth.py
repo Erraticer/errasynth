@@ -148,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("pairs", nargs="+")
     p.add_argument("--dry-run", action="store_true", help="preview changes only. Use NAME=3ms, 2hz, -6db or 0.3s")
     p.add_argument("--strict", action="store_true", help="require strictBatch, validate all before writing")
+    p.add_argument("--preset-edit", action="store_true", help="VST3 instrument sound design, strict without automation points. Read back via get.")
 
     p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
     p.add_argument("action", nargs="?", default="list", choices=["list", "load", "set", "move", "remove", "measure"])
@@ -452,6 +453,8 @@ def main(argv=None) -> int:
             guide = {}
             if caps.get("strictBatch"):
                 guide["batch"] = "setmany --strict NAME=VALUE ..."
+            if caps.get("presetEdit"):
+                guide["presetEdit"] = "Use setmany --preset-edit for sound design with processing stopped. Read back via get."
             if caps.get("moduleMeasure"):
                 guide["moduleMeasure"] = "modules measure --module-id ID --input tone --port %d --instance-id ID" % client.port
             if caps.get("moduleRack"):
@@ -588,7 +591,8 @@ def main(argv=None) -> int:
                     if not math.isfinite(value):
                         raise osx.ErraSynthError("Expected a finite value for " + name, "BAD_ARGUMENT")
                 values[name] = value
-            r = client.batch_reply(values, strict=args.strict, dry_run=args.dry_run)
+            r = client.batch_reply(values, strict=args.strict, dry_run=args.dry_run,
+                                   preset_edit=args.preset_edit)
             if args.dry_run:
                 emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
                 if not r.get("valid"):

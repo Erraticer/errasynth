@@ -297,6 +297,18 @@ A rejected strict request never falls back to legacy writes. Default
 now exits 3 with `PARTIAL_WRITE`, `applied` and `errors`. Read back before
 retrying. MCP includes these fields in structuredContent.
 
+For sound design while VST3 processing is stopped, check the instance for
+`capabilities.presetEdit` and Bridge 1.14+ for the corresponding option.
+Use `set_parameters(presetEdit=true, values={"filter_1_cutoff":63})` or
+`setmany --preset-edit filter_1_cutoff=63` from the first edit. Add
+`dryRun=true` or `--dry-run` for a read-only preview. The instrument validates
+the full batch and groups changes into one undo step without sending host
+automation points. Host parameter displays may retain their last value.
+Queued ordinary writes and automation still take effect. Read back with
+`get_parameter` after processing resumes and before saving. Do not fall back
+to ordinary writes if the option is unavailable. Use the standard path for
+host automation. Standalone, FX and offline drafts lack this capability.
+
 ```sh
 python tools/errasynth.py info --port "$PORT"
 python tools/errasynth.py setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port "$PORT" --instance-id "$ID"
