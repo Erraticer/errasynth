@@ -999,6 +999,61 @@ void originalPerformanceCopy()
 }
 
 
+void projectTempoLabels()
+{
+    Run r (128, 48000, false);
+    auto& settings = osui::UiSettings::get();
+    const auto oldLanguage = settings.factLanguage();
+    osui::DemoProjectCopy prompt (r.p);
+    prompt.setSize (1060, 610);
+    auto doc = json::parse (local ("plain.errasynth").loadFileAsString().toStdString());
+    const auto load = [&] (bool withTempo)
+    {
+        // 64 BPM or the MIDI default, a note spanning one beat.
+        std::vector<unsigned char> smf {
+            'M','T','h','d',0,0,0,6,0,0,0,1,0,96, 'M','T','r','k',0,0,0,0 };
+        if (withTempo) smf.insert (smf.end(), { 0,255,81,3,14,78,28 });
+        smf.insert (smf.end(), { 0,144,60,90, 96,128,60,0, 0,255,47,0 });
+        smf[21] = (unsigned char) (smf.size() - 22);
+        doc["erra_demo"] = { { "version", 1 }, { "smfBase64", juce::Base64::toBase64 (smf.data(), smf.size()).toStdString() } };
+        REQUIRE (local ("clock.errasynth").replaceWithText (juce::String (doc.dump())));
+        REQUIRE (r.p.importPreset (local ("clock.errasynth")));
+    };
+    auto check = [&] (const char* en, const char* zh)
+    {
+        const auto original = r.p.presetDemo();
+        const auto revision = r.p.notePatternRevision();
+        for (bool chinese : {false, true})
+        {
+            settings.setFactLanguage (chinese ? "zh" : "en");
+            prompt.open (original);
+            REQUIRE (prompt.getName().contains (juce::String::fromUTF8 (chinese ? zh : en)));
+            prompt.dismiss();
+            REQUIRE (r.p.presetDemo() == original && r.p.notePatternRevision() == revision);
+        }
+    };
+    r.p.setInternalBpm (122.5);
+    load (false);
+    check ("DEMO 120 BPM (default). PROJECT uses 122.5 BPM (internal).",
+           "DEMO 120 BPM（默认）。PROJECT 采用 122.5 BPM（内部）。");
+    load (true);
+    r.clock.bpm = 147.25;
+    r.p.setPlayHead (&r.clock);
+    r.block();
+    r.p.setPlayHead (nullptr);
+    check ("DEMO 64 BPM. PROJECT uses 147.25 BPM (last host report).",
+           "DEMO 64 BPM。PROJECT 采用 147.25 BPM（宿主上次上报）。");
+    r.load();
+    check ("Tempo changes skipped. PROJECT uses 147.25 BPM (last host report).",
+           "不复制变速。PROJECT 采用 147.25 BPM（宿主上次上报）。");
+    r.clock.bpm = 301.;
+    r.p.setPlayHead (&r.clock);
+    r.block();
+    check ("PROJECT tempo unavailable.", "PROJECT 速度不可用。");
+    settings.setFactLanguage (oldLanguage);
+    std::puts ("PASS DEMO and PROJECT tempo labels, last host report, both languages, no edit");
+}
+
 void projectSaveSessions()
 {
     Run r;
@@ -1354,6 +1409,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     {Run r;r.make();r.make(true);}
     originalPerformanceCopy();
+    projectTempoLabels();
     projectExportEdges();
     projectWheelClock();
     projectExpression();
