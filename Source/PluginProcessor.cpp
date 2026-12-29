@@ -5470,7 +5470,12 @@ void ErraSynthAudioProcessor::commitImportedPreset (const ImportState& original)
             && (! before.sample || ! after.sample || ! before.sample->sameContent (*after.sample)));
     after.fromPreset = lastImportChanged_;
     if (! applyingUndoSnapshot_ && vital != nullptr)
+    {
+        // The host can change controls without adding an editor undo point.
+        // Only a successful switch should update the state we return to.
+        if (lastImportChanged_) undoHistory_.absorb (before);
         undoHistory_.commit (after);
+    }
 }
 
 juce::VST2ClientExtensions* ErraSynthAudioProcessor::getVST2ClientExtensions()

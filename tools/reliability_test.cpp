@@ -2092,6 +2092,18 @@ int main()
         juce::MessageManager::getInstance()->runDispatchLoopUntil (350);
         CHECK (synth->undoPosition() == position && synth->canRedo());
         CHECK (synth->redo() && raw() == 93.f);
+        // Automation since the last plugin edit must be in the live patch
+        // restored by undo, including when the next import matches that old entry.
+        auto* lane = synth->findBridge (key);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (350);
+        lane->setValue (lane->convertToPluginValue (39.f));
+        CHECK (raw() == 39.f);
+        const int previous = synth->undoPosition();
+        CHECK (synth->importPreset (preset.getFile()) && raw() == 93.f);
+        CHECK (synth->undoPosition() == previous + 1);
+        CHECK (synth->undo() && raw() == 39.f);
+        CHECK (synth->redo() && raw() == 93.f);
+        std::puts ("PASS preset undo captures live host automation before import");
         synth->releaseResources();
         std::puts ("PASS rapid edit then preset undo/redo and idle automation after settle");
     }
