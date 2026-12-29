@@ -187,18 +187,19 @@ probe exercises the actual module values before and after recall.
 
 ## `juce-errasynth.patch` — the JUCE side of the fork
 
-Different file, same idea. `serum-synth/JUCE` is an ordinary clone of
-`juce-framework/JUCE` on branch `opensynth-fork` (tag `8.0.6` plus 6 commits,
-one of which reverts another), and its **net** difference from the tag is:
+Start with the `8.0.6` tag of `juce-framework/JUCE` and use the patch from
+the same ErraSynth checkout. It touches three files.
 
 | file | change |
 |---|---|
-| `modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp` | answer every MIDI controller (`kResultFalse` makes hosts stop asking); VST3 MIDI CC whitelist instead of all-or-nothing |
+| `modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp` | MIDI controller mapping, zone input, preset sync and tracking host input for parameter undo |
 | `modules/juce_core/text/juce_String.cpp` | `String(const char*)` decodes non-ASCII as UTF-8, not Latin-1 — without this, non-ASCII preset and sample names load as mojibake |
 | `modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp` | do not walk an element that has already been torn down |
 
-3 files, +160 −58. That is small enough that the tree does not need to be
-shipped: clone the tag and apply this patch.
+The VST3 instrument observes input queue points even when JUCE suppresses
+an equal-value notification. This keeps preset undo from taking a parameter
+back after the host has written it. The original value filter stays in place.
+Preserve the upstream line endings when applying this patch.
 
 **This file went stale once and nobody noticed.** The copy dated 2026-11-23
 predated the `juce_String.cpp` commit (`2026-12-06`), so it covered 2 of 3

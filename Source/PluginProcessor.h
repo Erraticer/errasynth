@@ -88,6 +88,8 @@ public:
     bool bypassBendRelease = false;
     std::atomic<bool> wheelMpe { false };
     erra::ZoneInput zoneInput;
+    // Indexed once when host parameters are registered. Never resized in process().
+    std::vector<std::atomic<unsigned>*> hostInputEpochs;
     void zonesThrough (int sample)
     {
         zoneInput.through (sample, [this] (int master, int size) {

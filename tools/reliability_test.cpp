@@ -124,6 +124,22 @@ int main()
         CHECK (p->editPresetParameters (back).empty() && p->undoPosition() == prior + 1);
         CHECK (p->undo() && read ("filter_1_cutoff") == 43.f);
         CHECK (p->redo() && read ("filter_1_cutoff") == 63.f);
+        // The VST3 wrapper drops value notifications for equal inputs. Such a
+        // point still belongs to the host, including in a zero-sample flush.
+        erra::repeatedHostPoint (*p, same->getParameterIndex());
+        preserved.clear();
+        CHECK (p->undo (&preserved) && preserved.size() == 1
+               && preserved.front() == "filter_1_cutoff" && read ("filter_1_cutoff") == 63.f);
+        CHECK (p->redo() && read ("filter_1_cutoff") == 63.f);
+        std::vector<errasynth_control::ParameterChange> pair {{ "filter_1_cutoff", 63.f, 52.f, 0 },
+                                                               { "mod_wheel", .25f, .75f, 0 }};
+        CHECK (p->editPresetParameters (pair).empty());
+        erra::repeatedHostPoint (*p, wheel->getParameterIndex());
+        preserved.clear();
+        CHECK (p->undo (&preserved) && preserved.size() == 1 && preserved.front() == "mod_wheel");
+        CHECK (read ("filter_1_cutoff") == 63.f && read ("mod_wheel") == .75f);
+        CHECK (watch.points == 0 && watch.programs == 0);
+        std::puts ("PASS equal VST3 input owns only its lane without emitting an automation point");
         std::puts ("PASS targeted preset history preserves new host values, matching points and alternate lanes");
         CHECK (p->setControlValue ("filter_1_cutoff", 87.f));
         juce::MessageManager::getInstance()->runDispatchLoopUntil (25);

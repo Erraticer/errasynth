@@ -118,6 +118,14 @@ erra::ZoneBlock*& erra::zoneBlockFor (juce::AudioProcessor& p) noexcept
 {
     return static_cast<ErraSynthAudioProcessor&> (p).engine().zoneInput.block;
 }
+
+void erra::repeatedHostPoint (juce::AudioProcessor& p, int index) noexcept
+{
+    const auto& slots = static_cast<ErraSynthAudioProcessor&> (p).engine().hostInputEpochs;
+    if (index >= 0 && (size_t) index < slots.size())
+        if (auto* epoch = slots[(size_t) index])
+            epoch->fetch_add (1, std::memory_order_relaxed);
+}
 #endif
 
 VitalEngine::VitalEngine (ErraSynthAudioProcessor& owner) : owner_ (owner) {}
@@ -1032,6 +1040,16 @@ void ErraSynthAudioProcessor::setUpHostParameters()
         bridge->setListener (this);
         bridgeLookup[details->name] = bridge;
         addParameter (bridge);
+       #if ! ERRA_FX_ONLY
+        // Parameter indices are assigned by addParameter, not by Vital's registry.
+        const auto index = (size_t) bridge->getParameterIndex();
+        auto& slots = vital->hostInputEpochs;
+        if (slots.size() <= index) slots.resize (index + 1, nullptr);
+        if (auto* wheel = vital->wheelFor (control->first))
+            slots[index] = &wheel->inputEpoch;
+        else if (auto* queued = dynamic_cast<QueuedParameter*> (bridge))
+            slots[index] = &queued->inputEpoch;
+       #endif
     }
 
     auto bypass = bridgeLookup.find ("bypass");
@@ -1739,7 +1757,7 @@ bool ErraSynthAudioProcessor::undo (std::vector<std::string>* preserved) { retur
 bool ErraSynthAudioProcessor::undoFromEditor() { return undoImpl (true); }
 bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string>* preserved)
 {
-    // Both UI and Agent history moves apply full snapshots. Refuse before
+    // History moves may apply full snapshots or a targeted preset edit. Refuse before
     // settling edits, invalidating a bank request, or moving the cursor.
     if (rejectPresetDuringWrite()) return false;
     ++bankEpoch_;

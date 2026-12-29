@@ -114,11 +114,9 @@ say "Source tree"
 [ -f "$HERE/CMakeLists.txt" ] || die "no CMakeLists.txt in $HERE - is this the opensynth folder?"
 [ -d "$ROOT/JUCE" ] || die \
 "JUCE is missing from $ROOT/JUCE.
-This tree needs JUCE 8.0.6 plus patches/juce-errasynth.patch - 6 commits: the
-VST3 MIDI CC whitelist, the teardown fix, and UTF-8 decoding of non-ASCII
-names. A stock upstream clone will not do, and it will fail silently rather
-than loudly: the macros compile away. Ask for the copy that came with this
-build, or clone the tag and apply the patch (patches/README.md)."
+This tree needs JUCE 8.0.6 with this revision's patches/juce-errasynth.patch
+for VST3 host input tracking, MIDI mapping, UTF-8 names and teardown.
+Apply the patch to a clean checkout of the tag (patches/README.md)."
 ok "JUCE: $ROOT/JUCE"
 
 [ -d "$ROOT/vital-src" ] || die \

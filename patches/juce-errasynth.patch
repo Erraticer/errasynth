@@ -1,5 +1,5 @@
 diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
-index c095690..1c5e4dc 100644
+index c095690..265f615 100644
 --- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 +++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
 @@ -102,6 +102,21 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
@@ -24,7 +24,7 @@ index c095690..1c5e4dc 100644
  #if JUCE_LINUX || JUCE_BSD
   #include <juce_events/native/juce_EventLoopInternal_linux.h>
   #include <unordered_map>
-@@ -860,6 +875,12 @@ private:
+@@ -860,15 +875,22 @@ private:
  
  class JuceVST3Component;
  
@@ -36,8 +36,20 @@ index c095690..1c5e4dc 100644
 +
  static thread_local bool inParameterChangedCallback = false;
  
- static void setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
-@@ -999,6 +1020,14 @@ public:
+-static void setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
++static bool setValueAndNotifyIfChanged (AudioProcessorParameter& param, float newValue)
+ {
+     if (approximatelyEqual (param.getValue(), newValue))
+-        return;
++        return false;
+ 
+     const InParameterChangedCallbackSetter scopedSetter { inParameterChangedCallback };
+     param.setValueNotifyingHost (newValue);
++    return true;
+ }
+ 
+ //==============================================================================
+@@ -999,6 +1021,14 @@ public:
              return anyUpdated;
          }
  
@@ -52,7 +64,7 @@ index c095690..1c5e4dc 100644
          bool setNormalized (Vst::ParamValue v) override
          {
              v = jlimit (0.0, 1.0, v);
-@@ -1230,6 +1259,20 @@ public:
+@@ -1230,6 +1260,20 @@ public:
  
                  setParamNormalized (vstParamId, paramValue);
              }
@@ -73,7 +85,7 @@ index c095690..1c5e4dc 100644
          }
  
          audioProcessor->updateParameterMapping();
-@@ -1271,8 +1314,21 @@ public:
+@@ -1271,8 +1315,21 @@ public:
                                                      [[maybe_unused]] Vst::ParamID& resultID) override
      {
         #if JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS
@@ -97,7 +109,7 @@ index c095690..1c5e4dc 100644
         #else
          return kResultFalse;
         #endif
-@@ -1513,6 +1569,19 @@ public:
+@@ -1513,6 +1570,19 @@ public:
          {
              if (details.programChanged)
              {
@@ -117,7 +129,7 @@ index c095690..1c5e4dc 100644
                  const auto programParameterId = audioProcessor->getProgramParamID();
  
                  if (audioProcessor->getParamForVSTParamID (programParameterId) != nullptr)
-@@ -1769,21 +1838,124 @@ private:
+@@ -1769,21 +1839,124 @@ private:
          }
      }
  
@@ -247,7 +259,24 @@ index c095690..1c5e4dc 100644
      }
  
      void sendIntMessage (const char* idTag, const Steinberg::int64 value)
-@@ -3668,6 +3840,28 @@ public:
+@@ -3655,7 +3828,16 @@ public:
+                 if (const auto change = getPointFromQueue (paramQueue, numPoints - 1))
+                 {
+                     if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
++                    {
++                       #if ERRA_VST3_ZONE
++                        // A host queue can claim a parameter even at its current value.
++                        // Keep the normal no-notify behavior for those points.
++                        if (! setValueAndNotifyIfChanged (*param, (float) change->value))
++                            erra::repeatedHostPoint (*pluginInstance, param->getParameterIndex());
++                       #else
+                         setValueAndNotifyIfChanged (*param, (float) change->value);
++                       #endif
++                    }
+                 }
+             }
+         }
+@@ -3668,6 +3850,28 @@ public:
  
          if (juceVST3EditController->getMidiControllerForParameter (id, channel, ctrlNumber))
          {
@@ -276,7 +305,7 @@ index c095690..1c5e4dc 100644
              if (ctrlNumber == Vst::kAfterTouch)
                  midiBuffer.addEvent (MidiMessage::channelPressureChange (channel,
                                                                           jlimit (0, 127, (int) (value * 128.0))), offsetSamples);
-@@ -3707,6 +3901,9 @@ public:
+@@ -3707,6 +3911,9 @@ public:
          }
  
          midiBuffer.clear();
@@ -286,7 +315,7 @@ index c095690..1c5e4dc 100644
  
          if (data.inputParameterChanges != nullptr)
              processParameterChanges (*data.inputParameterChanges);
-@@ -3834,6 +4031,10 @@ private:
+@@ -3834,6 +4041,10 @@ private:
          {
              const ScopedLock sl (pluginInstance->getCallbackLock());
  
@@ -297,7 +326,7 @@ index c095690..1c5e4dc 100644
              pluginInstance->setNonRealtime (data.processMode == Vst::kOffline);
  
             #if JUCE_DEBUG && ! JucePlugin_ProducesMidiOutput
-@@ -3974,6 +4175,9 @@ private:
+@@ -3974,6 +4185,9 @@ private:
      Vst::ProcessContext processContext;
      Vst::ProcessSetup processSetup;
  

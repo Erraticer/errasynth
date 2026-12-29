@@ -35,6 +35,10 @@ struct ZoneBlock
 // Bound only while JUCE holds this processor's callback lock.
 ZoneBlock*& zoneBlockFor (juce::AudioProcessor&) noexcept;
 
+// The VST3 wrapper suppresses notifications for equal values. Remember
+// those input points for preset undo without generating an output point.
+void repeatedHostPoint (juce::AudioProcessor&, int parameterIndex) noexcept;
+
 struct ZoneInput
 {
     ZoneBlock* block = nullptr;
