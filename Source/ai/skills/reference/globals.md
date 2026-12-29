@@ -18,6 +18,9 @@ via set_many with {"values":{"volume":{"db":-6}}}. `bypass`, `polyphony` 1..32, 
 `mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - beats per second
 (BPM/60: 80 = 4/3, 120 = 2). Host tempo wins. Standalone analysis, grid,
 wave auditions and export use this value. Pattern keeps its own clock (120 BPM default).
+Oversampling is a quality setting. Avoid changing it as part of routine patch
+design. A new request may remain pending until the next audio restart or
+project reload. The selected index alone cannot confirm the running rate.
 Use `readout` on `effect_chain_order` to inspect `effectChain.order` when
 available. Drag pedals in the FX panel to reorder. Never write the raw code.
 `view_spectrogram` 0..2 - a display setting; changing it moves no audio.

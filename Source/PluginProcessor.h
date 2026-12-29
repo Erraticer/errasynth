@@ -218,6 +218,14 @@ public:
     void releaseResources() override;
    #if ERRA_FX_ONLY
     void reset() override;
+   #else
+    const char* rateWaitReason() const noexcept;
+    static constexpr const char* rateRecovery() noexcept
+    {
+        return "Stop and release notes. After the tail, save a copy and reopen it. Check the active rate.";
+    }
+    int appliedOversampling() const noexcept { return rateIndex_.load(); }
+    int effectiveOversampling() const noexcept { return rateFactor_.load(); }
    #endif
     bool audioPrepared() const noexcept { return audioPrepared_.load(); }
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -1695,6 +1703,10 @@ private:
     std::atomic<bool> audioPrepared_ { false };
     bool inPresetLoad = false;                 // suppress host writes while loading
    #if ! ERRA_FX_ONLY
+    enum class RateUse { idle, play, record, bypass, demo, voices, tail };
+    std::atomic<RateUse> rateUse_ { RateUse::idle };
+    std::atomic<int> rateIndex_ { -1 }, rateFactor_ { 0 };
+    void publishRate();
     int bypassQuietFrames_ = 0; // Audio thread. Negative once both histories are retired.
    #endif
     double lastRate = 0.0;

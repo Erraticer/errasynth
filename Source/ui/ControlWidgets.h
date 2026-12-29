@@ -5,6 +5,7 @@
 #include <string>
 #include "PluginProcessor.h"
 #include "VoiceCounts.h"
+#include "UiSettings.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 // The collar a modulation is drawn in, and the geometry that decides where it
@@ -1409,7 +1410,37 @@ namespace osui
             //  name a different source than the list did - the shared table would
             //  have said "FM<-OscA" here while the item above it read the target.
             const juce::String label = enumLabelText (*details_, name_, index);
-            const juce::String full = juce::String (details_->display_name) + ":  " + label;
+            juce::String full = juce::String (details_->display_name) + ":  " + label;
+           #if ! ERRA_FX_ONLY
+            if (name_ == "oversampling")
+            {
+                const int factor = proc_.effectiveOversampling();
+                const int mark = proc_.appliedOversampling() != index ? index : -1;
+                // Keep the choice itself informative when tooltips are disabled.
+                // Item ids and the stored parameter remain the requested setting.
+                if (mark != pendingRateItem_)
+                {
+                    if (pendingRateItem_ >= 0)
+                        changeItemText (pendingRateItem_ + 1, enumLabelText (*details_, name_, pendingRateItem_));
+                    if (mark >= 0)
+                        changeItemText (index + 1, label + "*");
+                    pendingRateItem_ = mark;
+                }
+                const bool zh = UiSettings::get().factLanguage() == "zh";
+                if (zh) full = juce::String::fromUTF8 ("过采样  ") + label;
+                if (factor > 0 && proc_.audioPrepared())
+                    full << (zh ? juce::String::fromUTF8 ("  /  实际 ") : juce::String ("  /  active ")) << factor << "x";
+                else
+                    full << (zh ? juce::String::fromUTF8 ("  /  音频未就绪") : juce::String ("  /  not prepared"));
+                if (mark >= 0)
+                {
+                    if (zh)
+                        full << juce::String::fromUTF8 ("  /  待生效\n停播并松键。等尾音结束后另存并重开工程，确认实际倍数。");
+                    else
+                        full << "  /  pending (" << proc_.rateWaitReason() << ")\n" << proc_.rateRecovery();
+                }
+            }
+           #endif
             if (getTooltip() != full)
                 setTooltip (full);
 
@@ -1424,6 +1455,7 @@ namespace osui
         ostheme::ThemeColour accent() const { return accent_; }
 
     private:
+        int pendingRateItem_ = -1;
         ErraSynthAudioProcessor& proc_;
         std::string name_;
         const vital::ValueDetails* details_ = nullptr;

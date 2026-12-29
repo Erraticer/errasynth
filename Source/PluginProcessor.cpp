@@ -2956,6 +2956,14 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
 {
     if (vital == nullptr || inPresetLoad)
         return;
+   #if ! ERRA_FX_ONLY
+    if (name == "oversampling")
+    {
+        // Store the request only. No callback allocation or engine work here.
+        vital->valueChanged (name, value);
+        return;
+    }
+   #endif
     vital->valueChangedExternal (name, value);
    #if ! ERRA_FX_ONLY
     if (auto* wheel = vital->wheelFor (name)) ++wheel->inputEpoch;
@@ -2973,6 +2981,37 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
     if (name == "mpe_enabled" || name == "mpe_bend_range")
         syncMpeFromControls();
 }
+
+#if ! ERRA_FX_ONLY
+void ErraSynthAudioProcessor::publishRate()
+{
+    // Vital stores the requested factor. The instrument rack sees the
+    // reduced factor at high base rates, including when no WASM is loaded.
+    auto* engine = vital->getEngine();
+    const int nominal = engine->getOversamplingAmount();
+    if (auto* rack = vital::findUserModuleRack (engine))
+        rateFactor_.store (rack->getOversampleAmount());
+    rateIndex_.store (nominal > 0 ? std::ilogb ((double) nominal) : -1);
+}
+
+const char* ErraSynthAudioProcessor::rateWaitReason() const noexcept
+{
+    if (! audioPrepared()) return "not prepared";
+    if (isNonRealtime()) return "offline processing";
+    if (internalRunning()) return "internal playback";
+    switch (rateUse_.load (std::memory_order_relaxed))
+    {
+        case RateUse::play:   return "host playing";
+        case RateUse::record: return "host recording";
+        case RateUse::bypass: return "bypassed";
+        case RateUse::demo:   return "DEMO";
+        case RateUse::voices: return "notes active";
+        case RateUse::tail:   return "tail or module output";
+        case RateUse::idle:   return "awaiting audio restart";
+    }
+    return "awaiting audio restart";
+}
+#endif
 
 void ErraSynthAudioProcessor::ensureVitalReady (double sampleRate)
 {
@@ -3056,6 +3095,11 @@ void ErraSynthAudioProcessor::releaseResources()
 
 void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+   #if ! ERRA_FX_ONLY
+    // A repeated prepare can occur inside the same stream. Only a new
+    // stream (initial prepare or a real release) may adopt a pending rate.
+    const bool newStream = ! audioPrepared();
+   #endif
     {
         const juce::ScopedLock boundary (getCallbackLock());
         audioPrepared_.store (false);
@@ -3092,6 +3136,21 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
         vital->getEngine()->updateAllModulationSwitches();
         lastRate = sampleRate;
     }
+
+   #if ! ERRA_FX_ONLY
+    // Do not infer transport from BPM availability. A release detaches the
+    // old rack; reattaching below is the rack's normal preparation boundary.
+    const auto use = rateUse_.load (std::memory_order_relaxed);
+    auto* rateEngine = vital->getEngine();
+    if (newStream && sampleRate > 0 && ! internalRunning()
+        && use != RateUse::play && use != RateUse::record && use != RateUse::demo && use != RateUse::bypass
+        && rateEngine->getNumActiveVoices() == 0 && rateEngine->getNumPressedNotes() == 0)
+    {
+        rateEngine->checkOversampling();
+        rateUse_.store (RateUse::idle, std::memory_order_relaxed);
+    }
+    publishRate();
+   #endif
 
     //  Back to zero with the engine's own buffers. setSampleRate above rebuilds
     //  every effects ring (delay.cpp:46-49 makes a fresh StereoMemory, whose
@@ -3270,6 +3329,9 @@ bool ErraSynthAudioProcessor::failImport (const juce::String& why)
 
 void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
 {
+   #if ! ERRA_FX_ONLY
+    publishRate();
+   #endif
     // Successful project, preset or history replacement supersedes older edits.
     for (const auto& entry : bridgeLookup)
         if (auto* p = dynamic_cast<QueuedParameter*> (entry.second))
@@ -7658,6 +7720,7 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
 {
     buffer.clear();
     if (! vitalInitialised || ! audioPrepared()) return;
+    rateUse_.store (RateUse::bypass, std::memory_order_relaxed);
     juce::ScopedNoDenormals noDenormals;
     samplePreview_.interruptPlayback();
     vital->zoneInput.clear();
@@ -7738,11 +7801,12 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     // host transport -> engine bpm / song position (tempo-synced LFOs and delays)
     bool hostPlaying = false;
-    [[maybe_unused]] bool hostRecording = false;
+    [[maybe_unused]] bool rawPlaying = false, hostRecording = false;
     if (auto* head = getPlayHead())
     {
         if (auto position = head->getPosition())
         {
+            rawPlaying = position->getIsPlaying();
             hostRecording = position->getIsRecording();
             const auto bpm = position->getBpm();
             if (bpm.hasValue() && *bpm > 0.0)
@@ -7935,6 +7999,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         demoPlayer_->observeUser (*this, buffer);
         demoPlayer_->finishStop (buffer, events, isNonRealtime());
     }
+    // Diagnostic only. Never change the clock, defer MIDI or drop a block.
+    rateUse_.store (hostRecording ? RateUse::record : rawPlaying ? RateUse::play
+        : demoFrames > 0 ? RateUse::demo
+        : vital->getEngine()->getNumActiveVoices() || vital->getEngine()->getNumPressedNotes() ? RateUse::voices
+        : demoPlayer_->rateChangeBusy() ? RateUse::tail : RateUse::idle, std::memory_order_relaxed);
    #endif
 
     // ---- the SAMPLE page's audition ----

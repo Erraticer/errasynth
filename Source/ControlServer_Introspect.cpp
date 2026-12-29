@@ -61,6 +61,18 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["instanceId"] = instanceId().toStdString();
         b["preset"] = processor.engine().getPresetName().toStdString();
         auto& controls = controlsOf (processor);
+       #if ! ERRA_FX_ONLY
+        const int requested = (int) controls.at ("oversampling")->value();
+        const int applied = processor.appliedOversampling();
+        b["oversamplingStatus"] = Json { { "requested", requested }, { "applied", applied },
+            { "factor", processor.effectiveOversampling() }, { "prepared", processor.audioPrepared() },
+            { "pending", requested != applied } };
+        if (requested != applied)
+        {
+            b["oversamplingStatus"]["reason"] = processor.rateWaitReason();
+            b["oversamplingStatus"]["recovery"] = processor.rateRecovery();
+        }
+       #endif
         b["controls"] = (int) controls.size();
         b["engineParams"] = vital::Parameters::getNumParameters();
         b["protocol"] = 1;

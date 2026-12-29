@@ -462,6 +462,7 @@ public:
         catch (...) { return fail ("Cannot prepare preview."); }
     }
    #if ! ERRA_FX_ONLY
+    bool rateChangeBusy() const { return performance.access.spare || performance.userTail(); }
     void beforeSoundReset (ErraSynthAudioProcessor& p, vital::SoundEngine& engine)
     {
         const juce::ScopedLock boundary (p.getCallbackLock());

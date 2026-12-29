@@ -9,6 +9,7 @@
 #include "ui/ProjectDemoSave.h"
 #include "ui/PresetDemoRoll.h"
 #include "ui/DemoProjectCopy.h"
+#include "ui/ControlWidgets.h"
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -999,6 +1000,75 @@ void originalPerformanceCopy()
 }
 
 
+void oversamplingDisplay()
+{
+    struct NoTempo final : juce::AudioPlayHead
+    {
+        bool play = true, record = false;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (play);
+            info.setIsRecording (record);
+            info.setPpqPosition (2.0);
+            return info;
+        }
+    } noTempo;
+    Run r (128, 48000, false);
+    r.p.setPlayHead (&noTempo);
+    auto& prefs = osui::UiSettings::get();
+    const auto language = prefs.factLanguage();
+    osui::ControlChoice box (r.p, "oversampling", osui::kBodyText);
+    const auto restart = [&] (int rate) {
+        r.p.releaseResources();
+        r.p.setRateAndBufferSizeDetails (rate, r.n);
+        r.p.prepareToPlay (rate, r.n);
+        box.syncFromEngine();
+    };
+    REQUIRE (r.p.appliedOversampling() == 1 && r.p.effectiveOversampling() == 2);
+    r.block();
+    box.setSelectedId (4, juce::sendNotificationSync);
+    r.block();
+    REQUIRE (std::string (r.p.rateWaitReason()) == "host playing");
+    restart (48000);
+    REQUIRE (r.p.appliedOversampling() == 1 && r.p.effectiveOversampling() == 2);
+    noTempo.play = false;
+    noTempo.record = true;
+    r.block();
+    REQUIRE (std::string (r.p.rateWaitReason()) == "host recording");
+    restart (48000);
+    REQUIRE (r.p.appliedOversampling() == 1);
+    noTempo.record = false;
+    r.block();
+    for (int i : { 0, 3, 2, 1 })
+    {
+        const auto previous = r.p.appliedOversampling();
+        box.setSelectedId (i + 1, juce::sendNotificationSync);
+        for (const auto* lang : { "zh", "en" })
+        {
+            prefs.setFactLanguage (lang);
+            box.syncFromEngine();
+            REQUIRE (box.getText().endsWith ("*") && box.getSelectedId() == i + 1);
+            REQUIRE (box.getTooltip().contains (juce::String::fromUTF8 (
+                        lang[0] == 'z' ? "待生效" : "pending")));
+            for (int j = 0; j < 4; ++j) REQUIRE (box.getItemText (j).endsWith ("*") == (j == i));
+        }
+        r.p.prepareToPlay (48000, r.n);
+        REQUIRE (r.p.appliedOversampling() == previous);
+        restart (48000);
+        REQUIRE (box.getSelectedId() == i + 1 && ! box.getText().contains ("*"));
+        REQUIRE (r.p.appliedOversampling() == i && r.p.effectiveOversampling() == (1 << i));
+    }
+    box.setSelectedId (4, juce::sendNotificationSync);
+    restart (96000);
+    REQUIRE (r.p.appliedOversampling() == 3 && r.p.effectiveOversampling() == 4);
+    restart (192000);
+    REQUIRE (r.p.appliedOversampling() == 3 && r.p.effectiveOversampling() == 2);
+    r.p.setPlayHead (nullptr);
+    prefs.setFactLanguage (language);
+    std::puts ("PASS requested and active oversampling, clock without BPM, four choices, high sample rates");
+}
+
 void projectTempoLabels()
 {
     Run r (128, 48000, false);
@@ -1410,6 +1480,7 @@ int main()
     {Run r;r.make();r.make(true);}
     originalPerformanceCopy();
     projectTempoLabels();
+    oversamplingDisplay();
     projectExportEdges();
     projectWheelClock();
     projectExpression();

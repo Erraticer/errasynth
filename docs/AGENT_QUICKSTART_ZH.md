@@ -116,6 +116,14 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
 
+## 接着修改工程里的音色
+
+用户说“把我当前轨道的音色调亮一点”时，先用 `list_instances` 找到目标并核对 `instanceId`，读出当前滤波器和调制源，再预演小范围修改。Python 宿主另行加载同名 VST3 会产生独立实例，无法靠文件名继承这条轨道刚刚手调的状态。需要离线对照时可以把音色另存到新文件，再交给独立宿主渲染。
+
+改过采样后，若 `get_status` 返回 `oversamplingStatus`，在 `prepared=true` 时用 `factor` 读实际倍数。`requested` 是选中的档位，`applied` 是引擎采用的档位，编码为 0 到 3。高采样率下实际倍数可能更低。界面的星号和 `pending=true` 都表示尚未切换。请用户停播并松键，待尾音消失后另存并重开工程，读回确认后再对比。在 REAPER 中仅重启音频设备可能不会重新准备插件。
+
+对比试听时优先使用返回的 `matchedA` 和 `matchedB`，模块对照使用 `matchedDry` 和 `matchedWet`。原始浮点 WAV 可能超过 0 dBFS。必要时只衰减用于试听的副本，保留测量原件和用户的工程增益。
+
 ## 替换音色前的只读检查
 
 Bridge 1.10.0 开发版先绑定目标，再调 `get_status(instance=T, preflight=true)`。命令行在绑定会话后用 `get_status --stdin` 输入 `{"preflight":true}`。已有 `design=true` 的结果可直接复用。

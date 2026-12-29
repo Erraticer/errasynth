@@ -263,6 +263,10 @@ the source, destination and issues (`pluginBypassed`, `effectOff`,
 cannot confirm audible modulation. Compare the same phrase with the route
 bypassed and with a fixed effect setting at matched loudness.
 
+Listen to `matchedA` and `matchedB` or `matchedDry` and `matchedWet` when
+available. Raw float WAVs can exceed full scale. Keep the originals for
+measurement and attenuate listening copies before fixed-point conversion.
+
 When `noteGrid` is available, `analyze_preset` with `{"grid":{}}` checks 15
 single notes from one isolated snapshot. Override `grid.notes` (1–5 pitches)
 and `grid.velocitiesMidi` (1–3 velocities, 1–127) with ascending MIDI integers.
@@ -318,6 +322,14 @@ Undo and redo of a preset edit affect only controls changed in that step.
 `changed` reports cursor movement. Check `preserved` for any controls skipped
 because of a newer write, including a host point at the same value. The host
 can send such a point without any visible user action.
+
+When the instrument exposes `get_status().oversamplingStatus`, compare
+`requested` and `applied` as setting indices (0 through 3). `factor` gives
+the active multiplier when `prepared` is true. It may be lower at high
+sample rates. An asterisk or `pending=true` means the request has yet to
+take effect. Release notes and pedals, let the tail finish and ask the user
+to reopen a saved copy. Recheck before rendering a comparison. Restarting
+the audio device alone can leave REAPER's running plug-in unchanged.
 
 ```sh
 python tools/errasynth.py info --port "$PORT"
