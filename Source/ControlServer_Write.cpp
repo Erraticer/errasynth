@@ -173,7 +173,9 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 
     // A separate verb makes preview fail closed even on older servers.
     const bool preview = cmd == "previewParameters";
-    const bool presetEdit = cmd == "setPresetParameters";
+    if (preview && request.count ("presetEdit") && ! request["presetEdit"].is_boolean())
+        return fail ("presetEdit must be a boolean");
+    const bool presetEdit = cmd == "setPresetParameters" || (preview && request.value ("presetEdit", false));
     if (cmd == "setMany" || cmd == "setManyStrict" || presetEdit || preview)
     {
         if (presetEdit && ! processor.supportsPresetEdit())
@@ -331,6 +333,9 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                         errors.push_back ("unavailable control: " + kv.first);
                     else
                     {
+                        if (preview && presetEdit && processor.hostEditPending (kv.first))
+                            errors.push_back ("Pending host edit for " + kv.first
+                                + ". Let the host process audio and read back before editing.");
                         if (explicitRates.count (kv.first))
                         {
                             const auto key = rateSyncKey (kv.first);

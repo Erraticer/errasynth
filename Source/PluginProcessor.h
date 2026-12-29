@@ -45,6 +45,7 @@ class ControlServer;
 #include "SamplePreview.h"       // errasynth::SamplePreview — the SAMPLE page's audition
 #include "ui/SampleEdit.h"
 #include "Vst3ZoneInput.h"
+#include "Vst3HostInput.h"
 #include "InstrumentMidi.h"
 #include "PresetDemo.h"
 namespace errasynth::demo { class Player; }
@@ -88,8 +89,7 @@ public:
     bool bypassBendRelease = false;
     std::atomic<bool> wheelMpe { false };
     erra::ZoneInput zoneInput;
-    // Indexed once when host parameters are registered. Never resized in process().
-    std::vector<std::atomic<unsigned>*> hostInputEpochs;
+    erra::HostInputs hostInputs;
     void zonesThrough (int sample)
     {
         zoneInput.through (sample, [this] (int master, int size) {
@@ -831,6 +831,7 @@ public:
     // Explicit sound-design edits affect the instrument state and its history.
     // They never publish automation points to the VST3 host.
     bool supportsPresetEdit() const noexcept;
+    bool hostEditPending (const std::string& name) const;
     std::string editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes);
 
     // ---- undo / redo ----

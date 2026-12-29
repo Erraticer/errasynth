@@ -108,7 +108,11 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 {"presetEdit":true,"values":{"filter_1_cutoff":63,"env_1_attack":{"ms":8}}}
 ```
 
-这种写法不发送自动化点。宿主的通用参数列表可能仍显示旧值，已排队的普通写入和宿主自动化仍会生效。恢复音频处理后，用 `get_parameter` 核对，再另存音色。需要给宿主发送参数变化时用原来的写法。旧版本、独立版、FX 和离线草稿没有此选项，不要自动改用普通写入。源码 CLI 对应 `setmany --preset-edit`。
+这种写法不发送自动化点。需要把参数变化写给宿主时，用原来的写法。旧版本、独立版、FX 和离线草稿没有此选项，不要自动改用普通写入。源码 CLI 对应 `setmany --preset-edit`。
+
+刚在界面上调过轮子或用普通方式改过参数，请先让宿主处理一段音频。看到 `Pending host edit` 时，这批修改没有写入。等几秒不能替代音频处理。恢复处理后用 `get_parameter` 核对，重新预演，再决定是否继续。宿主通用参数列表可能仍显示旧值，迟到的自动化点仍会生效。
+
+撤销或重做这一批只会动本批实际修改的参数。宿主随后接管的参数会保留，即使它发回相同的数值。`changed` 表示历史位置已移动，`preserved` 列出跳过的参数。比如只改滤波器 1，宿主随后改了滤波器 2，撤销本批会保留滤波器 2。另存音色前先读回确认。
 
 仅当 capabilities.strictBatch 为 true 时使用 set_parameters(strict=true, values=...)。严格写入失败后先读回，不能自动降级成部分写入。波表先读 wave_frame 再预览，修改时带上 revision。试听和测量分开描述。
 

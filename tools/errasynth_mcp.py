@@ -1922,7 +1922,7 @@ TOOLS = [
                 "dryRun": {"type": "boolean", "default": False,
                            "description": "Requires parameterPreview. Strict read-only check. Review valid, errors and changes."},
                 "presetEdit": {"type": "boolean", "default": False,
-                               "description": "Requires presetEdit. Strict VST3 instrument edit without automation points. Use consistently when processing is stopped. Read back with get_parameter, as the host may cache old values."},
+                               "description": "Requires presetEdit. Strict VST3 instrument edit without automation points. Use throughout a stopped session. If a host edit is pending, let the host process audio and read back before retrying. Host displays may lag."},
                 "strict": {"type": "boolean", "default": False,
                            "description": "0.4.8+: validate every control and range before any write, then group undo. Use JSON numbers, booleans or known labels. Older plugins reject this command."},
                 "values": {"type": "object", "description": "object of control name -> value"},
@@ -2643,7 +2643,9 @@ TOOLS = [
         "description": "Step the editor's own undo stack (the same one Ctrl+Z drives). A param "
                        "drag is one step, a preset switch is one step; LFO shapes, routes and "
                        "the module rack all come back with it. action=info reports canUndo, "
-                       "canRedo, depth and position without moving the cursor.",
+                       "canRedo, depth and position without moving the cursor. For a presetEdit "
+                       "step, changed means the cursor moved. Check preserved for controls left "
+                       "at newer values and read back before saving.",
         "inputSchema": {
             "type": "object",
             "properties": {

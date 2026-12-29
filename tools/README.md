@@ -309,6 +309,16 @@ Queued ordinary writes and automation still take effect. Read back with
 to ordinary writes if the option is unavailable. Use the standard path for
 host automation. Standalone, FX and offline drafts lack this capability.
 
+After a manual gesture or ordinary write, let the host process audio before
+switching modes. A `Pending host edit` error leaves the entire batch untouched.
+Sleeping does not deliver queued input. Read the affected controls again and
+preview the revised batch. Later automation can still take ownership.
+
+Undo and redo of a preset edit affect only controls changed in that step.
+`changed` reports cursor movement. Check `preserved` for any controls skipped
+because of a newer write, including a host point at the same value. The host
+can send such a point without any visible user action.
+
 ```sh
 python tools/errasynth.py info --port "$PORT"
 python tools/errasynth.py setmany --strict osc_1_wave_frame=64 osc_2_wave_frame=32 --port "$PORT" --instance-id "$ID"

@@ -119,12 +119,9 @@ erra::ZoneBlock*& erra::zoneBlockFor (juce::AudioProcessor& p) noexcept
     return static_cast<ErraSynthAudioProcessor&> (p).engine().zoneInput.block;
 }
 
-void erra::repeatedHostPoint (juce::AudioProcessor& p, int index) noexcept
+erra::HostInputs& erra::hostInputsFor (juce::AudioProcessor& p) noexcept
 {
-    const auto& slots = static_cast<ErraSynthAudioProcessor&> (p).engine().hostInputEpochs;
-    if (index >= 0 && (size_t) index < slots.size())
-        if (auto* epoch = slots[(size_t) index])
-            epoch->fetch_add (1, std::memory_order_relaxed);
+    return static_cast<ErraSynthAudioProcessor&> (p).engine().hostInputs;
 }
 #endif
 
@@ -1042,13 +1039,14 @@ void ErraSynthAudioProcessor::setUpHostParameters()
         addParameter (bridge);
        #if ! ERRA_FX_ONLY
         // Parameter indices are assigned by addParameter, not by Vital's registry.
-        const auto index = (size_t) bridge->getParameterIndex();
-        auto& slots = vital->hostInputEpochs;
-        if (slots.size() <= index) slots.resize (index + 1, nullptr);
+        const auto index = bridge->getParameterIndex();
+        if (index < 0) continue;
+        auto& slots = vital->hostInputs.lanes;
+        if (slots.size() <= (size_t) index) slots.resize ((size_t) index + 1);
         if (auto* wheel = vital->wheelFor (control->first))
-            slots[index] = &wheel->inputEpoch;
+            slots[(size_t) index].epoch = &wheel->inputEpoch;
         else if (auto* queued = dynamic_cast<QueuedParameter*> (bridge))
-            slots[index] = &queued->inputEpoch;
+            slots[(size_t) index].epoch = &queued->inputEpoch;
        #endif
     }
 
@@ -1185,6 +1183,18 @@ bool ErraSynthAudioProcessor::supportsPresetEdit() const noexcept
    #endif
 }
 
+bool ErraSynthAudioProcessor::hostEditPending (const std::string& name) const
+{
+    jassert (juce::MessageManager::existsAndIsCurrentThread());
+   #if ! ERRA_FX_ONLY
+    if (auto* bridge = findBridge (name))
+        return vital->hostInputs.awaitingInput (bridge->getParameterIndex());
+   #else
+    juce::ignoreUnused (name);
+   #endif
+    return false;
+}
+
 unsigned ErraSynthAudioProcessor::presetInputEpoch (const std::string& name) const
 {
    #if ! ERRA_FX_ONLY
@@ -1207,6 +1217,10 @@ std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth
     if (! supportsPresetEdit()) return "preset edits require a VST3 instrument";
     if (moduleEditBusy()) return "finish the current edit first";
     if (changes.empty()) return "empty preset edit";
+    for (const auto& c : changes)
+        if (hostEditPending (c.name))
+            return "Pending host edit for " + c.name
+                + ". Let the host process audio, then read back before editing. No parameters written.";
     auto step = std::make_shared<osundo::PresetStep>();
     std::vector<errasynth_control::ParameterChange> writes;
     for (auto& c : changes)

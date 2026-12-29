@@ -45,7 +45,7 @@ def check(folder):
         assert request.get("expectedInstanceId") == info["instanceId"] and info["instanceId"]
         commands.append(request["cmd"])
         if request["cmd"] == "previewParameters":
-            return dict(ok=True, valid=True, applied={}, changes={})
+            return dict(ok=True, valid=True, applied={}, changes={}, presetEdit=request.get("presetEdit",False))
         writes.append((port, info["instanceId"]))
         return dict(ok=True, name=request.get("name"), applied=request.get("values"), value=request.get("value"))
 
@@ -143,7 +143,8 @@ def check(folder):
         live[b]["capabilities"].update(presetEdit=True, parameterPreview=True)
         refused(lambda: rpc(instance=target, presetEdit="false"), "BAD_ARGUMENT")
         n = len(writes)
-        assert rpc(instance=target, presetEdit=True, dryRun=True)["valid"]
+        preview = rpc(instance=target, presetEdit=True, dryRun=True)
+        assert preview["valid"] and preview["presetEdit"] is True
         assert len(writes) == n and commands[-1] == "previewParameters"
         edited(lambda: rpc(instance=target, presetEdit=True), new)
         edited(lambda: command("setmany", "--preset-edit", "osc_1_level=.42", *choice["cliArgs"]), new)

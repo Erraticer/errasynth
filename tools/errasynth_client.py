@@ -1000,6 +1000,8 @@ class Client:
             if not caps.get("strictBatch"):
                 raise ErraSynthError("Strict batches unavailable. No controls written. Check strictBatch.", "UNSUPPORTED")
             if dry_run:
+                if preset_edit:
+                    return self.call(cmd="previewParameters", values=values, presetEdit=True)
                 return self.call(cmd="previewParameters", values=values)
             strict = True
         cmd = "setPresetParameters" if preset_edit else ("setManyStrict" if strict else "setMany")
