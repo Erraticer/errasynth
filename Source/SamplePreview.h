@@ -59,6 +59,7 @@ public:
     //  of a shape the ear is following.
     static constexpr double kFadeInSeconds  = 0.002;
     static constexpr double kFadeOutSeconds = 0.006;
+    static constexpr double kEdgeSeconds    = 0.001;
 
     //  Fixed rather than the patch's level, and short of unity so a clip that
     //  peaks at 0 dBFS cannot clip the master on its own. The preview sits on
@@ -103,6 +104,10 @@ public:
     // buffer all stay on the message thread outside the audio gate.
     void setPreparedSource (juce::AudioBuffer<float>&& prepared, double sourceRate, bool repeat = false)
     {
+        // A hard trim can end at full scale, even on a right-only take.
+        // Guard the monitor edge only. Leave loops, soft endings and files intact.
+        const int n = prepared.getNumSamples();
+        const bool hardEnd = ! repeat && n > 1 && prepared.getMagnitude (n - 1, 1) > .001f;
         ++sourceId_;
         takeGate();
         active_.store (false, std::memory_order_relaxed);
@@ -114,6 +119,7 @@ public:
         length_ = source_.getNumSamples();
         sourceRate_ = sourceRate;
         looping_ = repeat;
+        tailSamples_ = hardEnd ? juce::jmin (n * .25, sourceRate * kEdgeSeconds) : 0.0;
         giveGate();
     }
 
@@ -255,13 +261,16 @@ private:
             // A one-shot includes its final sample, without wrapping interpolation to the head.
             const int next = index == last ? (looping_ ? 0 : last) : index + 1;
             const float b = pcm[next];
-            float value = (a + (b - a) * fraction) * envelope_ * kGain;
+            float gain = envelope_;
+            if (tailSamples_ > 0.0 && last - position_ < tailSamples_)
+                gain *= (float) (juce::jmax (0.0, last - position_) / tailSamples_);
+            float value = (a + (b - a) * fraction) * gain * kGain;
 
             float other = value;
             if (stereo != nullptr)
             {
                 const float r = stereo[index];
-                other = (r + (stereo[next] - r) * fraction) * envelope_ * kGain;
+                other = (r + (stereo[next] - r) * fraction) * gain * kGain;
                 if (right == nullptr) value = 0.5f * (value + other);
             }
 
@@ -293,6 +302,7 @@ private:
     juce::AudioBuffer<float> source_;
     int length_ = 0;
     double sourceRate_ = 44100.0;
+    double tailSamples_ = 0.0;
     double position_ = 0.0;
     float envelope_ = 0.0f;
     bool releasing_ = false;

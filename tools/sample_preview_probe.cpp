@@ -155,9 +155,27 @@ int main()
     check (flat (.175f, .175f) && std::abs (p->samplePreviewPhase() - .015625f) < 1.e-5f,
            "REC mono after stereo, 24 kHz into 48 kHz");
     for (int i = 2; i < 128; ++i) block();
-    check (flat (.175f, .175f), "REC one-shot includes the final sample without wrapping");
+    check (std::abs (audio.getSample (0, 0) - .175f) < 1.e-5f
+           && audio.getSample (0, 100) > 0.f && audio.getSample (0, 100) < .175f
+           && audio.getSample (0, 127) == 0.f, "REC one-shot softens only its edge without wrapping");
     block();
     check (flat (0, 0) && p->samplePreviewPhase() < 0, "REC one-shot ends at source length");
+    source.buffer.clear();
+    for (int i = 0; i < 8192; ++i)
+        source.buffer.setSample (1, i, .95f * std::cos ((i - 4095) * 220.f * juce::MathConstants<float>::twoPi / 48000.f));
+    const auto snapped = osui::sampleedit::snapToZeroCrossing (source, 4096, 256);
+    check (std::abs (snapped - 4096) <= 256 && source.buffer.getMagnitude (snapped - 1, 2) < .03f,
+           "right-only clip snaps near a real crossing");
+    shape.out = .5f; // deliberate hard cut at the crest
+    p->startTakePreview (source.buffer, 48000, shape);
+    for (int i = 0; i < 32; ++i) block();
+    float maxStep = 0.f;
+    for (int i = 1; i < 128; ++i)
+        maxStep = std::max (maxStep, std::abs (audio.getSample (1, i) - audio.getSample (1, i - 1)));
+    check (audio.getSample (1, 127) == 0.f && maxStep < .035f && p->samplePreviewPeak() > .66f
+           && osui::sampleedit::bake (source, shape).getSample (1, 4095) == .95f,
+           "right-only hard edge softened in monitor only");
+    shape.reset();
     const auto oldPress = p->startTakePreview (mono, 48000, shape);
     const auto newLoop = p->startSlicePreview (mono, 48000, true);
     check (oldPress && newLoop && ! p->stopOwnedPreview (oldPress), "late REC release cannot stop a newer slice");

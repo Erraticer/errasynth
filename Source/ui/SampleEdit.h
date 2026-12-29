@@ -302,22 +302,33 @@ namespace osui::sampleedit
         if (n < 3)
             return index;
 
-        const float* s = pcm.buffer.getReadPointer (0);
+        const auto* left = pcm.buffer.getReadPointer (0);
+        const auto* right = pcm.buffer.getNumChannels() > 1 ? pcm.buffer.getReadPointer (1) : nullptr;
         index = juce::jlimit (1, n - 1, index);
 
         const int from = juce::jmax (1, index - window);
         const int to   = juce::jmin (n - 1, index + window);
         int best = index;
         int bestDistance = 1 << 30;
+        const auto crosses = [] (const float* s, int i) {
+            return (s[i - 1] <= 0.0f && s[i] > 0.0f) || (s[i - 1] >= 0.0f && s[i] < 0.0f);
+        };
+        // In stereo a crossing on one side can be a peak on the other.
+        // Inspect both edges of the cut and keep a quieter freehand edge.
+        const auto step = [=] (int i) {
+            return right ? juce::jmax (std::abs (left[i - 1]), std::abs (left[i]),
+                                       std::abs (right[i - 1]), std::abs (right[i])) : 0.0f;
+        };
+        float bestStep = step (index);
         for (int i = from; i <= to; ++i)
         {
-            const bool crossed = (s[i - 1] <= 0.0f && s[i] > 0.0f)
-                              || (s[i - 1] >= 0.0f && s[i] < 0.0f);
-            if (! crossed)
+            if (! crosses (left, i) && ! (right && crosses (right, i)))
                 continue;
             const int distance = std::abs (i - index);
-            if (distance < bestDistance)
+            const float size = step (i);
+            if (size < bestStep || (size == bestStep && distance < bestDistance))
             {
+                bestStep = size;
                 bestDistance = distance;
                 best = i;
             }
