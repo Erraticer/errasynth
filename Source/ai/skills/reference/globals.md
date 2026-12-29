@@ -18,25 +18,21 @@ via set_many with {"values":{"volume":{"db":-6}}}. `bypass`, `polyphony` 1..32, 
 `mod_wheel`, `mpe_enabled`, `beats_per_minute` 0.3333333..5 - beats per second
 (BPM/60: 80 = 4/3, 120 = 2). Host tempo wins. Standalone analysis, grid,
 wave auditions and export use this value. Pattern keeps its own clock (120 BPM default).
-Oversampling is a quality setting. Avoid changing it as part of routine patch
-design. A new request may remain pending until the next audio restart or
-project reload. The selected index alone cannot confirm the running rate.
-Use `readout` on `effect_chain_order` to inspect `effectChain.order` when
-available. Drag pedals in the FX panel to reorder. Never write the raw code.
-`view_spectrogram` 0..2 - a display setting; changing it moves no audio.
+Leave oversampling alone for patch design. A selection may stay pending
+until project reload. Check the active factor in the tooltip.
+`readout` on `effect_chain_order` shows `effectChain.order` when available.
+Drag FX pedals to reorder. Never write the raw code.
+`view_spectrogram` 0..2 is display only.
 
 `voice_amplitude`, `voice_override`, `voice_priority` 0..4, `voice_transpose`
--48..48, `voice_tune` -1..1 - the five voice settings. `stereo_mode`,
-`stereo_routing`, then the portamento_ family: `portamento_force`,
-`portamento_scale`, `portamento_slope` -8..8, `portamento_time` -10..4. The
-four macros are globals too: `macro_control_1` .. `macro_control_4`.
+-48..48, `voice_tune` -1..1, `stereo_mode`, `stereo_routing`, `portamento_force`,
+`portamento_scale`, `portamento_slope` -8..8, `portamento_time` -10..4,
+`macro_control_1` .. `macro_control_4`.
 
 ## Effects
 
-Ten effect modules, each its own family prefix and listable that way. They are
-written here with the prefix factored out - drive under distortion_ is
-distortion_drive - so the page fits its budget. Every module has an `on`
-control, and `on` at 0 is the usual reason an effect seems to do nothing.
+Use `list` with each prefix. Combine prefix and name (e.g. `distortion_drive`).
+If a module seems silent, check its `on` switch first.
 
 distortion_  drive -30..30, filter_blend 0..2, filter_cutoff 8..136,
   filter_order 0..2, filter_resonance, mix, on, type 0..5
