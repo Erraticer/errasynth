@@ -39,7 +39,8 @@ i{display:block;width:8px;height:8px;border-radius:100%;background:currentColor;
 .actions{margin:36px 0 18px;gap:28px}
 .primary{border-radius:9px;padding:14px 24px;color:#150c27;background:var(--accent);gap:20px}
 .primary:hover,.packages article:last-child .primary:hover{background:white;color:var(--base)}
-.actions .primary span:last-child{font:24px/1 Arial}
+.actions .primary{min-width:9em}
+.actions .more{min-height:44px}
 .meta,figcaption{font-size:13px;color:#c1bbd0;letter-spacing:0}
 .meta{display:inline;text-shadow:0 1px 4px #0c0b11,0 1px 6px #0c0b11}
 figure{min-width:0}
@@ -260,6 +261,7 @@ h2{font-size:30px}
 .gallery,#download,.split{padding-block:48px}
 .packages .primary{width:100%}
 .actions{gap:20px;font-size:15px}
+  #platform-tabs{column-gap:min(3vw,12px)}
 footer .bar{flex-wrap:wrap;height:auto;padding:24px 0}
 footer .brand{flex-basis:100%}
 }
