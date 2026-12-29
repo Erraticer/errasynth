@@ -87,6 +87,32 @@ def load(root):
     return rows, receipts
 
 
+def read_picks():
+    names = json.loads(Path(__file__).with_name("factory-picks.json").read_text(encoding="utf8"))
+    if (not isinstance(names, list) or len(names) != FIRST
+            or not all(isinstance(n, str) and n.strip() == n and n for n in names)
+            or len(set(names)) != FIRST):
+        raise ValueError(f"Expected {FIRST} unique factory pick names")
+    return names
+
+
+def catalog_revision():
+    order = sha256(serialize(read_picks()).encode("utf8")).hexdigest()[:12]
+    return f"{MANIFEST[:12]}-{order}"
+
+
+def pick_order(rows):
+    positions = {row["name"]: i for i, row in enumerate(rows)}
+    picks = []
+    for name in read_picks():
+        if name not in positions:
+            raise ValueError(f"Unlisted factory pick: {name}")
+        i = positions[name]
+        # Extra peaks are inline, so opening Picks never requests a batch per song.
+        picks.append([i] if i < FIRST else [i, rows[i]["wave"]])
+    return picks
+
+
 def pack(rows):
     """The first two pages have peaks inline. Other peaks arrive ten pages at a time."""
     types = list(dict.fromkeys(r["type"] for r in rows))
@@ -105,6 +131,7 @@ def stage(source, destination):
     """Whitelist names from the pinned input and verify bytes before copying each file."""
     source, destination = Path(source).resolve(strict=True), Path(destination)
     rows, receipts = load(source)
+    picks = pick_order(rows)
     audio = source / "audio"
     if audio.resolve(strict=True) != audio:
         raise ValueError("Expected a local audio directory")
@@ -138,7 +165,7 @@ def stage(source, destination):
         written.append(target)
     catalog = destination / "catalog.js"
     data = pack(rows)
-    data.update(waveBase=WAVE_BASE, versions=versions)
+    data.update(waveBase=WAVE_BASE, versions=versions, picks=picks)
     text = f"window.ErraFactory={serialize(data)};\n"
     catalog.write_text(text, encoding="utf8", newline="\n")
     written.append(catalog)

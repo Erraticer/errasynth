@@ -1,0 +1,27 @@
+<details class="zip-package" id="{key}-zip">
+          <summary aria-labelledby="{key}-product-title {key}-zip-label {key}-zip-size">
+            <span id="{key}-zip-label" data-zh="免安装 ZIP">No-install ZIP</span>
+            <span id="{key}-zip-size" class="zip-size">{size}</span>
+          </summary>
+          <div class="zip-guide">
+            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <dl>
+              <dt data-zh="独立版">Standalone</dt>
+              <dd><span data-zh="运行">Run</span> <code>Standalone\{product}.exe</code></dd>
+              <dt>VST3</dt>
+              <dd data-zh="将 VST3\{product}.vst3 整个文件夹复制到宿主的插件目录并重新扫描。写入系统目录可能需要管理员权限。">Copy the entire VST3\{product}.vst3 folder to your DAW’s plug-in folder and rescan. System folders may need admin rights.</dd>
+            </dl>
+            <!-- synth-only -->
+            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。Agent Bridge 需手动配置。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Set up Agent Bridge manually.</p>
+            <!-- /synth-only -->
+            <!-- fx-only -->
+            <p data-zh="使用时需接入音频源。FX 不含音色库和 Agent Bridge。">Connect an audio source. FX omits the preset library and Agent Bridge.</p>
+            <!-- /fx-only -->
+            <p data-zh="程序未签名。设置和素材仍保存在用户目录。">Unsigned. Settings and content are saved in your user folder.</p>
+            <div class="zip-links">
+              <a class="zip-download" href="{url}" data-href-en="{url}" data-href-zh="{mirror}" data-zh="下载{zh} ZIP ↓">Download {title} ZIP ↓</a>
+              <a class="zip-checks" href="{checksums}" data-zh="校验表 ↗">Checksums ↗</a>
+            </div>
+            <div class="zip-hash">SHA-256 <code>{digest}</code></div>
+          </div>
+        </details>

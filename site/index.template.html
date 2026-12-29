@@ -16,11 +16,11 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=nav2">
+<link rel="stylesheet" href="assets/studio.css?v=packages1">
 <script defer src="assets/studio.js?v=nav2"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
-<script defer src="assets/solo/catalog.js?v=e16754be73f1"></script>
-<script defer src="assets/solo/solo.js?v=sessions3"></script>
+<script defer src="assets/solo/catalog.js?v={{FACTORY_REV}}"></script>
+<script defer src="assets/solo/solo.js?v=sessions4"></script>
 <script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
 <script defer src="assets/showcase/01/player.js?v=home2"></script>
 <style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
@@ -259,15 +259,17 @@
     <div class="packages">
       <article>
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
-        <h3>{{PRODUCT}}</h3>
+        <h3 id="synth-product-title">{{PRODUCT}}</h3>
         <p data-zh="波表合成器，含 Agent Bridge {{AGENT_BRIDGE_VERSION}}">Wavetable synth with Agent Bridge {{AGENT_BRIDGE_VERSION}}</p>
-        <a class="primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="下载合成器 · {{INSTALLER_SIZE}} ↓">Download synth · {{INSTALLER_SIZE}} ↓</a>
+        <a class="primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="合成器安装包 · {{INSTALLER_SIZE}} ↓">Synth installer · {{INSTALLER_SIZE}} ↓</a>
+{{SYNTH_ZIP}}
       </article>
       <article id="fx-download">
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
-        <h3>{{PRODUCT}} FX</h3>
+        <h3 id="fx-product-title">{{PRODUCT}} FX</h3>
         <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
-        <a class="primary" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="下载效果器 · {{FX_INSTALLER_SIZE}} ↓">Download FX · {{FX_INSTALLER_SIZE}} ↓</a>
+        <a class="primary" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="效果器安装包 · {{FX_INSTALLER_SIZE}} ↓">FX installer · {{FX_INSTALLER_SIZE}} ↓</a>
+{{FX_ZIP}}
       </article>
     </div>
     <div class="safety">

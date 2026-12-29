@@ -10,9 +10,24 @@ python -B -X utf8 site/deploy.py --root release --factory-media <素材目录>
 
 把 `<素材目录>` 换成实际路径。目录包含 `manifest.json`、`receipts.json` 和 `audio/`。只上传本次成功生成的 `site/_dist/`。不传素材参数时，构建跳过原厂试听区。素材缺件或有一项摘要不符时，带参数的构建失败。
 
-素材目录放在仓库之外。`factory_media.py` 固定两份输入的 SHA-256，只选清单列出的正式库独奏，逐件校验后生成前端索引、波形和 MP3。前 12 件按清单顺序推荐，其他波形随翻页或选曲加载。音频只在用户要求播放时加载。
+素材目录放在仓库之外。`factory_media.py` 固定两份输入的 SHA-256，只选清单列出的正式库独奏，逐件校验后生成前端索引、波形和 MP3。推荐顺序由 `factory-picks.json` 的 12 个名称决定，必须与原厂库逐字匹配，不能重复。“全部”保留清单原序。推荐与全库开头两页的波形随索引提供，其他波形随翻页或选曲加载。更换选曲后重新构建首页与索引，缓存地址会一同更新，原录音地址不变。音频只在用户要求播放时加载。
 
 更新库时一起核对正式归属、分组数量、清单摘要、收录说明和缓存版本。双语列表的无障碍名称也要同步验证。不要把回执、源文件或音频提交到 Git。
+
+## Windows 免安装 ZIP
+
+安装器始终是默认选项。ZIP 和校验表经发布核对后才可加入。用同版本 GitHub 正式 Release 的公开 API 回执和实际文件目录，在仓库根运行以下命令。目录需有乐器、FX 两个 ZIP 和单独的 `SHA256SUMS-Windows-ZIP.txt`。
+
+```text
+python -B -X utf8 site/windows_zip.py --release RELEASE_JSON --files ZIP_DIR --write-pin
+python -B -X utf8 site/windows_zip.py --release RELEASE_JSON --files ZIP_DIR
+python -B -X utf8 site/build.py
+python -B -X utf8 -m unittest discover -s site
+```
+
+第一条核对公开标签、附件名称与状态、链接、字节数、SHA-256、压缩包结构和校验表，通过后生成 `site/windows-zip.json`。第二条只核对。将清单和生成的 `site/index.html` 一起审阅。原始 API 回执和包体留在仓库外。
+
+版本或构建不符、清单缺失或不完整时，两个 ZIP 入口一起隐藏。撤回时移除 `site/windows-zip.json` 并重新构建。静态页面不会主动查询 GitHub，发布前须用最新公开回执重新核对。原安装器和源码继续用 `SHA256SUMS.txt`。
 
 ## 版本档案与界面实拍
 

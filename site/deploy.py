@@ -160,6 +160,16 @@ def stage(root, factory_media=None):
         if re.search(r"\b[0-9a-fA-F]{64}\b", html):
             return fail("the beta page must not contain installer digests")
 
+    if root == "release":
+        # Also protect --no-build from serving a withdrawn or mismatched ZIP pair.
+        import windows_zip
+        from build import human
+        facts = json.loads((Path(SITE) / "facts.json").read_text(encoding="utf8"))
+        pair = windows_zip.render(SITE, facts, human)
+        actual = re.findall(r'<details class="zip-package".*?</details>', html, re.S)
+        if actual != [block for block in pair.values() if block]:
+            return fail("Stale Windows ZIP links. Rebuild the home page.")
+
     with open(os.path.join(DIST, "index.html"), "w",
               encoding="utf-8", newline="\n") as index:
         index.write(html)
@@ -229,6 +239,8 @@ def stage(root, factory_media=None):
         copied.append("zh/index.html")
     if factory_media:
         import factory_media as library
+        if library.CATALOG + "?v=" + library.catalog_revision() + '"' not in html:
+            return fail("The factory catalog version changed. Rebuild the home page.")
         if library.CATALOG not in refs:
             return fail("Missing factory catalog link")
         refs.remove(library.CATALOG)

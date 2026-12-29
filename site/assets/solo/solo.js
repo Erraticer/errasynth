@@ -31,8 +31,13 @@
     (playing ? 'M5 4h5v16H5zM14 4h5v16h-5z' : 'M6 3v18l15-9z') + '"/></svg>'
   const buttons = new Map()
   const limit = 6
-  const picks = tracks.slice(0, limit * 2)
-  let track = tracks[0], list = picks, page = 0, all = false
+  // Picks reference the original track objects. Their display order never reorders the library.
+  const picks = data.picks?.length ? data.picks.map(([index, wave]) => {
+    const row = tracks[index]
+    if (wave) row.wave = wave
+    return row
+  }) : tracks.slice(0, limit * 2)
+  let track = picks[0], list = picks, page = 0, all = false
   let sound = null, state = 'idle', position = 0, slowTimer, failTimer
   const pageOf = row => Math.floor(Math.max(0, list.indexOf(row)) / limit)
   const active = () => state === 'playing' || state === 'loading' || state === 'slow'
@@ -379,6 +384,8 @@
   $('type').onchange = $('style').onchange = filter
   function scope(full) {
     all = full
+    // An idle reader starts on page one. A playing or paused clip stays in view.
+    if (state === 'idle') track = (full ? tracks : picks)[0]
     $('type').value = $('style').value = $('search').value = ''
     filter()
   }

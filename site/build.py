@@ -40,6 +40,8 @@ from datetime import date
 from pathlib import Path
 
 import release_pages
+import factory_media
+import windows_zip
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SITE)
@@ -511,6 +513,8 @@ def build(check_only, verify_downloads=None, verify_mac=None):
 
     vals = {
         **linux_values,
+        **windows_zip.render(SITE, facts, human),
+        "FACTORY_REV": factory_media.catalog_revision(),
         **mac_values,
         "PRODUCT": facts["product"],
         "SITE_URL": site_url,

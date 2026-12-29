@@ -16,11 +16,11 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=nav2">
+<link rel="stylesheet" href="assets/studio.css?v=packages1">
 <script defer src="assets/studio.js?v=nav2"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
-<script defer src="assets/solo/catalog.js?v=e16754be73f1"></script>
-<script defer src="assets/solo/solo.js?v=sessions3"></script>
+<script defer src="assets/solo/catalog.js?v=e16754be73f1-cd1892e13ea8"></script>
+<script defer src="assets/solo/solo.js?v=sessions4"></script>
 <script defer fetchpriority="low" src="assets/showcase/01/tracks.js"></script>
 <script defer src="assets/showcase/01/player.js?v=home2"></script>
 <style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
@@ -341,15 +341,59 @@
     <div class="packages">
       <article>
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
-        <h3>ErraSynth</h3>
+        <h3 id="synth-product-title">ErraSynth</h3>
         <p data-zh="波表合成器，含 Agent Bridge 1.13.0">Wavetable synth with Agent Bridge 1.13.0</p>
-        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-zh="下载合成器 · 88.2 MB ↓">Download synth · 88.2 MB ↓</a>
+        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Setup_v0.4.27_0da763d.exe" data-zh="合成器安装包 · 88.2 MB ↓">Synth installer · 88.2 MB ↓</a>
+<details class="zip-package" id="synth-zip">
+          <summary aria-labelledby="synth-product-title synth-zip-label synth-zip-size">
+            <span id="synth-zip-label" data-zh="免安装 ZIP">No-install ZIP</span>
+            <span id="synth-zip-size" class="zip-size">219.5 MB</span>
+          </summary>
+          <div class="zip-guide">
+            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <dl>
+              <dt data-zh="独立版">Standalone</dt>
+              <dd><span data-zh="运行">Run</span> <code>Standalone\ErraSynth.exe</code></dd>
+              <dt>VST3</dt>
+              <dd data-zh="将 VST3\ErraSynth.vst3 整个文件夹复制到宿主的插件目录并重新扫描。写入系统目录可能需要管理员权限。">Copy the entire VST3\ErraSynth.vst3 folder to your DAW’s plug-in folder and rescan. System folders may need admin rights.</dd>
+            </dl>
+            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。Agent Bridge 需手动配置。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Set up Agent Bridge manually.</p>
+            <p data-zh="程序未签名。设置和素材仍保存在用户目录。">Unsigned. Settings and content are saved in your user folder.</p>
+            <div class="zip-links">
+              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Windows_x64_v0.4.27_0da763d.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Windows_x64_v0.4.27_0da763d.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Windows_x64_v0.4.27_0da763d.zip" data-zh="下载合成器 ZIP ↓">Download Synth ZIP ↓</a>
+              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
+            </div>
+            <div class="zip-hash">SHA-256 <code>1a75d49db607c0ea0573d861838de87524beb8b0b3a18f8cdedc1f703c45e2b5</code></div>
+          </div>
+        </details>
       </article>
       <article id="fx-download">
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
-        <h3>ErraSynth FX</h3>
+        <h3 id="fx-product-title">ErraSynth FX</h3>
         <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
-        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-zh="下载效果器 · 24.5 MB ↓">Download FX · 24.5 MB ↓</a>
+        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Setup_v0.4.27_0da763d.exe" data-zh="效果器安装包 · 24.5 MB ↓">FX installer · 24.5 MB ↓</a>
+<details class="zip-package" id="fx-zip">
+          <summary aria-labelledby="fx-product-title fx-zip-label fx-zip-size">
+            <span id="fx-zip-label" data-zh="免安装 ZIP">No-install ZIP</span>
+            <span id="fx-zip-size" class="zip-size">31.2 MB</span>
+          </summary>
+          <div class="zip-guide">
+            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <dl>
+              <dt data-zh="独立版">Standalone</dt>
+              <dd><span data-zh="运行">Run</span> <code>Standalone\ErraSynth FX.exe</code></dd>
+              <dt>VST3</dt>
+              <dd data-zh="将 VST3\ErraSynth FX.vst3 整个文件夹复制到宿主的插件目录并重新扫描。写入系统目录可能需要管理员权限。">Copy the entire VST3\ErraSynth FX.vst3 folder to your DAW’s plug-in folder and rescan. System folders may need admin rights.</dd>
+            </dl>
+            <p data-zh="使用时需接入音频源。FX 不含音色库和 Agent Bridge。">Connect an audio source. FX omits the preset library and Agent Bridge.</p>
+            <p data-zh="程序未签名。设置和素材仍保存在用户目录。">Unsigned. Settings and content are saved in your user folder.</p>
+            <div class="zip-links">
+              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip" data-zh="下载效果器 ZIP ↓">Download FX ZIP ↓</a>
+              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.27/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
+            </div>
+            <div class="zip-hash">SHA-256 <code>9868d50bd3a0c58955422c6666d113e316e290de38236357ec9c94e6f250b382</code></div>
+          </div>
+        </details>
       </article>
     </div>
     <div class="safety">

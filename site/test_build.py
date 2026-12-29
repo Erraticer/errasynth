@@ -106,7 +106,7 @@ class InstallerTests(unittest.TestCase):
         self.assertNotRegex(mac, r"(?i)[.]exe|windows|mirror|data-href|VST2|invite.only|暂无公开")
         self.assertNotIn(beta["tag"], win)
         self.assertNotRegex(page, r"(?i)mac-fixture|offline test|离线测试|data-status=")
-        self.assertEqual(page.count('data-href-zh='), 4)
+        self.assertEqual(page.count('data-href-zh='), 4 + page.count('class="zip-download"'))
         self.assertIn(f'data-copy="{self.facts["beta"]["group"]}"', page)
 
     def test_mac_pins_are_independent_of_stable(self):
@@ -213,7 +213,7 @@ class LinuxAndChangelogTests(unittest.TestCase):
                      "XWayland", "ALSA", "DAW", self.pin["sha256"], "sha256sum -c -"):
             self.assertIn(item, after)
         self.assertNotRegex(panel, r"(?i)actions/runs|[.]exe|[.]zip|data-href-zh|SHA256SUMS[.]txt")
-        self.assertEqual(self.html.count('data-href-zh='), 4)
+        self.assertEqual(self.html.count('data-href-zh='), 4 + self.html.count('class="zip-download"'))
         self.assertIn('aria-controls="windows macos linux"', self.html)
 
     def test_rendered_history_matches_public_records(self):

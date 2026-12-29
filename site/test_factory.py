@@ -19,8 +19,9 @@ class FactoryTests(unittest.TestCase):
             self.assertLess(text.index('<section id="listen"'), text.index('id="pages"'))
             self.assertLess(text.index("assets/solo/catalog.js"), text.index("assets/solo/solo.js"))
             self.assertIn('id="showcase-link" href="#showcase"', text)
-            self.assertIn(media.CATALOG + "?v=" + media.MANIFEST[:12], text)
-            self.assertIn("assets/solo/solo.js?v=sessions3", text)
+            version = "{{FACTORY_REV}}" if name.endswith(".template.html") else media.catalog_revision()
+            self.assertIn(media.CATALOG + "?v=" + version, text)
+            self.assertIn("assets/solo/solo.js?v=sessions4", text)
             part = text.split('<section id="listen"', 1)[1].split("</section>", 1)[0]
             for title in ("Factory presets", "原厂预设试听", "随机听", "1,616", "1,196", 'id="solo-search"'):
                 self.assertIn(title, part)
@@ -64,13 +65,17 @@ class FactoryTests(unittest.TestCase):
                                  type="Keys", style="House", file=file, wave=[50]*120))
                 proofs[file] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
             (audio / "exclude.mp3").write_bytes(b"unlisted")
-            with patch.object(media, "load", return_value=(rows, proofs)):
+            names = [rows[i]["name"] for i in (72, 12, 4, 0, 1, 2, 3, 5, 6, 7, 8, 9)]
+            with patch.object(media, "load", return_value=(rows, proofs)), patch.object(media, "read_picks", return_value=names):
                 result = media.stage(source, dest)
                 self.assertEqual(len(result), 76)
                 self.assertEqual({p.name for p in (dest / "audio").iterdir()}, set(proofs))
                 load = (dest / "catalog.js").read_text(encoding="utf8").split("=", 1)[1].strip()[:-1]
                 data = json.loads(load)
                 self.assertEqual(len(data["first"]), 12)
+                self.assertEqual([r[0] for r in data["rows"]], [r["name"] for r in rows])
+                self.assertEqual(data["picks"][:3], [[72, rows[72]["wave"]], [12, rows[12]["wave"]], [4]])
+                self.assertEqual([rows[i[0]]["name"] for i in data["picks"]], names)
                 wave = dest / "waves" / (data["waveBase"] + "-0.js")
                 self.assertEqual(data["versions"], {
                     rows[0]["file"]: proofs[rows[0]["file"]]["sha256"][:12],
