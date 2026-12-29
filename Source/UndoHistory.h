@@ -3,6 +3,8 @@
 #include "Audio/UndoSample.h"
 #include <deque>
 #include <set>
+#include <string>
+#include <vector>
 #include <juce_core/juce_core.h>
 
 // ================= undo history =================
@@ -27,6 +29,17 @@
 namespace osundo
 {
 
+// Each preset-edit transition also retains its exact write set. Replaying
+// just these values keeps subsequent host edits to other parameters intact.
+struct PresetChange
+{
+    std::string name;
+    float before, after;
+    unsigned inputEpoch;
+};
+
+using PresetStep = std::vector<PresetChange>;
+
 struct Snapshot
 {
     juce::String engine;
@@ -35,7 +48,7 @@ struct Snapshot
     std::shared_ptr<const SampleState> sample;
     // Describes the transition into this entry, never part of state equality.
     bool fromPreset = false;
-    bool fromPresetEdit = false;
+    std::shared_ptr<const PresetStep> presetEdit;
 
     bool operator== (const Snapshot& other) const
     {
@@ -49,7 +62,13 @@ struct Snapshot
     // Sample storage is charged once across all entries by History.
     juce::int64 byteSize() const
     {
-        return (juce::int64) engine.getNumBytesAsUTF8()
+        juce::int64 extra = 0;
+        if (presetEdit)
+        {
+            extra += sizeof (PresetStep) + presetEdit->capacity() * sizeof (PresetChange);
+            for (const auto& e : *presetEdit) extra += e.name.capacity();
+        }
+        return extra + (juce::int64) engine.getNumBytesAsUTF8()
              + (juce::int64) modules.getNumBytesAsUTF8()
              + (juce::int64) pattern.getNumBytesAsUTF8();
     }
@@ -135,12 +154,12 @@ public:
             return false;
 
         bytes_ -= states_[cursor_].byteSize();
-        bytes_ += state.byteSize();
         const auto fromPreset = states_[cursor_].fromPreset;
-        const auto fromPresetEdit = states_[cursor_].fromPresetEdit;
+        const auto presetEdit = states_[cursor_].presetEdit;
         states_[cursor_] = state;
         states_[cursor_].fromPreset = fromPreset;
-        states_[cursor_].fromPresetEdit = fromPresetEdit;
+        states_[cursor_].presetEdit = presetEdit;
+        bytes_ += states_[cursor_].byteSize();
         trim();
         return true;
     }

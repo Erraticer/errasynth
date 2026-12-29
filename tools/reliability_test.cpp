@@ -94,6 +94,37 @@ int main()
         p->processBlock (buffer, midi);
         for (const auto& e : edits) CHECK (read (e.name) == e.target);
         CHECK (watch.points == 0 && watch.programs == 0 && watch.dirty == 3);
+        // A later host edit to another control must survive both directions.
+        const std::string y = "filter_2_cutoff";
+        auto* other = p->findBridge (y);
+        CHECK (other);
+        other->setValue (other->convertToPluginValue (40.f));
+        CHECK (read (y) == 40.f);
+        CHECK (p->undo() && read (y) == 40.f && read (edits[0].name) == edits[0].before);
+        CHECK (p->redo() && read (y) == 40.f && read (edits[0].name) == 63.f);
+        auto* same = p->findBridge (edits[0].name);
+        auto* wheel = p->findBridge ("mod_wheel");
+        CHECK (same && wheel);
+        same->setValue (same->convertToPluginValue (63.f));
+        wheel->setValue (wheel->convertToPluginValue (.25f));
+        std::vector<std::string> preserved;
+        CHECK (p->undo (&preserved));
+        CHECK (preserved.size() == 2 && preserved[0] == "filter_1_cutoff" && preserved[1] == "mod_wheel");
+        CHECK (read ("pitch_wheel") == edits.back().before && read ("mod_wheel") == .25f
+               && read ("filter_1_cutoff") == 63.f && read (y) == 40.f);
+        CHECK (p->redoFromEditor() && read ("mod_wheel") == .25f && read ("pitch_wheel") == .5f);
+        CHECK (p->undoFromEditor() && read ("mod_wheel") == .25f && read ("pitch_wheel") == edits.back().before);
+        CHECK (p->redo() && read ("pitch_wheel") == .5f);
+        CHECK (watch.points == 0 && watch.programs == 0);
+        // The host has moved since the last history entry. Writing the old
+        // snapshot value again must still create an undoable transition.
+        same->setValue (same->convertToPluginValue (43.f));
+        std::vector<errasynth_control::ParameterChange> back {{ "filter_1_cutoff", 43.f, 63.f, 0 }};
+        const int prior = p->undoPosition();
+        CHECK (p->editPresetParameters (back).empty() && p->undoPosition() == prior + 1);
+        CHECK (p->undo() && read ("filter_1_cutoff") == 43.f);
+        CHECK (p->redo() && read ("filter_1_cutoff") == 63.f);
+        std::puts ("PASS targeted preset history preserves new host values, matching points and alternate lanes");
         CHECK (p->setControlValue ("filter_1_cutoff", 87.f));
         juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
         CHECK (watch.points == 1);

@@ -935,12 +935,14 @@ void VitalEngine::pitchWheelMidiChanged (float raw)
         if (lo > 0) getEngine()->setZonedPitchWheel (0, 0, lo - 1);
         if (hi < 15) getEngine()->setZonedPitchWheel (0, hi + 1, 15);
     }
+    ++bend.inputEpoch;
     bend.external (raw);
     if (! bypassBendRelease) SynthBase::pitchWheelMidiChanged (raw);
 }
 
 void VitalEngine::modWheelMidiChanged (float raw)
 {
+    ++modulation.inputEpoch;
     modulation.external (raw);
     SynthBase::modWheelMidiChanged (raw);
 }
@@ -994,10 +996,12 @@ struct QueuedParameter final : ValueBridge
     using ValueBridge::ValueBridge;
     static_assert (std::atomic<unsigned>::is_always_lock_free);
     std::atomic<unsigned> revision { 0 };
+    std::atomic<unsigned> inputEpoch { 0 };
 
     void setValue (float value) override
     {
         ++revision;
+        ++inputEpoch;
         ValueBridge::setValue (value);
     }
 };
@@ -1163,36 +1167,98 @@ bool ErraSynthAudioProcessor::supportsPresetEdit() const noexcept
    #endif
 }
 
+unsigned ErraSynthAudioProcessor::presetInputEpoch (const std::string& name) const
+{
+   #if ! ERRA_FX_ONLY
+    if (auto* wheel = vital->wheelFor (name)) return wheel->inputEpoch.load();
+   #endif
+    if (auto* p = dynamic_cast<QueuedParameter*> (findBridge (name))) return p->inputEpoch.load();
+    return 0;
+}
+
+bool ErraSynthAudioProcessor::writePresetControl (const std::string& key, float value, float& out)
+{
+    if (! applyControlValue (key, value, false)) return false;
+    out = vital->getControls().at (key)->value();
+    return out == value;
+}
+
 std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes)
 {
     jassert (juce::MessageManager::existsAndIsCurrentThread());
     if (! supportsPresetEdit()) return "preset edits require a VST3 instrument";
     if (moduleEditBusy()) return "finish the current edit first";
     if (changes.empty()) return "empty preset edit";
-    if (std::all_of (changes.begin(), changes.end(), [] (const auto& c) { return c.before == c.target; }))
-    {
-        for (auto& c : changes) c.actual = c.before;
-        return {};
-    }
+    auto step = std::make_shared<osundo::PresetStep>();
+    std::vector<errasynth_control::ParameterChange> writes;
+    for (auto& c : changes)
+        if (c.before != c.target)
+        {
+            step->push_back ({ c.name, c.before, c.target, presetInputEpoch (c.name) });
+            writes.push_back (c);
+        }
+        else c.actual = c.before;
+    if (step->empty()) return {};
 
     // performEdit can return as a queued input point on the first block after
     // undo. It is indistinguishable from real automation at the same value.
     // For a requested preset edit, publish only the project dirty notification.
     // Real host points keep their normal priority, including in that first block.
-    const auto failure = errasynth_control::editParameters (*this, changes,
-        [this] (const std::string& key, float value, float& out) {
-            if (! applyControlValue (key, value, false)) return false;
-            out = vital->getControls().at (key)->value();
-            return out == value;
-        });
-    if (! failure.empty()) return failure;
+    {
+        beginUndoGesture();
+        const juce::ScopeGuard end { [this] { endUndoGesture(); } };
+        // Host edits do not themselves push plugin history. Capture them
+        // before comparing this edit with the last stored snapshot.
+        absorbUndoTop();
+        auto& controls = vital->getControls();
+        for (const auto& e : *step)
+        {
+            const auto it = controls.find (e.name);
+            if (it == controls.end() || ! it->second || it->second->value() != e.before
+                || presetInputEpoch (e.name) != e.inputEpoch)
+                return "controls changed during validation, read back before retrying";
+        }
+        const auto failure = errasynth_control::writeParameters (writes,
+            [this] (const std::string& key, float v, float& out) { return writePresetControl (key, v, out); });
+        if (! failure.empty()) return failure;
+    }
+    for (auto& c : changes) c.actual = c.target; // writePresetControl checked the engine's readback
 
     // Commit now, before any later host or editor changes can join this step.
     stopTimer();
     auto state = snapshotNow();
-    state.fromPresetEdit = true;
+    state.presetEdit = std::move (step);
     if (undoHistory_.commit (state)) notifyHostStateChange();
     return {};
+}
+
+bool ErraSynthAudioProcessor::replayPresetEdit (const osundo::PresetStep& step, bool redo,
+                                               std::vector<std::string>* preserved)
+{
+    std::vector<errasynth_control::ParameterChange> changes;
+    for (const auto& e : step)
+    {
+        auto& controls = vital->getControls();
+        const auto it = controls.find (e.name);
+        // A host may write the very same value. A later input owns that lane
+        // even if comparing the raw value alone would miss it.
+        if (it == controls.end() || ! it->second || presetInputEpoch (e.name) != e.inputEpoch
+            || it->second->value() != (redo ? e.before : e.after))
+        {
+            if (preserved) preserved->push_back (e.name);
+            continue;
+        }
+        changes.push_back ({ e.name, redo ? e.before : e.after, redo ? e.after : e.before, 0 });
+    }
+    {
+        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
+        const auto failure = errasynth_control::writeParameters (changes,
+            [this] (const std::string& key, float v, float& out) { return writePresetControl (key, v, out); });
+        if (! failure.empty()) return false;
+    }
+    undoHistory_.absorb (snapshotNow());
+    if (! changes.empty()) notifyHostStateChange();
+    return true;
 }
 
 // ================= undo / redo =================
@@ -1669,9 +1735,9 @@ void ErraSynthAudioProcessor::timerCallback()
     commitUndoPoint();
 }
 
-bool ErraSynthAudioProcessor::undo()           { return undoImpl (false); }
+bool ErraSynthAudioProcessor::undo (std::vector<std::string>* preserved) { return undoImpl (false, preserved); }
 bool ErraSynthAudioProcessor::undoFromEditor() { return undoImpl (true); }
-bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
+bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string>* preserved)
 {
     // Both UI and Agent history moves apply full snapshots. Refuse before
     // settling edits, invalidating a bank request, or moving the cursor.
@@ -1696,10 +1762,16 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
     }
 
     const bool notify = fromEditor && undoHistory_.current() && undoHistory_.current()->fromPreset;
-    const bool presetEdit = undoHistory_.current() && undoHistory_.current()->fromPresetEdit;
+    const auto step = undoHistory_.current() ? undoHistory_.current()->presetEdit : nullptr;
     auto* target = undoHistory_.undo();
     if (target == nullptr)
         return false;
+    if (step)
+    {
+        if (replayPresetEdit (*step, false, preserved)) return true;
+        undoHistory_.redo();
+        return false;
+    }
 
     //  Copied, not referenced: applyProjectState() fires callbacks that could
     //  reach back into the stack, and a reference into a deque that is being
@@ -1719,13 +1791,13 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor)
     //  re-instantiated and its cards re-seed their slots. Give those a moment to
     //  land, then write the result into this entry rather than on top of it.
     settleAfterUndoApply();
-    commitPatternEdit (notify, presetEdit);
+    commitPatternEdit (notify);
     return true;
 }
 
-bool ErraSynthAudioProcessor::redo()           { return redoImpl (false); }
+bool ErraSynthAudioProcessor::redo (std::vector<std::string>* preserved) { return redoImpl (false, preserved); }
 bool ErraSynthAudioProcessor::redoFromEditor() { return redoImpl (true); }
-bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
+bool ErraSynthAudioProcessor::redoImpl (bool fromEditor, std::vector<std::string>* preserved)
 {
     if (rejectPresetDuringWrite()) return false;
     ++bankEpoch_;
@@ -1749,6 +1821,12 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
     auto* target = undoHistory_.redo();
     if (target == nullptr)
         return false;
+    if (auto step = target->presetEdit)
+    {
+        if (replayPresetEdit (*step, true, preserved)) return true;
+        undoHistory_.undo();
+        return false;
+    }
 
     const osundo::Snapshot state = *target;
 
@@ -1762,7 +1840,7 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor)
     }
 
     settleAfterUndoApply();
-    commitPatternEdit (fromEditor && state.fromPreset, state.fromPresetEdit);
+    commitPatternEdit (fromEditor && state.fromPreset);
     return true;
 }
 
@@ -2848,6 +2926,7 @@ void ErraSynthAudioProcessor::parameterChanged (std::string name, vital::mono_fl
         return;
     vital->valueChangedExternal (name, value);
    #if ! ERRA_FX_ONLY
+    if (auto* wheel = vital->wheelFor (name)) ++wheel->inputEpoch;
     vital->wheelWrite (name, value);
    #endif
     recordModuleWrite (userChain.get(), name);
@@ -5587,11 +5666,11 @@ void ErraSynthAudioProcessor::notifyEditorPresetChange()
     notifyHostStateChange();
 }
 
-std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall, bool otherStateChanged)
+std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall)
 {
     auto saved = notePattern_.toString();
     const bool changed = saved != committedPattern_;
-    if (! presetRecall && ! changed && ! otherStateChanged) return patternHistoryRevision();
+    if (! presetRecall && ! changed) return patternHistoryRevision();
     committedPattern_ = std::move (saved); // before any re-entrant host callback
     const auto ownRevision = changed ? ++patternHistoryRev_ : patternHistoryRevision();
     if (presetRecall) notifyEditorPresetChange();

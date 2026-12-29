@@ -11,11 +11,10 @@ namespace errasynth_control
     };
 
     // Message thread. Host notifications already delivered cannot be recalled.
-    template <class Processor, class Write>
-    std::string editParameters (Processor& processor, std::vector<ParameterChange>& changes, Write write)
+    template <class Write>
+    std::string writeParameters (std::vector<ParameterChange>& changes, Write write)
     {
-        processor.beginUndoGesture();
-        struct End { Processor& p; ~End() { p.endUndoGesture(); } } end { processor };
+        if (changes.empty()) return {};
         size_t attempted = 0;
         try
         {
@@ -42,5 +41,13 @@ namespace errasynth_control
         }
         return restored ? "batch failed; previous values restored"
                         : "batch rollback incomplete; read back before retrying";
+    }
+
+    template <class Processor, class Write>
+    std::string editParameters (Processor& processor, std::vector<ParameterChange>& changes, Write write)
+    {
+        processor.beginUndoGesture();
+        struct End { Processor& p; ~End() { p.endUndoGesture(); } } end { processor };
+        return writeParameters (changes, write);
     }
 }

@@ -73,6 +73,7 @@ public:
         // Physical MIDI moves the display without owning a DAW automation
         // write. Keep the two invalidation boundaries independent.
         std::atomic<unsigned> parameterWrites { 0 }, notifyEpoch { 0 };
+        std::atomic<unsigned> inputEpoch { 0 };
         std::atomic<float> display { 0 };
         std::atomic<bool> touched { false };
         void external (float raw) { display.store (raw); ++revision; }
@@ -864,8 +865,8 @@ public:
     void absorbUndoTop();
     void settleAfterUndoApply();
 
-    bool undo();
-    bool redo();
+    bool undo (std::vector<std::string>* preserved = nullptr);
+    bool redo (std::vector<std::string>* preserved = nullptr);
     bool undoFromEditor();
     bool redoFromEditor();
     bool canUndo() const { return undoHistory_.canUndo(); }
@@ -1630,7 +1631,10 @@ private:
     errasynth::NotePattern notePattern_;
     std::string committedPattern_ = notePattern_.toString();
     bool applyControlValue (const std::string& name, vital::mono_float value, bool notifyParameter);
-    std::uint32_t commitPatternEdit (bool presetRecall = false, bool otherStateChanged = false);
+    unsigned presetInputEpoch (const std::string& name) const;
+    bool writePresetControl (const std::string& name, float value, float& out);
+    bool replayPresetEdit (const osundo::PresetStep& step, bool redo, std::vector<std::string>* preserved);
+    std::uint32_t commitPatternEdit (bool presetRecall = false);
     void notifyHostStateChange();
     // The AI page's conversation and undo stack. Declared after the notes and
     // before the engine like everything else here, and touched only from the
@@ -1728,8 +1732,8 @@ private:
     std::atomic<bool> legacyMix_ { false };
 
     bool lastImportChanged_ = false;
-    bool undoImpl (bool fromEditor);
-    bool redoImpl (bool fromEditor);
+    bool undoImpl (bool fromEditor, std::vector<std::string>* preserved = nullptr);
+    bool redoImpl (bool fromEditor, std::vector<std::string>* preserved = nullptr);
     void notifyEditorPresetChange();
     struct ReaperPresetHost final : juce::VST2ClientExtensions
     {

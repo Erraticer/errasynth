@@ -57,7 +57,9 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         bool moved = false, writing = false;
         Json out;
         if (! onMessageThread ([&] {
-            moved = wantUndo ? processor.undo() : wantRedo ? processor.redo() : false;
+            std::vector<std::string> preserved;
+            moved = wantUndo ? processor.undo (&preserved) : wantRedo ? processor.redo (&preserved) : false;
+            if (moved && ! preserved.empty()) out["preserved"] = preserved;
             writing = ! moved && (wantUndo || wantRedo) && processor.presetWriteRefusedAt() != 0;
             out["changed"]  = moved;
             out["canUndo"]  = processor.canUndo();
