@@ -16,8 +16,8 @@
 //
 //  Two rules that the rest of the file follows from:
 //
-//    - The envelope is ONE function (envelopeAt), used by the drawing and by the
-//      bake. A curve that looked different from the one that got written would be
+//    - The drawing and bake evaluate one envelope (EditEnvelope::at). A
+//      curve that looked different from the one that got written would be
 //      a lie told at the only moment it matters, and this file exists because two
 //      copies of "the same" mapping is how that happens.
 //    - The original file is never touched, and never read back from the engine's
@@ -152,18 +152,26 @@ namespace osui::sampleedit
     //  values is what lets a preset saved as 0/1/2 come back unchanged, and it is
     //  also why the S is handled beside the family rather than inside it: it
     //  crosses the straight line, so it has no place on this scale.
-    inline float curveShape (float curve, float t)
+    inline float curvePower (float curve)
+    {
+        // A preset can supply a value beyond the drag range.
+        return std::pow (2.0f, -juce::jlimit (kCurveMin, kCurveDragMax, curve));
+    }
+
+    inline float curveWithPower (float curve, float t, float power)
     {
         t = juce::jlimit (0.0f, 1.0f, t);
 
         if (curve >= kCurveS)                       // the S, exactly as it always was
             return t * t * (3.0f - 2.0f * t);
 
-        // Clamped rather than trusted: this number arrives from a preset as
-        // readily as from a handle, and an exponent of zero would flatten a fade
-        // into a step.
-        const float p = std::pow (2.0f, -juce::jlimit (kCurveMin, kCurveDragMax, curve));
-        return std::pow (t, p);
+        // Valid powers are in [0.5, 2]. A single drawing query needs no cache.
+        return std::pow (t, power == 0.0f ? curvePower (curve) : power);
+    }
+
+    inline float curveShape (float curve, float t)
+    {
+        return curveWithPower (curve, t, 0.0f);
     }
 
     // The menu's names, plus a number for everywhere the old menu could not go.
@@ -179,29 +187,33 @@ namespace osui::sampleedit
         return juce::String (curve < 0.0f ? "Slow " : "Fast ") + juce::String (curve, 2);
     }
 
-    // The envelope at a position in the *whole* file, 0..1, before the level.
-    // Outside the trim it is zero, which is the whole meaning of a trim: what is
-    // outside is not exported, and drawing it as zero is the same statement.
-    inline float envelopeAt (const Edit& e, float u)
+    struct EditEnvelope
     {
-        if (u < e.in || u > e.out)
-            return 0.0f;
-
+        const Edit e;
+        // Fades are stored against the file and read against the trim.
         const float span = juce::jmax (1.0e-6f, e.out - e.in);
-        const float t = juce::jlimit (0.0f, 1.0f, (u - e.in) / span);
-
-        // Fades are stored against the file and read against the trim. The
-        // conversion is here rather than at each caller so that a fade cannot
-        // change length behind the user's back when the trim moves under it.
         const float fi = juce::jlimit (0.0f, 1.0f, e.fadeIn / span);
         const float fo = juce::jlimit (0.0f, 1.0f, e.fadeOut / span);
 
-        float g = 1.0f;
-        if (fi > 0.0f && t < fi)
-            g = juce::jmin (g, curveShape (e.curveIn, t / fi));
-        if (fo > 0.0f && t > 1.0f - fo)
-            g = juce::jmin (g, curveShape (e.curveOut, (1.0f - t) / fo));
-        return g;
+        float at (float u, float inPower = 0.0f, float outPower = 0.0f) const
+        {
+            if (u < e.in || u > e.out)
+                return 0.0f;
+
+            const float t = juce::jlimit (0.0f, 1.0f, (u - e.in) / span);
+            float g = 1.0f;
+            if (fi > 0.0f && t < fi)
+                g = juce::jmin (g, curveWithPower (e.curveIn, t / fi, inPower));
+            if (fo > 0.0f && t > 1.0f - fo)
+                g = juce::jmin (g, curveWithPower (e.curveOut, (1.0f - t) / fo, outPower));
+            return g;
+        }
+    };
+
+    // Whole-file position, before the level. The drawing uses the same evaluator.
+    inline float envelopeAt (const Edit& e, float u)
+    {
+        return EditEnvelope { e }.at (u);
     }
 
     // ---- the audio ----------------------------------------------------------
@@ -333,24 +345,49 @@ namespace osui::sampleedit
         const float gain = e.levelGain();
         const float invN = 1.0f / (float) n;
 
-        float peak = 0.0f;
-        for (int ch = 0; ch < out.getNumChannels(); ++ch)
+        const EditEnvelope env { e };
+        const float inPower  = env.fi > 0.0f && e.curveIn  < kCurveS ? curvePower (e.curveIn)  : 0.0f;
+        const float outPower = env.fo > 0.0f && e.curveOut < kCurveS ? curvePower (e.curveOut) : 0.0f;
+        // Rounding a trim to frames can leave the first sample outside it.
+        const bool flat = env.fi == 0.0f && env.fo == 0.0f
+                       && (float) from * invN >= e.in && (float) (to - 1) * invN <= e.out;
+
+        // Independent maxima avoid a serial dependency on every sample.
+        float peaks[4] {};
+        constexpr int block = 256;
+        float shape[block];
+        for (int start = 0; start < length;)
         {
-            const float* src = source.getReadPointer (ch);
-            float* dst = out.getWritePointer (ch);
-            for (int i = 0; i < length; ++i)
+            const int count = flat ? length : juce::jmin (block, length - start);
+            if (! flat)
+                for (int i = 0; i < count; ++i)
+                    shape[i] = env.at ((float) (from + start + i) * invN, inPower, outPower);
+
+            for (int ch = 0; ch < out.getNumChannels(); ++ch)
             {
-                const float u = (float) (from + i) * invN;
-                const float v = src[from + i] * envelopeAt (e, u) * gain;
-                dst[i] = v;
-                peak = juce::jmax (peak, std::abs (v));
+                const float* src = source.getReadPointer (ch, from + start);
+                float* dst = out.getWritePointer (ch, start);
+                if (flat)
+                    juce::FloatVectorOperations::multiply (dst, src, gain, count);
+                else
+                    for (int i = 0; i < count; ++i)
+                        dst[i] = src[i] * shape[i] * gain; // Keep the two original roundings.
+
+                int i = 0;
+                for (; i <= count - 4; i += 4)
+                    for (int lane = 0; lane < 4; ++lane)
+                        peaks[lane] = juce::jmax (peaks[lane], std::abs (dst[i + lane]));
+                for (; i < count; ++i)
+                    peaks[0] = juce::jmax (peaks[0], std::abs (dst[i]));
             }
+            start += count;
         }
 
         // A level pushed past full scale is brought down as a whole rather than
         // clipped per sample. Clipping is a change of timbre the user did not ask
         // for, and the one thing this editor must not do is write something
         // different from what the picture showed; scaling keeps the shape.
+        const float peak = juce::jmax (peaks[0], peaks[1], peaks[2], peaks[3]);
         if (peak > 1.0f)
             out.applyGain (1.0f / peak);
 
