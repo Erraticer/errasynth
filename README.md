@@ -7,26 +7,35 @@ ErraSynth editor, ask the **built-in AI** to edit it, or connect an
 separate effects processor for audio tracks.
 
 [Official website](https://errasynth.pages.dev/) ·
-[Listen & download presets](https://errasynth.pages.dev/guide/) ·
-[中文试听与入门](https://errasynth.pages.dev/zh/guide/) ·
+[Hear the factory presets](https://errasynth.pages.dev/#listen) ·
+[中文试听](https://errasynth.pages.dev/zh/#listen) ·
+[中文入门](https://errasynth.pages.dev/zh/guide/) ·
 [Windows downloads](https://errasynth.pages.dev/#windows) ·
 [macOS beta](https://errasynth.pages.dev/#macos) ·
 [Linux Pilot 1](docs/LINUX.md) ·
 [GitHub releases](https://github.com/Erraticer/errasynth/releases)
 
-![ErraSynth OSC page showing the oscillator and modulation controls](site/assets/shot-osc.webp)
+![ErraSynth 0.4.27 playing Tendon Coil with a 3D wavetable, two waveform views and the LFO shape above the keyboard](docs/screenshots/0.4.27/osc.png)
+
+[Hear Tendon Coil (6 s)](https://errasynth.pages.dev/assets/solo/audio/factory-tendon-coil-solo.mp3) ·
+To try this Neurofunk bass, open **Tendon Coil** from the Sessions library,
+click **DEMO** and switch the first oscillator to **3D** on the **OSC** tab.
 
 ## Download
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | [Windows 0.4.27 installers, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27). The instrument and FX each offer standalone and VST3 builds. The instrument also offers Agent Bridge and the optional Sessions library. The installers are unsigned. |
+| Windows 10 / 11 x64 | [Windows 0.4.27 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
 | Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
-Use `SHA256SUMS.txt` for Windows and macOS. Linux uses `SHA256SUMS` without
-an extension. See the [download page](https://errasynth.pages.dev/#download)
-for platform options.
+**Windows ZIPs** · [Instrument (219.5 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Windows_x64_v0.4.27_0da763d.zip) · [FX (31.2 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/SHA256SUMS-Windows-ZIP.txt)
+
+Extract the whole ZIP into a new folder. Run the app in `Standalone` or
+copy the complete `.vst3` folder from `VST3` to a location your DAW scans.
+The app may share settings and presets with an installed copy.
+Use `SHA256SUMS.txt` for Windows installers, Windows source archives and
+the macOS beta. Linux uses `SHA256SUMS`.
 
 ## Audition a preset
 
@@ -39,7 +48,9 @@ In **ROLL → DEMO**, use **Copy to PROJECT…** to edit a copy. For compatible 
 Sessions still includes 1,616 presets with embedded MIDI. Of these, 1,196
 are previews and independent listening review is still in progress.
 The instrument installer selects Sessions by default. You can deselect it.
-Existing files with matching names are preserved. The FX installer omits Sessions.
+With the instrument ZIP, run `Sessions\AddSessions.exe` as your regular user
+to import the library. Existing files with matching names are preserved.
+The FX packages omit Sessions.
 
 Keep old VST2 plug-ins in their original locations for existing projects.
 Windows 0.4.27 does not ship VST2 or convert projects to VST3.
@@ -77,12 +88,13 @@ to support tool calls to make edits from chat.
 > value back and tell me what changed. I'll play the note myself.
 
 The chat's tools can edit engine parameters and connect modulation. Check
-the result in the editor and play the patch yourself. [Built-in AI screenshot](site/assets/pages/ai.webp)
+the result in the editor and play the patch yourself. [AI tab in 0.4.27](docs/screenshots/0.4.27/ai.png)
 
 ### External Agent
 
-On Windows, install the **Agent Bridge** component from the instrument
-installer and open the instrument instance you want to edit. In
+On Windows, select **Agent Bridge** in the instrument installer or use
+`Standalone\AgentBridge\ErraSynthBridge.exe` in the extracted instrument ZIP.
+Open the instrument instance you want to edit. In
 **AI → EXTERNAL AGENT**, choose the option your client supports.
 
 - **COPY PROMPT** gives a desktop Agent a handoff for the running instance.
@@ -110,9 +122,13 @@ Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/erras
 仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
 Windows 0.4.27 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
 
+在[官网下载区](https://errasynth.pages.dev/zh/#download)可选安装器或「免安装 ZIP」。ZIP 请用 `SHA256SUMS-Windows-ZIP.txt` 校验，完整解压后从 `Standalone` 启动。给宿主使用时，复制 `VST3` 下的整个 `.vst3` 文件夹。免安装版可能与现有安装共用设置和音色库。
+
+想试首页图里的低音，可以[先听 Tendon Coil](https://errasynth.pages.dev/assets/solo/audio/factory-tendon-coil-solo.mp3)，再到 **PRESETS** 搜索它，点 **DEMO**，切回 **OSC**，把第一个振荡器切到 **3D**。
+
 在 **ROLL → DEMO** 点 **Copy to PROJECT…**。兼容乐句可选择「带 CC1 复制」或「仅复制音符」。两者都会替换当前乐句、循环、摇摆和轮控。PROJECT 使用自己的速度，音符按 1/96 拍取整。移动音符不会移动轮控点。点 **Save preset + MIDI…** 可将编辑后的乐句另存到新预设，普通 **SAVE** 保留原示范。
 
-乐器默认勾选 Sessions，可取消安装。全库 1,616 份预设均带 MIDI，沿用 420 份正式音色和 1,196 份预览音色，预览音色尚未全部完成独立听审。同名文件会保留，FX 不带音色库。
+乐器安装器默认勾选 Sessions，可取消。使用乐器 ZIP 时，以普通用户身份运行 `Sessions\AddSessions.exe` 导入。全库 1,616 份预设均带 MIDI，含 420 份正式音色和 1,196 份预览音色，预览音色尚未全部完成独立听审。同名文件会保留，FX 不带音色库。
 
 **用 0.4.26 重存工程会丢失 PROJECT 调制轮控制点。** 请先在新版另存工程副本并导出 PROJECT MIDI。
 
@@ -120,14 +136,14 @@ Windows 0.4.27 的乐器和 FX 均提供独立版和 VST3。旧工程请保留�
 
 以下操作以 Windows 为例。
 
-1. 在[官网 Windows 下载区](https://errasynth.pages.dev/#windows)选择
+1. 在[官网 Windows 下载区](https://errasynth.pages.dev/zh/#windows)选择
    **ErraSynth** 乐器，安装前核对 SHA-256。给现有音轨加效果时选 **ErraSynth FX**。
    [macOS 实验版](https://errasynth.pages.dev/#macos)仅适用于 Apple Silicon，
    建议在空白工程里试用。
 2. 打开 Windows 乐器独立版，点 **DEF**。在 **OSC** 页按住底部琴键。
    把 **ENV 1 → ATTACK** 调到约 120 ms，再弹同一个键，比较短按与长按的起音。
 3. 用内置 AI 时，在 **AI** 页配置支持工具调用的模型地址、模型名，以及服务要求的密钥。
-   用外部 Agent 时，安装 Bridge，打开 **AI → EXTERNAL AGENT**。能执行本机命令的
+   用外部 Agent 时，安装 Bridge 或手动配置乐器 ZIP 中的 `Standalone\AgentBridge`，打开 **AI → EXTERNAL AGENT**。能执行本机命令的
    客户端选 **COPY PROMPT**，支持本地 stdio MCP 的客户端可选 **COPY MCP CONFIG**。
    [外部 Agent 接入指南](docs/AGENT_QUICKSTART_ZH.md)
 
@@ -140,7 +156,7 @@ Windows 0.4.27 的乐器和 FX 均提供独立版和 VST3。旧工程请保留�
   for DAW automation.
 - **Effects** — use the built-in effects chain or the Faust module rack.
   Use the separately installed **ErraSynth FX** to process an existing
-  audio track. [FX editor screenshot](site/assets/shot-fx-product.webp)
+  audio track. [ErraSynth FX in 0.4.27](docs/screenshots/0.4.27/fx.png)
 - **Preset import** — the browser reads Vital `.vital`, imports Serum 1
   `.fxp` and offers partial Serum 2 `.SerumPreset` import. The Serum
   readers map supported preset data to editable engine state. Parameter,
