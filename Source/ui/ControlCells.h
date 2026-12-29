@@ -2192,6 +2192,26 @@ namespace osui
             //  the chosen word moves - the same reason a readout bar repaints.
             const auto before = choice_.getText();
             choice_.syncFromEngine();
+           #if ! ERRA_FX_ONLY
+            // The menu stays on the requested setting. Show the running rate
+            // when a change is pending or Vital reduces it at high sample rates.
+            if (choice_.paramName() == "oversampling")
+            {
+                const int applied = processor().appliedOversampling();
+                const int factor = processor().effectiveOversampling();
+                const bool zh = UiSettings::get().factLanguage() == "zh";
+                if (! processor().audioPrepared() || applied < 0 || factor <= 0)
+                    setCaptionText (juce::String::fromUTF8 (zh ? "OS 未就绪" : "OS N/A"));
+                else
+                {
+                    const int requested = choice_.getSelectedId() - 1;
+                    const bool normal = requested == applied && std::ldexp (1.0, applied) == factor;
+                    setCaptionText (normal ? shortParamName (choice_.paramName())
+                                    : juce::String::fromUTF8 (zh ? "OS 实际 " : "OS NOW ")
+                                        + juce::String (factor) + "x");
+                }
+            }
+           #endif
             if ((chip_ || dockMain_) && choice_.getText() != before)
                 refreshDial();
         }

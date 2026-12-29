@@ -1358,7 +1358,7 @@ namespace osui
             //  component on mouse enter/exit when this is set.
             setRepaintsOnMouseActivity (true);
 
-            onChange = [this]
+            auto commit = [this]
             {
                 if (syncing_ || details_ == nullptr)
                     return;
@@ -1367,6 +1367,35 @@ namespace osui
                     return;
                 proc_.setControlValue (name_, (vital::mono_float) (details_->min + index));
             };
+
+            if (name_ == "oversampling")
+            {
+                // JUCE sets the ID now but dispatches onChange later. A timer
+                // refresh in between can erase a menu or keyboard selection.
+                // Bind only this choice to the ID, with no deferred write that
+                // could overtake a later host point. Engine sync uses syncing_.
+                struct Selection final : juce::Value::ValueSource
+                {
+                    juce::var getValue() const override { return id; }
+                    void setValue (const juce::var& next) override
+                    {
+                        if (id == next) return;
+                        id = next;
+                        if (owner != nullptr) apply();
+                        sendChangeMessage (false);
+                    }
+                    juce::var id { 0 };
+                    juce::Component::SafePointer<ControlChoice> owner;
+                    std::function<void()> apply;
+                };
+                auto* selection = new Selection();
+                selection->owner = this;
+                selection->apply = commit;
+                getSelectedIdAsValue().referTo (juce::Value (selection));
+                onChange = [] {}; // ChoiceCell can wrap this hook to refresh its dial.
+            }
+            else
+                onChange = commit;
 
             if (details_ != nullptr)
                 accent_ = accent;

@@ -1040,6 +1040,19 @@ void oversamplingDisplay()
     REQUIRE (r.p.appliedOversampling() == 1);
     noTempo.record = false;
     r.block();
+    // A settings refresh can arrive after JUCE updates the combo but before
+    // the asynchronous change message. The new choice must survive the refresh.
+    box.setSelectedId (2, juce::sendNotificationAsync);
+    box.syncFromEngine();
+    REQUIRE (box.getSelectedId() == 2);
+    REQUIRE (osui::engineRawValue (r.p, "oversampling") == 1.0f);
+    // A later engine change must still win, even if an earlier UI notification
+    // has not been dispatched yet. Passive refreshes never write the old ID.
+    r.p.setControlValue ("oversampling", 2.0f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (12);
+    box.syncFromEngine();
+    REQUIRE (box.getSelectedId() == 3 && osui::engineRawValue (r.p, "oversampling") == 2.0f);
+    std::puts ("PASS asynchronous oversampling choice survives refresh and yields to later input");
     for (int i : { 0, 3, 2, 1 })
     {
         const auto previous = r.p.appliedOversampling();
