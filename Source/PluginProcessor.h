@@ -1154,9 +1154,9 @@ public:
     //  All message-thread calls, and safe to repeat: the page starts on a press
     //  that missed every handle and stops on the release, whichever way the
     //  gesture ended.
-    void startSamplePreview();
-    void startTakePreview (const juce::AudioBuffer<float>& take, double sampleRate,
-                           const osui::sampleedit::Edit& shape);
+    std::uint64_t startSamplePreview();
+    std::uint64_t startTakePreview (const juce::AudioBuffer<float>& take, double sampleRate,
+                                    const osui::sampleedit::Edit& shape);
     void stopSamplePreview();
 
     // Message thread only. A later SAMPLE/REC/TRANSCRIBE audition supersedes
@@ -1164,6 +1164,12 @@ public:
     std::uint64_t startWavePreview (const juce::AudioBuffer<float>& clip, int rate);
     std::uint64_t startSlicePreview (const juce::AudioBuffer<float>& clip, int rate, bool repeat);
     bool ownsWavePreview (std::uint64_t id) const { return id != 0 && samplePreview_.sourceId() == id; }
+    bool stopOwnedPreview (std::uint64_t id)
+    {
+        if (! ownsWavePreview (id)) return false;
+        stopSamplePreview();
+        return true;
+    }
 
     //  Where the audition has got to, as a fraction of the WHOLE picture (not
     //  of the slice being played), or -1 when nothing is auditioning. This is

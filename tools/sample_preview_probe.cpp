@@ -158,6 +158,30 @@ int main()
     check (flat (.175f, .175f), "REC one-shot includes the final sample without wrapping");
     block();
     check (flat (0, 0) && p->samplePreviewPhase() < 0, "REC one-shot ends at source length");
+    const auto oldPress = p->startTakePreview (mono, 48000, shape);
+    const auto newLoop = p->startSlicePreview (mono, 48000, true);
+    check (oldPress && newLoop && ! p->stopOwnedPreview (oldPress), "late REC release cannot stop a newer slice");
+    for (int i = 0; i < 6; ++i) block();
+    check (flat (.175f, .175f) && p->stopOwnedPreview (newLoop), "slice owner can release its loop");
+    p->startTakePreview (mono, 48000, shape);
+    block(); block();
+    check (flat (.175f, .175f), "REC audible before offline bounce");
+    p->setNonRealtime (true);
+    block();
+    check (flat (0, 0) && p->samplePreviewPhase() < 0, "held REC audition excluded from first offline block");
+    s->selectZone (0);
+    check (! p->startTakePreview (mono, 48000, shape) && ! p->startSamplePreview()
+           && ! p->startWavePreview (mono, 48000) && ! p->startSlicePreview (mono, 48000, true),
+           "offline processing declines all monitor presses");
+    p->setNonRealtime (false);
+    block(); block();
+    check (flat (0, 0) && p->samplePreviewPhase() < 0, "no stale audition after bounce");
+    p->startTakePreview (mono, 48000, shape);
+    block();
+    p->releaseResources();
+    p->prepareToPlay (48000, 128);
+    block(); block();
+    check (flat (0, 0) && p->samplePreviewPhase() < 0, "a reconfigured device cannot revive a held audition");
     p->releaseResources();
     return failures ? 1 : 0;
 }

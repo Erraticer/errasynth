@@ -2605,14 +2605,14 @@ bool ErraSynthAudioProcessor::voicesActive()
 //      thread plays, so the result of a trim drag is what gets heard
 //    - selectedSamples() starts at the first native-rate frame, past
 //      the resampler padding, with no upsample multiplier.
-void ErraSynthAudioProcessor::startSamplePreview()
+std::uint64_t ErraSynthAudioProcessor::startSamplePreview()
 {
-    if (vital == nullptr || ! vitalInitialised)
-        return;
+    if (vital == nullptr || ! vitalInitialised || ! audioPrepared() || isSuspended() || isNonRealtime())
+        return 0;
 
     auto* sample = vital->getEngine()->getSample();
     if (sample == nullptr)
-        return;
+        return 0;
 
     const int zoneIndex = sample->selectedZone();
     if (sample->zoneSampleLength (zoneIndex) < 2)
@@ -2620,7 +2620,7 @@ void ErraSynthAudioProcessor::startSamplePreview()
         // Interpolation needs a pair of samples. An empty zone also stops
         // the previous audition without borrowing its audio.
         samplePreview_.reset();
-        return;
+        return 0;
     }
 
     const auto& zone = sample->zone (zoneIndex);
@@ -2663,21 +2663,24 @@ void ErraSynthAudioProcessor::startSamplePreview()
                         + " to " + juce::String (to)
                         + " rate " + juce::String (sample->sampleRate())
                         + " peak " + juce::String (worst, 5));
+    return samplePreview_.sourceId();
 }
 
 //  The REC page's half of the same gesture: a take has no engine behind it, so
 //  the PCM comes from the copy the picture owns and the shape comes from the
 //  edit that picture is drawing. Nothing here reads the recorder: by the time
 //  the take is on screen it has been handed over (RecordingPage::finishTake).
-void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& take,
-                                               double sampleRate,
-                                               const osui::sampleedit::Edit& shape)
+std::uint64_t ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& take,
+                                                        double sampleRate,
+                                                        const osui::sampleedit::Edit& shape)
 {
+    if (! audioPrepared() || isSuspended() || isNonRealtime())
+        return 0;
     const int length = take.getNumSamples();
     if (length < 2 || take.getNumChannels() < 1 || ! std::isfinite (sampleRate) || sampleRate <= 0.0)
     {
         samplePreview_.reset();
-        return;
+        return 0;
     }
 
     // Use exactly the trimmed stereo edit that SAVE AS and drag-out use,
@@ -2701,6 +2704,7 @@ void ErraSynthAudioProcessor::startTakePreview (const juce::AudioBuffer<float>& 
                         + " gain " + juce::String (shape.levelGain(), 4)
                         + " peak " + juce::String (worst, 5));
     }
+    return samplePreview_.sourceId();
 }
 
 std::uint64_t ErraSynthAudioProcessor::startWavePreview (const juce::AudioBuffer<float>& clip, int rate)
@@ -2710,7 +2714,7 @@ std::uint64_t ErraSynthAudioProcessor::startWavePreview (const juce::AudioBuffer
 
 std::uint64_t ErraSynthAudioProcessor::startSlicePreview (const juce::AudioBuffer<float>& clip, int rate, bool repeat)
 {
-    if (! audioPrepared() || isSuspended() || clip.getNumChannels() < 1
+    if (! audioPrepared() || isSuspended() || isNonRealtime() || clip.getNumChannels() < 1
         || clip.getNumSamples() < 2 || rate <= 0)
         return 0;
     previewFrom_ = 0.0f;
@@ -2918,6 +2922,7 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
 void ErraSynthAudioProcessor::releaseResources()
 {
     const juce::ScopedLock boundary (getCallbackLock());
+    samplePreview_.interruptPlayback();
     audioPrepared_.store (false);
    #if ERRA_FX_ONLY
     publishFxClock (false);
@@ -7826,7 +7831,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     //  One or two channels only: a mono host track still gets the preview, on
     //  the channel it has.
     const int previewChannels = juce::jmin (numChannels, buffer.getNumChannels());
-    if (previewChannels > 0 && totalSamples > 0)
+    // Audition is monitor-only. A held press must not print to a host
+    // offline bounce or restart when the host returns to live processing.
+    if (isNonRealtime())
+        samplePreview_.interruptPlayback();
+    else if (previewChannels > 0 && totalSamples > 0)
         samplePreview_.render (buffer.getWritePointer (0),
                                previewChannels > 1 ? buffer.getWritePointer (1) : nullptr,
                                totalSamples, AudioProcessor::getSampleRate());

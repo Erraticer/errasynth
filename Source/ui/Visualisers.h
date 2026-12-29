@@ -7911,7 +7911,8 @@ namespace osui
             bool sourceChanged = false;
             // The preview player is shared with REC and Transcribe. Only show
             // its phase during a press owned by this view, including stop latency.
-            const float audition = previewing_ ? proc_.samplePreviewPhase() : -1.0f;
+            if (! proc_.ownsWavePreview (previewId_)) previewId_ = 0;
+            const float audition = previewId_ ? proc_.samplePreviewPhase() : -1.0f;
 
             if (takeMode_)
             {
@@ -7934,7 +7935,7 @@ namespace osui
             const int mode = (engineRawValue (proc_, "sample_loop") >= 0.5f ? 1 : 0)
                            | (engineRawValue (proc_, "sample_bounce") >= 0.5f ? 2 : 0);
             if (mode != playbackMode_) { playbackMode_ = mode; repaint(); }
-            const float phase = previewing_ ? audition : proc_.samplePhase();
+            const float phase = previewId_ ? audition : proc_.samplePhase();
 
             // The trail advances on every tick, for the same reason: a highlight
             // that only moved when the sample changed would sit still through
@@ -7967,7 +7968,7 @@ namespace osui
                     || (sample && sample->selectedZone() != zonesSelected_);
                 if (sourceChanged)
                 {
-                    if (previewing_) stopPreview();
+                    if (previewId_) stopPreview();
                     sampleVersion_ = version;
                     pcmPath_ = path;
                     //  Not a file any more: pcm_ is a copy of the selected zone's
@@ -9700,7 +9701,7 @@ namespace osui
                          + juce::String (edit_.levelDb, 1) + " dB";
                     break;
                 default:
-                    if (previewing_) info = "RAW PREVIEW  " + ms (phase_);
+                    if (previewId_) info = "RAW PREVIEW  " + ms (phase_);
                     else if (wasPlaying_) info = "KEYBOARD  " + ms (phase_);
                     else if (interactive_ && shownLength_ > 0)
                     {
@@ -9721,19 +9722,19 @@ namespace osui
                 g.drawText (duration, row.removeFromRight (row.getWidth() > 500 ? 190 : 118),
                             juce::Justification::centredRight);
             }
-            if (row.getWidth() > 325 && shownLength_ > 0 && ! previewing_)
+            if (row.getWidth() > 325 && shownLength_ > 0 && ! previewId_)
             {
                 const char* modes[] = { "ONE SHOT", "LOOP", "BOUNCE", "LOOP + BOUNCE" };
                 g.drawText (modes[playbackMode_], row.removeFromRight (118), juce::Justification::centred);
             }
-            if (active == Grip::none && ! wasPlaying_ && ! previewing_ && ! edit_.isDefault() && row.getWidth() > 215)
+            if (active == Grip::none && ! wasPlaying_ && ! previewId_ && ! edit_.isDefault() && row.getWidth() > 215)
             {
                 if (std::abs (edit_.levelDb) > 0.05f)
                     info << "   " << juce::String (edit_.levelDb, 1) << " dB";
                 if (std::abs (edit_.curveIn) > 0.02f) info << "   FI " << sampleedit::curveName (edit_.curveIn);
                 if (std::abs (edit_.curveOut) > 0.02f) info << "   FO " << sampleedit::curveName (edit_.curveOut);
             }
-            if (active != Grip::none || wasPlaying_ || previewing_) g.setColour (kHeadingText);
+            if (active != Grip::none || wasPlaying_ || previewId_) g.setColour (kHeadingText);
             g.drawText (info, row, juce::Justification::centredLeft);
         }
 
@@ -9991,12 +9992,8 @@ namespace osui
                 {
                     const bool take = takeMode_ && hasTake();
 
-                    if (take)
-                        proc_.startTakePreview (pcm_.buffer, pcm_.sampleRate, edit_);
-                    else
-                        proc_.startSamplePreview();
-
-                    previewing_ = true;
+                    previewId_ = take ? proc_.startTakePreview (pcm_.buffer, pcm_.sampleRate, edit_)
+                                      : proc_.startSamplePreview();
                     if (moddrag::traceEnabled())
                         moddrag::trace ("samplepreview on at "
                                         + juce::String (juce::roundToInt (e.position.x))
@@ -10084,12 +10081,12 @@ namespace osui
         //  longer holding anything down.
         void stopPreview()
         {
-            if (! previewing_)
+            if (! previewId_)
                 return;
-            previewing_ = false;
+            const auto owner = std::exchange (previewId_, 0);
             wasPlaying_ = false;
             repaint();
-            proc_.stopSamplePreview();
+            if (! proc_.stopOwnedPreview (owner)) return;
 
             //  The peak is what makes this line worth reading. "The press was
             //  heard" and "the press arrived and the preview played nothing"
@@ -10333,7 +10330,7 @@ namespace osui
         //  A press on the picture itself is auditioning it. Kept here as well
         //  as in the engine so the half that can end the gesture - the release,
         //  the page going away - knows whether there is one to end.
-        bool previewing_ = false;
+        std::uint64_t previewId_ = 0;
         juce::String dropName_;
         int dropZone_ = -1, playbackMode_ = 0;
         bool dropHot_ = false;          // a file is over the picture (see fileDragEnter)
