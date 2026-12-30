@@ -140,6 +140,24 @@ int main()
         CHECK (changed.at ("differences").at (x).at ("current") == 40 && read (x) == 40 && read (y) == oldY);
         std::puts ("PASS guarded preview: no eager writes, no replacement payload, conflict rollback, one use and grouped undo");
         std::puts ("PASS read-only receipt: separate ID, stopped audio, repeat, pending host input and changed values after undo");
+
+        const std::string gate = "filter_2_on";
+        const auto gateBefore = read (gate);
+        const auto inspect = [&] (const Json& values) {
+            return send ({{"cmd", "previewParameters"}, {"presetEdit", true}, {"values", values}});
+        };
+        const auto contextPosition = p->undoPosition();
+        const auto off = inspect ({{gate, 0}, {y, 85}});
+        CHECK (off.at ("valid") && off.at ("applied").empty());
+        CHECK (off.at ("controlContext").at ("offAfter").at (gate) == Json::array ({y}));
+        CHECK (inspect ({{gate, 1}, {y, 85}}).count ("controlContext") == 0);
+        CHECK (inspect ({{gate, 0}, {y, oldY}}).count ("controlContext") == 0);
+        CHECK (inspect ({{gate, 0}, {y, 85}, {"not_a_control", 1}}).count ("controlContext") == 0);
+        const auto implicitGate = inspect ({{y, 85}});
+        CHECK (implicitGate.at ("changes").size() == 1 && implicitGate.at ("changes").count (y) == 1);
+        CHECK ((implicitGate.count ("controlContext") != 0) == (gateBefore == 0));
+        CHECK (p->undoPosition() == contextPosition && read (gate) == gateBefore && read (y) == oldY);
+        std::puts ("PASS preview of disabled controls: planned switch, no implicit changes, no-op and invalid batch");
     }
     {
         struct Watch final : juce::AudioProcessorListener

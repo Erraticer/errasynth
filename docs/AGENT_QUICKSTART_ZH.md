@@ -131,6 +131,8 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 
 ### 应用后，保存前
 
+预演中如果有 `controlContext.offAfter`，请先说明哪些模块按方案仍会关闭。例如 `{"filter_2_on":["filter_2_cutoff"]}` 表示滤波器 2 关着，截止频率可以保存，但这次变化可能听不出来。不要自行打开开关。同批明确提出的开关值优先。提示只覆盖部分滤波器参数和内置效果器，实际听感还取决于输入和路由。用户在预演后又调过开关时，请重新核对。
+
 应用成功只表示插件当时写入了这些值。宿主可能稍后才送达输入。若目标支持 `parameterReadback` 且本次返回了 `checkId`，请让宿主处理一段音频，再用回执里的 `readback.tool` 和 `readback.arguments` 只读核对。也可在原实例上调用 `get_parameter`，只传原 `editTarget` 和 `checkId`。内置 Agent 对应 `get`。复核不会再次写入，编号五分钟内可重复使用。
 
 - `matches_now` 表示这次读取的数值相符。之后的手调和自动化仍可改变它。

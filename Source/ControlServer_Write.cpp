@@ -38,6 +38,29 @@
 
 using namespace errasynth_control;
 
+// Only for validated, resolved preview controls. Never infer an arbitrary
+// switch from an underscore or confuse a voice filter with the FX filter.
+static std::string previewSwitch (const std::string& name)
+{
+   #if ! ERRA_FX_ONLY
+    for (const std::string prefix : {"filter_1_", "filter_2_"})
+        if (name.compare (0, prefix.size(), prefix) == 0)
+        {
+            const auto key = name.substr (prefix.size());
+            if (key == "cutoff" || key == "resonance" || key == "drive" || key == "mix"
+                || key == "model" || key == "style" || key == "blend")
+                return prefix + "on";
+        }
+   #endif
+    for (const auto* effect : serum_tables::kVitalEffects)
+    {
+        const std::string prefix = std::string (effect) + "_";
+        if (name.compare (0, prefix.size(), prefix) == 0 && name != prefix + "on")
+            return prefix + "on";
+    }
+    return {};
+}
+
 // Store the resolved numbers the user saw. Re-parsing a second request
 // could change a unit, a label, an alias or even the target set.
 struct ControlServer::ParameterPreview
@@ -319,7 +342,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             return fail (cmd + " needs a nonempty values object only");
         std::map<std::string, float> pending;
         std::set<std::string> explicitRates;
-        Json proposed = Json::object();
+        Json proposed = Json::object(), off = Json::object();
         const auto plan = preview && presetEdit ? std::make_shared<ParameterPreview>() : nullptr;
 
         auto one = [&] (const juce::String& askedName, const Json& v)
@@ -497,6 +520,20 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                                 diff["afterPhysical"] = physicalValue (kind, kv.second);
                             }
                             proposed[kv.first] = diff;
+
+                            // Advisory snapshot only. Do not add incidental switches
+                            // to the edit, its conflict set or its readback targets.
+                            if (before != kv.second)
+                            {
+                                const auto gate = previewSwitch (kv.first);
+                                const auto live = controls.find (gate);
+                                if (! gate.empty() && live != controls.end() && live->second)
+                                {
+                                    const auto planned = pending.find (gate);
+                                    const auto value = planned != pending.end() ? planned->second : live->second->value();
+                                    if (value == 0.0f) off[gate].push_back (kv.first);
+                                }
+                            }
                         }
                         else
                             changes.push_back ({kv.first, before, kv.second, 0});
@@ -548,6 +585,13 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             b["dryRun"] = true;
             b["valid"] = errors.empty();
             b["changes"] = proposed;
+            if (errors.empty() && ! off.empty())
+                b["controlContext"] = {
+                    {"offAfter", std::move (off)},
+                    {"hint", "Explain that these modules would be off as previewed. Applying keeps the listed values, "
+                             "but the changes may not be audible. Check the switches again and verify by ear. "
+                             "Do not enable them automatically."}
+                };
             if (plan && errors.empty())
             {
                 b["previewId"] = plan->id;

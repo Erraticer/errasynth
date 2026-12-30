@@ -350,6 +350,16 @@ proposal that preserves intervening edits. A timeout needs readback too.
 Unrelated controls remain editable. A preview does not lock the DAW or
 prevent a subsequently delivered automation point.
 
+When a valid preview includes `controlContext.offAfter`, each key is a
+module switch that would be off and its list names the changed controls.
+For example, `{"filter_2_on":["filter_2_cutoff"]}` means the cutoff can
+be stored even though filter 2 would stay off. Mention this before applying
+the proposed values. Never turn the module on without the user's consent.
+An explicit switch value in this batch takes precedence over the current
+value. This hint covers selected voice filter controls and built-in effects.
+It does not predict audibility or track later switch changes. Check routing
+and switches again when the player makes further edits.
+
 When the instrument advertises `parameterReadback` and the application
 returns a `checkId`, let the host process audio. Before saving, run the
 returned `readback.tool` with its `readback.arguments` on the same instrument.
