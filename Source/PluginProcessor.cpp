@@ -1275,6 +1275,7 @@ std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth
 
     // Commit now, before any later host or editor changes can join this step.
     stopTimer();
+    undoCheckClock_.store (false);
     auto state = snapshotNow();
     state.presetEdit = std::move (step);
     if (undoHistory_.commit (state)) notifyHostStateChange();
@@ -1368,7 +1369,7 @@ std::uint32_t ErraSynthAudioProcessor::importClock() const noexcept
    #endif
 }
 
-osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importComparison)
+osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importComparison, bool checkClock)
 {
     osundo::Snapshot state;
 
@@ -1395,7 +1396,35 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importCompar
         const auto* previous = undoHistory_.current();
         state.sample = osundo::SampleState::capture (*sample, previous ? previous->sample : nullptr);
     }
-    state.modules = userModulesToJson (&engineState["settings"]);
+    auto& settings = engineState["settings"];
+    state.modules = userModulesToJson (&settings);
+    state.pattern = juce::String (notePattern_.toString());
+    auto tempo = settings.find ("beats_per_minute");
+    if (tempo != settings.end() && tempo->is_number())
+        state.capturedBps = tempo->get<float>();
+
+    // At settlement only, test the existing snapshot with the preset tempo.
+    // Keep ALL other bytes, including any late module or parameter changes.
+    // A mismatch always gets its full real tempo back before we commit.
+    if (checkClock)
+    {
+        const auto* prior = undoHistory_.current();
+        const auto bpm = uiBpm();
+        // Protect an existing redo branch even on a live rack or after the
+        // host stops audio. Without redo, restrict this to a prepared preset.
+        if (prior && (undoHistory_.canRedo() || (prior->fromPreset && audioPrepared() && ! isSuspended()))
+            && prior->capturedBps > 0 && bpm > 0 && std::isfinite (bpm)
+            && state.capturedBps > 0 && state.capturedBps == static_cast<float> (bpm) / 60.0f
+            && state.capturedBps != prior->capturedBps && prior->sample == state.sample
+            && prior->modules == state.modules && prior->pattern == state.pattern)
+        {
+            const auto actual = *tempo;
+            *tempo = prior->capturedBps;
+            const auto probe = juce::String (engineState.dump());
+            if (prior->engine == probe && uiBpm() == bpm) return *prior;
+            *tempo = actual;
+        }
+    }
     state.engine  = juce::String (engineState.dump());
     // Only compare tempo-free copies if the same host clock covered both
     // captures. Keep the complete snapshots for history and the exact test.
@@ -1405,7 +1434,6 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importCompar
         importComparison->clock = clock;
         importComparison->withoutTempo = juce::String (engineState.dump());
     }
-    state.pattern = juce::String (notePattern_.toString());
     return state;
 }
 
@@ -1729,6 +1757,13 @@ void ErraSynthAudioProcessor::endUndoGesture()
     armUndoCommit();
 }
 
+void ErraSynthAudioProcessor::noteUnchangedBridgeBatch()
+{
+    if (wrapperType == wrapperType_VST3 && supportsPresetEdit() && ! moduleEditBusy()
+        && isTimerRunning() && ! undoAbsorbPending_)
+        undoCheckClock_.store (true);
+}
+
 void ErraSynthAudioProcessor::commitUndoPoint()
 {
     if (applyingUndoSnapshot_ || vital == nullptr)
@@ -1743,11 +1778,12 @@ void ErraSynthAudioProcessor::commitUndoPoint()
     //  commit() compares and drops an unchanged state, so calling this too often
     //  costs a string compare and never a bogus step. That is what lets the drag
     //  path and the timer path overlap without coordinating.
-    undoHistory_.commit (snapshotNow());
+    undoHistory_.commit (snapshotNow (nullptr, undoCheckClock_.exchange (false)));
 }
 
 void ErraSynthAudioProcessor::armUndoCommit()
 {
+    undoCheckClock_.store (false); // any later write owns the next settle
     ++bankEpoch_;
     //  A snapshot written back into the engine is not a new edit, and a preset
     //  load has its own commit point. A drag owns its step until mouseUp.
@@ -1786,6 +1822,7 @@ void ErraSynthAudioProcessor::absorbUndoTop()
 
 void ErraSynthAudioProcessor::settleAfterUndoApply()
 {
+    undoCheckClock_.store (false);
     undoAbsorbPending_ = true;
     startTimer (kUndoSettleMilliseconds);
 }
@@ -1826,7 +1863,7 @@ bool ErraSynthAudioProcessor::rejectPendingHistory (bool forward)
     auto* current = undoHistory_.current();
     auto* target = undoHistory_.adjacent (forward);
     const bool settling = isTimerRunning() && ! undoAbsorbPending_ && ! undoGestureActive_
-                       && snapshotNow() != *current;
+                       && snapshotNow (nullptr, undoCheckClock_.load()) != *current;
     if (settling)
     {
         if (forward) return false; // Existing commit will discard the redo branch.
@@ -5639,6 +5676,7 @@ void ErraSynthAudioProcessor::commitImportedPreset (const ImportState& original)
 {
     // Keep identity-based history, but do not dirty a project just because
     // reloading the same sound allocated a new sample bank.
+    undoCheckClock_.store (false);
     const auto& before = original.patch;
     ImportState current;
     auto& after = current.patch;
@@ -8809,6 +8847,7 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     //  actually is. The stack has nothing to offer across that boundary, which
     //  is why canUndo() is false right after a load.
     stopTimer();
+    undoCheckClock_.store (false);
     undoAbsorbPending_ = false;
     undoHistory_.reset (snapshotNow());
 }

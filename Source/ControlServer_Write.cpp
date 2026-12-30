@@ -504,7 +504,15 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                     failure = processor.editPresetParameters (changes);
                 }
                 else
+                {
+                    const bool checkClock = direct && processor.canCheckBridgeClock();
                     failure = editParameters (processor, changes, write);
+                    if (checkClock && failure.empty() && ! changes.empty()
+                        && std::all_of (changes.begin(), changes.end(), [] (const auto& c) {
+                            return c.before == c.target && c.actual == c.before && c.name != "beats_per_minute";
+                        }))
+                        processor.noteUnchangedBridgeBatch();
+                }
                 if (failure.empty())
                     for (const auto& item : changes)
                         applied[item.name] = item.actual;

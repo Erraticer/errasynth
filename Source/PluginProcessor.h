@@ -281,6 +281,13 @@ public:
     void notifyEditorPresetLoaded();
     // One completed external parameter request, on the message thread.
     void notifyBridgeParameterEdit();
+    bool canCheckBridgeClock() const
+    {
+        // A new strict gesture settles the previous timer first. Only allow
+        // chaining when it, too, was an unchanged bridge request.
+        return ! moduleEditBusy() && (! isTimerRunning() || undoCheckClock_.load());
+    }
+    void noteUnchangedBridgeBatch();
     // Message-thread preset requests only. No bank, history or project mutation on refusal.
     bool rejectPresetDuringWrite();
     juce::uint32 presetWriteRefusedAt() const noexcept { return presetWriteRefusedAt_.load(); }
@@ -1575,7 +1582,7 @@ private:
     //  same three getStateInformation() writes into a project, minus the AI
     //  session id - undoing a knob must not change which conversation is open.
     //  Not const: VitalEngine::stateToString() is not.
-    osundo::Snapshot snapshotNow (ImportState* importComparison = nullptr);
+    osundo::Snapshot snapshotNow (ImportState* importComparison = nullptr, bool checkClock = false);
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
@@ -1692,6 +1699,7 @@ private:
     //  settling its own values, which the settle timer measures. While it is set
     //  the commit path writes into the current entry instead of pushing one.
     bool undoAbsorbPending_ = false;
+    std::atomic<bool> undoCheckClock_ { false }; // only the armed, unchanged strict batch
     // The position the sequencer was clocked at last block - the grid's
     // playhead. See sequencerPpq() for why uiPpq() cannot serve.
     std::atomic<double> seqPpq_ { 0.0 };

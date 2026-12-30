@@ -48,6 +48,7 @@ struct Snapshot
     std::shared_ptr<const SampleState> sample;
     // Describes the transition into this entry, never part of state equality.
     bool fromPreset = false;
+    float capturedBps = 0.0f; // private comparison hint, never written to the document
     std::shared_ptr<const PresetStep> presetEdit;
 
     bool operator== (const Snapshot& other) const
