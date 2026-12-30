@@ -32,6 +32,7 @@ from pathlib import Path
 import json
 import os
 import re
+from html import escape, unescape
 import shutil
 import subprocess
 import sys
@@ -116,6 +117,30 @@ def make_zip():
     return ZIP
 
 
+def chinese_home(page):
+    """Render the existing plain-text translations for crawlers and no-script visitors."""
+    def text(m):
+        tag, attrs, chinese, english = m.groups()
+        en = escape(unescape(english), quote=True)
+        zh = escape(unescape(chinese), quote=False)
+        return f'<{tag}{attrs} data-en="{en}">{zh}</{tag}>'
+
+    pattern = r'<([a-z0-9]+)\b([^<>]*? data-zh="([^"]*)"[^<>]*)>([^<]*)</\1>'
+    page, count = re.subn(pattern, text, page)
+    if count != page.count(' data-zh="'):
+        raise ValueError("Each data-zh label must translate a plain-text element")
+    page = re.sub(r' alt="([^"]*)" data-zh-alt="([^"]*)"',
+                  r' alt="\2" data-zh-alt="\2" data-en-alt="\1"', page)
+    en = re.search(r'<title>([^<]*)</title>', page).group(1)
+    zh = re.search(r'data-title-zh="([^"]*)"', page).group(1)
+    page = page.replace('<html lang="en"', f'<html lang="zh-Hans" data-title-en="{escape(unescape(en))}"', 1)
+    page = page.replace(f'<title>{en}</title>', f'<title>{zh}</title>', 1)
+    page = re.sub(r'(<meta name="description") content="([^"]*)" data-zh-content="([^"]*)"',
+                  r'\1 content="\3" data-zh-content="\3" data-en-content="\2"', page)
+    return (page.replace('id="guide-link" href="/guide/"', 'id="guide-link" href="/zh/guide/"')
+            .replace('id="showcase-page" href="/showcase/"', 'id="showcase-page" href="/zh/showcase/"'))
+
+
 def stage(root, factory_media=None):
     if factory_media and root != "release":
         return fail("Factory media is available only for the release page")
@@ -169,6 +194,18 @@ def stage(root, factory_media=None):
         actual = re.findall(r'<details class="zip-package".*?</details>', html, re.S)
         if actual != [block for block in pair.values() if block]:
             return fail("Stale Windows ZIP links. Rebuild the home page.")
+        # The same Sessions ZIP is linked above all three application panels.
+        if facts.get("sessions_tag") or 'id="sessions-download"' in html:
+            import release_pages
+            try:
+                rows = json.loads((Path(SITE) / "release-history.json").read_text(encoding="utf8"))
+                release_pages.validate(rows, facts)
+                bank = release_pages.sessions_fields(rows, facts)
+                for name, key in (("download", "SESSIONS_URL"), ("sums", "SESSIONS_SUMS")):
+                    if html.count(f'id="sessions-{name}" href="{bank[key]}"') != 1:
+                        return fail("Stale Sessions link. Rebuild the home page.")
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                return fail(f"Invalid Sessions download: {exc}")
 
     with open(os.path.join(DIST, "index.html"), "w",
               encoding="utf-8", newline="\n") as index:
@@ -191,6 +228,8 @@ def stage(root, factory_media=None):
             for url in REF_RE.findall(page_html):
                 if url.startswith("/assets/") and ".." not in url:
                     refs.add(url[1:])
+                elif url.startswith("/zh/#") and f'id="{url[5:]}"' in html:
+                    continue
                 elif not (url.startswith(("https://", "/#")) or url in (*guides, "/")):
                     return fail(f"unexpected guide link: {url}")
         refs.difference_update(guides)
@@ -231,6 +270,7 @@ def stage(root, factory_media=None):
         # Pages otherwise falls back to the root document, resolving its files under /zh/assets/.
         # Keep local fragments and the canonical home URL. Share all media with the root page.
         zh = re.sub(r'((?:src|href)=")assets/', r'\1/assets/', html)
+        zh = chinese_home(zh)
         # Give the new entry a fresh script URL even when the root script is cached.
         zh = zh.replace('src="/assets/studio.js?', 'src="/assets/studio.js?entry=zh&amp;')
         home = Path(DIST) / "zh" / "index.html"

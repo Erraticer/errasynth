@@ -74,7 +74,28 @@ figcaption{text-align:center;margin-top:17px}
 .mac-guide,#download noscript a{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 #download [hidden]{display:none}
 .platform,.win-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.win-tools{justify-content:space-between;margin:30px 0 18px}
+#solo-intro a,#sessions .localized,#sessions-sums{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
+#solo-intro a{white-space:nowrap}
+#sessions{display:flex;justify-content:space-between;align-items:center;gap:12px 32px;padding:22px 0;border-top:1px solid var(--line);scroll-margin-top:18px}
+#sessions h3{font-size:20px;letter-spacing:0;margin-bottom:7px}
+#sessions p{font-size:14px;line-height:1.6}
+.bank-actions{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;flex-shrink:0;font-size:14px}
+.bank-actions a{display:inline-flex;align-items:center;min-height:44px}
+#sessions-download{border:1px solid var(--accent);color:var(--accent);font-weight:600;border-radius:8px;padding:9px 15px}
+#sessions-download:hover{background:var(--accent);color:var(--base)}
+#sessions .bank-copy a:hover,#sessions-sums:hover,#solo-intro a:hover{color:var(--text)}
+#macos .sessions-tip,#linux-pilot .sessions-tip{margin-top:10px;font-size:14px;color:var(--muted)}
+#sessions .localized{white-space:nowrap}
+@media(max-width:940px){
+  #sessions{align-items:start;flex-direction:column;padding:18px 0}
+  .bank-actions{width:100%;column-gap:15px}
+  #windows-presets{margin-bottom:12px}
+}
+.win-tools{justify-content:space-between;margin:26px 0 12px}
+#windows-formats{margin-bottom:4px}
+#windows-presets{margin-bottom:20px}
+#windows-presets a:last-child{margin-left:0}
+#windows>.packages+.safety{margin-bottom:22px}
 .platform{font-size:15px;color:var(--muted)}
 .platform select{max-width:100%;min-height:48px;padding:9px 34px 9px 15px;font-family:inherit;font-size:16px;font-weight:600;color:var(--text);background:#251d37;border:1px solid #bda2ff99;border-radius:9px;cursor:pointer}
 .platform select:hover{border-color:var(--accent)}

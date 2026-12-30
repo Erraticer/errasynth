@@ -1,5 +1,122 @@
 [
   {
+    "tag": "v0.4.28",
+    "date": "2026-12-30",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.28",
+    "build": "15a21f0bfff714c5dfc6e3900637e4ef264ff4f8",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.28_15a21f0.exe",
+        "sha256": "07cf9116a1c31a3b99d8b4fd5d49d5ae2c8b6aea632ef95602d576b354aad28d",
+        "bytes": 92594884
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.28_15a21f0.exe",
+        "sha256": "768faac12205c542b47cae0d65f3a9417ecb88a426150ec7091abf3134f7e7a2",
+        "bytes": 25699571
+      },
+      {
+        "name": "ErraSynth_Windows_x64_v0.4.28_15a21f0.zip",
+        "sha256": "bc19a84d30aa5a6d6b264e76e57dd29073bf404a2831d63cc9bebb3d660609b7",
+        "bytes": 227408847
+      },
+      {
+        "name": "ErraSynth_FX_Windows_x64_v0.4.28_15a21f0.zip",
+        "sha256": "2b85677df0ddc9e54aeaaad227400664f1d7229c635502fb09e4023c0c6f2600",
+        "bytes": 32781770
+      },
+      {
+        "name": "ErraSynth-Sessions-1616-v0.4.28.zip",
+        "sha256": "11d4691a43f6692b9fca89e42d8ff7103e3ebb939906630745ba782e4562dcbc",
+        "bytes": 160716849
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "sha256": "40dcbc54869ce3b209977084ad938ed1dded23e22e6d194435f0b14077d710b1",
+        "bytes": 519
+      },
+      {
+        "name": "SHA256SUMS-Windows-ZIP.txt",
+        "sha256": "ae12fc4ff4780a21d7bb269cfc6a93cba251a2fa79957c2af269c1e8a407fb4d",
+        "bytes": 219
+      },
+      {
+        "name": "SHA256SUMS-Sessions.txt",
+        "sha256": "417070ea6cf814f3b8b6c663c90f6f5ea6a6b099894ce4f8d741c1e70af616e6",
+        "bytes": 102
+      },
+      {
+        "name": "errasynth-source-0.4.28.tar.gz",
+        "sha256": "630c5335e862b2f5f70764d0ed10bc6a24febb97b7701de91dd5d922f874d0f1",
+        "bytes": 8472245
+      },
+      {
+        "name": "errasynth-vital-source-0.4.28.tar.gz",
+        "sha256": "929b8e899265019a00c33ac17515a56a9032d547e6a503ed679f4fea0a8a229b",
+        "bytes": 29127063
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5",
+        "bytes": 3798691
+      }
+    ],
+    "zh": "用 DEMO 或 PROJECT 试听 AI 调整，再决定是否应用。Sessions 音色库也可单独下载。",
+    "en": "Hear proposed edits on a DEMO or your PROJECT phrase before applying them. The Sessions library is also available separately.",
+    "details": [
+      {
+        "zh": "调音时，可让助手用同一段乐句对比修改前后。DEMO 用预设自带的 MIDI，PROJECT 用钢琴卷帘里的乐句。对比不含宿主里的其他轨道和效果器，也不含用户模块。",
+        "en": "Ask your assistant to compare an edit with the original using the same phrase. DEMO uses the MIDI in the preset. PROJECT uses the piano roll. The comparison excludes other DAW tracks, host effects and custom modules."
+      },
+      {
+        "zh": "用 Agent Bridge 1.15.0 继续改音色时，先核对目标乐器和参数，再确认应用。预演会标出部分未开启的滤波器和效果器，方便判断为什么改了参数却听不出变化。预演后若又动过旋钮，请重新核对，保存前可再读一次实际值。",
+        "en": "With Agent Bridge 1.15.0, review the target instrument and parameter changes before approving. The preview flags controls on some inactive filters and effects, which can explain why an edit sounds unchanged. Review again if you move a knob, and check the current values before saving."
+      },
+      {
+        "zh": "VST3 乐器默认在音频处理中确认预演。若提示 PREVIEW_NEEDS_AUDIO，这次修改没有写入，也不会排队。恢复音频处理后再确认。暂停走带时，宿主仍可能在处理音频。",
+        "en": "By default, the VST3 instrument checks for fresh audio processing on approval. PREVIEW_NEEDS_AUDIO means the edit was neither applied nor queued. Resume audio processing and confirm again. Stopping the transport can leave audio processing active."
+      },
+      {
+        "zh": "按参数撤销或重做 AI 编辑时，会保留后来的手调和宿主实际送达的参数点。内置助手会说明这次撤销恢复了哪些改动。切换预设后再撤销，也能找回切换前的参数值。",
+        "en": "Undo and redo for targeted AI edits preserve later manual adjustments and parameter points received from the host. The built-in assistant reports what undo actually restored. Undoing a preset switch also restores the live values from before the switch."
+      },
+      {
+        "zh": "例如，助手先改滤波器，又通过 Bridge 严格批量命令单独改了速度。用插件自己的撤销，第一次只撤回速度，第二次才轮到滤波器。跟随宿主时钟或确认速度值没有变化时，不会多占一步。整首歌的速度仍在宿主里调。",
+        "en": "If an assistant edits a filter and then changes only the tempo in a separate strict Bridge batch, use plug-in undo once for the tempo and again for the filter. Host clock sync and verified same-tempo writes add no extra step. Set the song tempo in your DAW."
+      },
+      {
+        "zh": "在 REAPER 7.53 中，使用 Bridge 撤销或重做预设导入，以及停止处理时实际改动速度，都能让宿主识别未保存的更改。看到 HOST_EDIT_PENDING 时，先恢复音频处理，核对当前值后再操作。",
+        "en": "REAPER 7.53 now recognises unsaved changes when you undo or redo a preset import through Bridge or change the tempo while processing is suspended. If you see HOST_EDIT_PENDING, resume audio processing and check the current values before trying again."
+      },
+      {
+        "zh": "在 ROLL → DEMO 选择 Copy to PROJECT…，确认前可以看到原乐句和目标速度。复制后按 PROJECT 的速度播放，原乐句中的变速不会复制。",
+        "en": "Choose Copy to PROJECT… under ROLL → DEMO to see both tempos before confirming. The copy plays at the PROJECT tempo and skips tempo changes in the original phrase."
+      },
+      {
+        "zh": "REC 试听与导出使用同一段立体声裁切、淡入淡出和增益。选切点时会同时检查左右声道。单次试听结束更平滑，按住试听的声音也不会混入宿主离线导出。",
+        "en": "REC now uses the same stereo trim, fades and gain for preview and export. Cut points take both channels into account. One-shot previews end more smoothly, and held monitor previews stay out of offline DAW bounces."
+      },
+      {
+        "zh": "过采样菜单保留所选倍率，并显示实际运行倍率。若标记为待生效，请停播、松键，等尾音结束后另存并重开工程，再看实际倍率。高采样率下，实际倍率可能低于选择值。",
+        "en": "The oversampling menu keeps your selection and shows the running factor. If a change is pending, stop playback, release the keys, let the tail fade, then save a copy and reopen it. The active factor may be lower at high sample rates."
+      },
+      {
+        "zh": "独立下载的 Sessions 音色库包含原有的 1,616 个预设，其中 420 个常规音色、1,196 个预览音色。Windows 乐器安装器可选装，乐器 ZIP 已包含，无需重复下载。解压后，把 ErraSynth Sessions 文件夹放进当前内容目录的 Presets，再刷新音色库。",
+        "en": "The separate Sessions download contains the same 1,616 presets, with 420 regular sounds and 1,196 previews. The Windows synth installer offers it as an option and the synth ZIP already includes it. To add the library manually, copy the extracted ErraSynth Sessions folder into Presets under your content folder and refresh the library."
+      },
+      {
+        "zh": "这次更新的是 Windows 程序。Mac 0.4.15 Beta 1 可读取预设，不播放内嵌 DEMO，另存时不保留示范 MIDI 和标签，请保留原件。Linux 0.4.23 Pilot 1 支持内嵌 DEMO。两个实验版均未在真机上试听整库。",
+        "en": "This application update is for Windows. Mac 0.4.15 Beta 1 can read the presets but cannot play embedded demos. Keep the originals because saving in that beta drops demo MIDI and tags. Linux 0.4.23 Pilot 1 supports embedded demos. The full library has not been auditioned on either platform."
+      },
+      {
+        "zh": "Windows 乐器和 FX 都有安装器和免安装 ZIP，任选一种即可。均未签名，只含独立版和 VST3。FX 不含乐器的音色库或 Agent Bridge。旧工程请保留原 VST2 插件。",
+        "en": "Choose either the installer or ZIP for the Windows synth or FX. Both are unsigned and include standalone and VST3 builds. FX omits the synth library and Agent Bridge. Keep existing VST2 plug-ins for older projects."
+      }
+    ]
+  },
+  {
     "tag": "v0.4.27",
     "date": "2026-12-28",
     "platform": "Windows x64",

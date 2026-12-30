@@ -2,6 +2,14 @@
 
 [各版更新与原包](docs/release-notes/README.md) · [Published versions](docs/release-notes/README.md#published-versions) · [早期开发记录 / Development history](docs/release-notes/development.md) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
+## 2026-12-30 · ErraSynth 0.4.28
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.28) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.28) · [Windows x64 and Sessions](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28)
+
+用 DEMO 或 PROJECT 试听 AI 调整，再决定是否应用。Sessions 音色库也可单独下载。 Windows 乐器与 FX 同步更新。macOS 和 Linux 仍使用各自的实验版。
+
+Hear proposed edits on a DEMO or your PROJECT phrase before applying them. The Sessions library is also available separately. Windows instrument and FX builds are updated. The macOS and Linux applications remain on their existing experimental releases.
+
 ## Early development through v0.4.3
 
 The root commit `3324c64` already sets `VERSION 0.4.0` in `CMakeLists.txt`.

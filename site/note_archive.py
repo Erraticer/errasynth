@@ -1,6 +1,7 @@
 """Offline, version-pinned files and development milestones for the public archive."""
 from collections import Counter
 from datetime import date
+from hashlib import sha256
 from html import escape
 from itertools import groupby
 import re
@@ -8,7 +9,8 @@ import re
 REPO = "https://github.com/Erraticer/errasynth"
 REV = re.compile(r"[0-9a-f]{40}")
 PICTURE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:\.webp)?")
-KIT = re.compile(r"ErraSynth-ModuleKit-Windows-source-\d+\.\d+\.\d+\.zip")
+SESSIONS_SUMS = "SHA256SUMS-Sessions.txt"
+WINDOWS_SUMS = "SHA256SUMS-Windows-ZIP.txt"
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -29,6 +31,17 @@ def valid_detail(note):
 
 def name_for(image):
     return image if image.endswith(".webp") else image + ".png"
+
+
+def windows_sources(version):
+    # These releases ship the same compiler archive under their own release tag.
+    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28") else version
+    return [f"errasynth-source-{version}.tar.gz", f"errasynth-vital-source-{version}.tar.gz",
+            f"ErraSynth-ModuleKit-Windows-source-{kit}.zip"]
+
+
+def sessions_name(tag, count):
+    return f"ErraSynth-Sessions-{count}-{tag}.zip"
 
 
 def check_downloads(row, match, facts):
@@ -62,22 +75,23 @@ def check_downloads(row, match, facts):
         expected += ["SHA256SUMS", *wasmtime]
     else:
         expected = [f"ErraSynth{fx}_Setup_{tag}_{build[:7]}.exe" for fx in ("", "_FX")]
-        expected += [f"errasynth-{part}source-{version}.tar.gz" for part in ("", "vital-")]
-        if tuple(map(int, version.split("."))) >= (0, 4, 6):
+        sources = windows_sources(version)
+        number = tuple(map(int, version.split(".")))
+        expected += sources if number >= (0, 4, 24) else sources[:2]
+        if number >= (0, 4, 6):
             expected.append("SHA256SUMS.txt")
-        if tuple(map(int, version.split("."))) >= (0, 4, 24):
-            # 0.4.25 through 0.4.27 reuse the *filename* from .24, not the old release URL.
-            kits = [n for n in names if KIT.fullmatch(n)]
-            if len(kits) != 1 or (tag in ("v0.4.24", "v0.4.25", "v0.4.26", "v0.4.27")
-                                  and kits[0] != "ErraSynth-ModuleKit-Windows-source-0.4.24.zip"):
-                raise ValueError(f"Missing or incorrect ModuleKit for {tag}")
-            expected += kits
+        # .27 originally had six assets. Its two ZIPs arrived after the release.
+        if tag == "v0.4.28" or (number >= (0, 4, 27) and WINDOWS_SUMS in names):
+            expected += [f"ErraSynth{fx}_Windows_x64_{tag}_{build[:7]}.zip" for fx in ("", "_FX")]
+            expected.append(WINDOWS_SUMS)
+        if tag == "v0.4.28" or (number > (0, 4, 28) and SESSIONS_SUMS in names):
+            count = 1616 if tag == "v0.4.28" else facts["windows_sessions"]["total"]
+            expected += [sessions_name(tag, count), SESSIONS_SUMS]
     if Counter(expected) != Counter(names):
         raise ValueError(f"Unexpected, missing or duplicate public file in {tag}")
     pins = []
     if tag == facts["release_tag"]:
-        if set(facts["source_assets"]) != {name for name in names
-                                          if name.endswith((".tar.gz", ".zip"))}:
+        if channel or facts["source_assets"] != windows_sources(version):
             raise ValueError("Public source names and current downloads disagree")
         override = facts.get("installer_override")
         if override:
@@ -88,6 +102,13 @@ def check_downloads(row, match, facts):
         if tag == facts[key]["tag"]:
             pins = [facts[key]]
     indexed = {a["name"]: a for a in files}
+    if SESSIONS_SUMS in indexed:
+        bank, = [f for f in files if f["name"].startswith("ErraSynth-Sessions-")]
+        sums = indexed[SESSIONS_SUMS]
+        line = f'{bank["sha256"]}  {bank["name"]}'.encode("ascii")
+        if not any(len(data) == sums["bytes"] and sha256(data).hexdigest() == sums["sha256"]
+                   for data in (line + b"\n", line + b"\r\n")):
+            raise ValueError(f"Incorrect Sessions checksum file in {tag}")
     for pin in pins:
         a = indexed.get(pin["name"])
         if not a or a["sha256"] != pin["sha256"] or a["bytes"] != int(str(pin["bytes"]).replace(",", "")):

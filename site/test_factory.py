@@ -23,9 +23,13 @@ class FactoryTests(unittest.TestCase):
             self.assertIn(media.CATALOG + "?v=" + version, text)
             self.assertIn("assets/solo/solo.js?v=sessions4", text)
             part = text.split('<section id="listen"', 1)[1].split("</section>", 1)[0]
-            for title in ("Factory presets", "原厂预设试听", "随机听", "1,616", "1,196", 'id="solo-search"'):
+            counts = ("{{SESSION_TOTAL}}", "{{SESSION_PREVIEW}}") if name.endswith(".template.html") else ("1,616", "1,196")
+            for title in ("Factory presets", "原厂预设试听", "随机听", *counts, 'id="solo-search"'):
                 self.assertIn(title, part)
-            self.assertNotRegex(part, r"\b(?:autoplay|download|src|preload|href)\b")
+            self.assertEqual(part.count('href="#sessions"'), 1)
+            self.assertNotRegex(part.replace('href="#sessions"', ''), r"\b(?:autoplay|download|src|preload|href)\b")
+            self.assertNotIn("optional Windows library", part)
+            self.assertNotIn("Windows 可选音色库", part)
 
     def test_clip_format_and_source_range(self):
         proof = dict(start_frame=24000, stop_frame=120000, source_frames=144000,

@@ -7,6 +7,7 @@ import re
 from string import Template
 
 import note_archive as archive
+import windows_zip
 
 PLATFORMS = {"Windows x64": "windows", "macOS arm64": "macos",
              "Ubuntu 24.04 x86_64": "linux"}
@@ -113,6 +114,21 @@ def render(template, rows, facts, language, milestones):
         empty="没找到相关记录" if zh else "No matches", reset="清除搜索" if zh else "Clear search")
 
 
+def sessions_fields(rows, facts):
+    # A bank can remain published while the three application builds move on.
+    tag = facts.get("sessions_tag")
+    release = next((r for r in rows if r["tag"] == tag and not r["prerelease"]), None)
+    if not release:
+        raise ValueError("Missing Sessions release")
+    name = archive.sessions_name(tag, facts["windows_sessions"]["total"])
+    files = {f["name"]: f for f in release["files"]}
+    if name not in files or archive.SESSIONS_SUMS not in files:
+        raise ValueError("Incomplete Sessions download")
+    prefix = f'{facts["repo_url"]}/releases/download/{tag}/'
+    return {"SESSIONS_URL": prefix + name, "SESSIONS_SUMS": prefix + archive.SESSIONS_SUMS,
+            "SESSIONS_SIZE": f'{files[name]["bytes"] / 1048576:.1f} MiB'}
+
+
 def prepare(site, facts):
     path = Path(site)
     rows = json.loads((path / "release-history.json").read_text(encoding="utf8"))
@@ -121,6 +137,9 @@ def prepare(site, facts):
     milestones = json.loads((path / "development-history.json").read_text(encoding="utf8"))
     archive.check_development(milestones, rows)
     latest = next(row for row in rows if row["tag"] == facts["release_tag"])
+    fields.update(sessions_fields(rows, facts))
+    if facts.get("installer_override") and any(f["name"] == windows_zip.SUMS for f in latest["files"]):
+        windows_zip.check_archive(path, facts, latest)
     for lang in LANGUAGES:
         fields["HISTORY_" + lang.upper()] = escape(latest[lang])
     template = (path / "_releases.template.html").read_text(encoding="utf8")

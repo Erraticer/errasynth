@@ -4,32 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ErraSynth quick start · Preview a Sessions preset</title>
-<meta name="description" content="Preview embedded MIDI in ErraSynth Sessions presets on Windows and try Tidefold and Tide Teeth. Explore manual editing and Agent Bridge.">
+<meta name="description" content="Get the Sessions library for Windows, macOS and Linux. Play a preset on the on-screen keys and try DEMO playback, effects and Agent Bridge on Windows.">
 <link rel="canonical" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth quick start · Preview a Sessions preset">
-<meta property="og:description" content="Preview embedded MIDI in ErraSynth Sessions presets on Windows and try Tidefold and Tide Teeth. Explore manual editing and Agent Bridge.">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.27-0da763d-r1">
+<meta property="og:description" content="Get the Sessions library for Windows, macOS and Linux. Play a preset on the on-screen keys and try DEMO playback, effects and Agent Bridge on Windows.">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.28-15a21f0-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=nav2">
-<link rel="stylesheet" href="/assets/guide.css?v=1">
+<link rel="stylesheet" href="/assets/guide.css?v=library28">
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
   <a href="/zh/guide/" lang="zh-Hans">中文</a>
-  <a class="small" href="/#windows" aria-label="Download for Windows">Windows ↓</a>
+  <a class="small" href="/#download" aria-label="Download ErraSynth">Download</a>
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · QUICK START</div>
   <h1 id="roll-demo">Preview a Sessions preset</h1>
-  <p class="lead">Leave Sessions selected when installing the Windows synth. Pick a sound with embedded MIDI in <strong>PRESETS</strong> and click <strong>DEMO</strong> at the bottom. You can also select <strong>ROLL → DEMO</strong> and click <strong>PREVIEW</strong>.</p>
+  <p class="lead">Windows, macOS and Linux share the same Sessions library. The Windows synth installer offers it as an option. The synth ZIP already includes it.</p>
+  <section class="copy" id="sessions">
+    <h2>Import the library</h2>
+    <div>
+      <p>Unzip the <a href="/#sessions">separate library</a>. Copy the inner <strong>ErraSynth Sessions</strong> folder into <strong>Presets</strong> under the location shown in <strong>SETTINGS → CONTENT</strong>. Back up any existing folder and copy only missing presets.</p>
+      <p><strong>Windows and Linux</strong> · Look for <code>ErraSynth/Presets/</code> under the system Documents folder, then choose <strong>PRESETS → Options → Refresh library</strong>. Linux Pilot 1 supports embedded demos.</p>
+      <p><strong>macOS</strong> · In Finder press ⇧⌘G and go to <code>~/Documents/ErraSynth/Presets/</code>. After copying, click <strong>PRESETS → REFRESH</strong>. Apple Silicon 0.4.15 Beta 1 does not play embedded demos. Saving a preset drops demo MIDI and tags, so keep the original.</p>
+      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.28.</p>
+    </div>
+  </section>
   <section class="copy" id="demo-transport">
     <h2>DAW playback</h2>
-    <div><p>The phrase continues when you switch to OSC or FX. Play a note to take over or click STOP at the top. In new projects, running an empty DAW track does not start the demo. Other tracks can play alongside it.</p><p>Choose <strong>Copy to PROJECT…</strong> in ROLL → DEMO. Confirming replaces the current phrase, loop and swing. Use <strong>Save preset + MIDI…</strong> to save a new preset. Export the original MIDI to retain pitch bends and controllers.</p></div>
+    <div><p>In <strong>PRESETS</strong>, select a preset with MIDI and click <strong>DEMO</strong>, or click <strong>PREVIEW</strong> in <strong>ROLL → DEMO</strong>. Playback continues across tabs. Play a key to take over.</p><p>In ROLL → DEMO, choose <strong>Copy to PROJECT…</strong> and check both tempos. The copy uses the PROJECT tempo and skips tempo changes. Confirming replaces the phrase, loop and swing. You can keep the mod wheel. Choose <strong>Save preset + MIDI…</strong> to save a copy.</p></div>
   </section>
   <section class="copy" id="new-modules">
     <h2>Dynamics and spectrum</h2>

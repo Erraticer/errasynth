@@ -1,23 +1,23 @@
 <!doctype html>
-<html lang="en" data-title-zh="{{PRODUCT}} · 开源波表合成器">
+<html lang="en" data-title-zh="{{PRODUCT}} · 免费开源波表合成器">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{PRODUCT}} · Open-source wavetable synthesizer</title>
-<meta name="description" content="Shape wavetables, build an effects chain and control {{CONTROLS}} parameters from scripts or AI. For Windows, with experimental Mac and Linux builds." data-zh-content="免费开源的波表合成器，内置十种效果器。用脚本或 AI 控制 {{CONTROLS}} 个参数。另有 Mac 和 Linux 实验版。">
+<title>{{PRODUCT}} · Free and open-source wavetable synthesizer</title>
+<meta name="description" content="ErraSynth is a free, open-source wavetable synth with ten effects. Listen to {{SESSION_TOTAL}} factory presets and download the same library for Windows, macOS and Linux." data-zh-content="ErraSynth 是免费开源的波表合成器，内置十种效果器。在线试听 {{SESSION_TOTAL}} 个原厂预设，免费下载 Windows、macOS 和 Linux 共用的音色库。">
 <link rel="canonical" href="{{SITE_URL}}/">
 <link rel="icon" href="assets/favicon.ico">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="{{PRODUCT}} · 开源波表合成器">
-<meta property="og:description" content="三个波表振荡器，十种效果器，支持脚本和 AI 控制。">
+<meta property="og:description" content="三个波表振荡器，十种效果器。Windows、macOS 和 Linux 共用 {{SESSION_TOTAL}} 个免费原厂预设。">
 <meta property="og:url" content="{{SITE_URL}}/">
 <meta property="og:image" content="{{SITE_URL}}/assets/og.png?v={{VERSION}}-{{COMMIT}}-r1">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=hero-actions1">
-<script defer src="assets/studio.js?v=nav2"></script>
+<link rel="stylesheet" href="assets/studio.css?v=sessions28">
+<script defer src="assets/studio.js?v=sessions28"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
 <script defer src="assets/solo/catalog.js?v={{FACTORY_REV}}"></script>
 <script defer src="assets/solo/solo.js?v=sessions4"></script>
@@ -47,7 +47,7 @@
     <div class="intro">
       <div class="eyebrow"><i></i><span data-zh="免费开源 · 波表合成器">Free &amp; open-source synth</span></div>
       <h1>{{PRODUCT}}</h1>
-      <p data-zh="三个波表振荡器，十种效果器。Windows 版可选装 {{SESSION_TOTAL}} 个带 MIDI 乐句的音色。">Three wavetable oscillators and ten effects. The Windows synth offers {{SESSION_TOTAL}} optional presets with MIDI phrases.</p>
+      <p data-zh="三个波表振荡器，十种效果器。另有 {{SESSION_TOTAL}} 个原厂预设可免费下载。">Three wavetable oscillators and ten effects. Download {{SESSION_TOTAL}} factory presets for free.</p>
       <div class="actions"><a class="primary" href="#download" data-zh="免费下载">Free download</a>
       <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听">Listen</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
@@ -74,7 +74,7 @@
 <section id="listen" class="solo wrap" aria-labelledby="solo-heading" hidden>
   <div class="solo-head">
     <h2 id="solo-heading" data-zh="原厂预设试听">Factory presets</h2>
-    <p id="solo-intro" data-zh="原厂预设持续增加中。试听 Windows 可选音色库中的 1,616 个预设，含 420 个正式音色和 1,196 个预览音色。">The factory collection keeps growing. Hear all 1,616 presets in the optional Windows library, including 420 regular presets and 1,196 previews.</p>
+    <p id="solo-intro"><span data-zh="原厂预设持续增加中。这里有 {{SESSION_TOTAL}} 个音色，含 {{SESSION_RETAINED}} 个常规音色和 {{SESSION_PREVIEW}} 个预览音色。">The collection keeps growing. Listen to {{SESSION_TOTAL}} factory sounds, including {{SESSION_RETAINED}} regular presets and {{SESSION_PREVIEW}} previews.</span> <a href="#sessions" data-zh="下载音色库">Get the library</a></p>
     <button id="solo-random" type="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c6 0 7 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.3-1.5 4.7-3.6m4.6-4.8C15.7 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>
       <span data-zh="随机听">Shuffle</span>
@@ -236,7 +236,7 @@
       </select>
     </div>
   </div>
-  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a> · <a href="#linux">Linux · Ubuntu 24.04 Pilot</a></p></noscript>
+  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a> · <a href="#linux">Linux · Ubuntu 24.04 Pilot</a> · <a href="#sessions">Sessions</a></p></noscript>
   <section id="windows" aria-labelledby="win-version">
     <div class="win-tools">
       <span class="eyebrow" id="win-version">v{{VERSION}} · Windows x64</span>
@@ -249,12 +249,11 @@
       </div>
     </div>
     <div class="safety" id="windows-formats">
-      <span data-zh="乐器和 FX 均提供独立版和 VST3，不含 VST2。旧工程请保留原 VST2 插件，工程不会自动转换。">Both installers offer standalone and VST3 builds. No VST2 is included. Keep the original VST2 plug-in for older projects. They won’t convert automatically.</span>
+      <span data-zh="独立版和 VST3，不含 VST2。旧工程不会自动转换，请保留原插件。">Standalone and VST3 only. Keep your VST2 plug-ins for older projects. They won’t convert automatically.</span>
     </div>
     <div class="safety" id="windows-presets">
-      <span data-zh="乐器安装器默认勾选 Sessions，可取消。共 {{SESSION_TOTAL}} 个音色，含原有 {{SESSION_RETAINED}} 个和 {{SESSION_PREVIEW}} 个预览音色。预览音色尚未全部听审。">Sessions is optional and selected by default in the synth installer. Its {{SESSION_TOTAL}} presets include the original {{SESSION_RETAINED}} and {{SESSION_PREVIEW}} previews. Some previews still await listening review.</span>
-      <span data-zh="保留同名文件。FX 不含音色库。">Existing files with the same name are kept. FX does not include the library.</span>
-      <a lang="zh-Hans" href="/zh/guide/">试听指南 →</a><a lang="en" href="/guide/">Listening guide →</a>
+      <span data-zh="乐器安装器默认勾选 Sessions，可取消。乐器 ZIP 已含音色库。FX 不含音色库。">Sessions is optional in the synth installer and included in the synth ZIP. FX omits the library.</span>
+      <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
     </div>
     <div class="packages">
       <article>
@@ -277,7 +276,7 @@
       <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a>
       <a href="{{RELEASE_URL}}" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
     </div>
-    <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
+    <details id="inside" data-sessions-slot><summary data-zh="首次试听与安装校验">First note and file checks</summary>
       <p>{{PLATFORMS}} · {{FORMATS}}</p>
       <ol>
         <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
@@ -301,8 +300,8 @@
     <details id="release-notes"><summary data-zh="版本更新 · {{VERSION}}">Release notes · {{VERSION}}</summary>
       <p data-zh="{{HISTORY_ZH}}">{{HISTORY_EN}}</p>
       <p data-zh="回退请用工程副本。0.4.26 重存会丢失 PROJECT 调制轮数据，请先在新版另存副本并导出 PROJECT MIDI。">Use a copy if you go back to 0.4.26. Saving there drops PROJECT mod-wheel data. Save a separate copy in the newer version and export PROJECT MIDI first.</p>
-      <a class="localized" lang="zh-Hans" href="/zh/changelog/#{{RELEASE_TAG}}">更新详情与截图 →</a>
-      <a class="localized" lang="en" href="/changelog/#{{RELEASE_TAG}}">Details and screenshots →</a>
+      <a class="localized" lang="zh-Hans" href="/zh/changelog/#{{RELEASE_TAG}}">更新详情与校验 →</a>
+      <a class="localized" lang="en" href="/changelog/#{{RELEASE_TAG}}">Details and checksums →</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
       <p data-zh="打开合成器，在 AI 页选择 EXTERNAL AGENT。助手需支持运行本机命令或连接本地 MCP。">Select EXTERNAL AGENT on the AI tab. Your assistant must support local commands or a local MCP connection.</p>
@@ -328,6 +327,7 @@
         <div class="eyebrow"><i></i>macOS · {{MAC_VERSION}} · Beta {{MAC_BETA}}</div>
         <h3 id="mac-title">{{PRODUCT}} + {{PRODUCT}} FX</h3>
         <p data-zh="合成器和效果器均含独立版、VST3 和 AU。仅支持 Apple Silicon（M 系列），不支持 Intel Mac。">Both the synth and effects processor include standalone apps, VST3 and AU plug-ins. Apple Silicon (M series) only. Intel Macs are unsupported.</p>
+        <p class="sessions-tip" data-zh="可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">This beta loads Sessions presets but cannot play embedded demos. Saving drops demo MIDI and tags, so keep the originals.</p>
         <div id="mac-risk">
           <strong data-zh="下载前请注意">Before you download</strong>
           <p data-zh="仅有临时签名，未经 Apple 公证，macOS 可能拦截。实际 DAW 兼容性尚未充分验证。请先备份，只在空白工程中试用，勿用于重要工程。">This experimental build has an ad hoc signature and is not notarized by Apple. macOS may block it. DAW compatibility has not been fully tested. Back up your work first. Use a blank project only, never an important session.</p>
@@ -335,7 +335,7 @@
         <a class="primary" id="mac-download" aria-describedby="mac-risk" href="{{MAC_URL}}" data-zh="下载 Mac 实验版 · {{MAC_SIZE}} ↓">Experimental Mac ZIP · {{MAC_SIZE}} ↓</a>
         <a class="mac-guide" href="{{MAC_GUIDE_URL}}" data-zh="安装与测试说明 ↗">Setup and testing guide ↗</a>
       </div>
-      <details id="mac-checks"><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
+      <details id="mac-checks" data-sessions-slot><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
         <p data-zh="核对 SHA-256 后解压，在 internal 文件夹中打开 ErraSynth.app，选择音频输出，按住屏幕琴键试听。ErraSynth FX.app 需要音频输入。">Verify the SHA-256 and unzip. Open ErraSynth.app in the internal folder, select an audio output and hold down an on-screen key. ErraSynth FX.app needs audio input.</p>
         <p data-zh="本版不含独立版 Agent Bridge 安装器和音频转 MIDI 功能。">This beta does not include the standalone Agent Bridge installer or audio-to-MIDI transcription.</p>
         <p>{{MAC_NAME}}<br>SHA-256<br><code>{{MAC_SHA256}}</code></p>
@@ -352,7 +352,8 @@
       <div class="linux-intro">
         <div class="eyebrow" data-zh="Linux 实验版 · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}">Linux · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}</div>
         <h3 id="linux-title">Ubuntu 24.04 <span>x86_64</span></h3>
-        <p data-zh="独立版和 VST3 乐器。不含 ErraSynth FX、VST2、音频转 MIDI 或额外音色库。">Standalone synth and VST3 instrument. No ErraSynth FX, VST2, audio-to-MIDI transcription or extra presets.</p>
+        <p data-zh="含独立版和 VST3 乐器，不含 FX、VST2 或音频转 MIDI。">Standalone and VST3 instrument. No FX, VST2 or audio-to-MIDI transcription.</p>
+        <p class="sessions-tip" data-zh="可播放内嵌 DEMO。添加 Sessions 后，在 PRESETS → Options 选 Refresh library。">This pilot supports embedded demos. After adding Sessions, choose PRESETS → Options → Refresh library.</p>
         <p id="linux-risk" data-zh="未签名，无安装器或自动更新。请用新目录和空白工程试用。">Unsigned. No installer or auto-update. Use a fresh folder and a blank project.</p>
         <div class="linux-actions">
           <!-- pilot:published --><a class="primary" id="linux-download" aria-describedby="linux-risk linux-files" href="{{LINUX_FILES}}{{LINUX_NAME}}" data-zh="下载乐器实验版 · {{LINUX_SIZE}} ↓">Download synth pilot · {{LINUX_SIZE}} ↓</a>
@@ -371,7 +372,7 @@
         <a href="{{REPO_URL}}/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1 ↗">Share feedback on GitHub Issue #1 ↗</a>
       </aside>
     </div>
-    <!-- pilot:published --><details id="linux-checks">
+    <!-- pilot:published --><details id="linux-checks" data-sessions-slot>
       <summary data-zh="校验乐器包与首次试听">Verify the archive and play your first note</summary>
       <p data-zh="将乐器包和 SHA256SUMS 放在同一个新目录，在此打开终端。下面的命令只核对乐器包。看到 OK 再解压。">Save the instrument and SHA256SUMS in the same new folder. Open a terminal there. This command checks only the instrument. Extract it only if you see OK.</p>
       <pre><code id="linux-verify">grep -F '  {{LINUX_NAME}}' SHA256SUMS | sha256sum -c -</code></pre>
@@ -391,6 +392,17 @@
       </div>
     </details><!-- pilot:end -->
   </section>
+  <aside id="sessions" aria-labelledby="sessions-title">
+    <div class="bank-copy">
+      <h3 id="sessions-title" data-zh="Sessions 原厂音色库">Sessions preset library</h3>
+      <p data-zh="Windows、macOS、Linux 共用 {{SESSION_TOTAL}} 个预设，含 {{SESSION_RETAINED}} 个常规音色和 {{SESSION_PREVIEW}} 个预览音色。">One library for Windows, macOS and Linux. {{SESSION_TOTAL}} presets, including {{SESSION_RETAINED}} regular sounds and {{SESSION_PREVIEW}} previews.</p>
+      <p><span data-zh="已有完整库无需重下。Mac 和 Linux 尚未真机试听整库。">Already have the full library? Skip this download. Full playback testing on Mac and Linux is pending.</span> <a class="localized" lang="zh-Hans" href="/zh/guide/#sessions">导入方法</a><a class="localized" lang="en" href="/guide/#sessions">How to import</a></p>
+    </div>
+    <div class="bank-actions">
+      <a id="sessions-download" href="{{SESSIONS_URL}}" aria-describedby="sessions-title" data-zh="音色库 ZIP · {{SESSIONS_SIZE}}">Preset ZIP · {{SESSIONS_SIZE}}</a>
+      <a id="sessions-sums" href="{{SESSIONS_SUMS}}" aria-label="Sessions SHA-256">SHA-256</a>
+    </div>
+  </aside>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>
     <b class="num">{{QQ_GROUP}}</b>

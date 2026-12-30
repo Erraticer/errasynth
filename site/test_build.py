@@ -39,7 +39,8 @@ class InstallerTests(unittest.TestCase):
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
         for route in ("showcase/index.html", "zh/showcase/index.html",
-                      "release-history.json", "development-history.json", "_releases.template.html"):
+                      "release-history.json", "development-history.json", "_releases.template.html",
+                      "windows-zip.json"):
             (self.root / route).parent.mkdir(parents=True, exist_ok=True)
             (self.root / route).write_bytes((site / route).read_bytes())
 
@@ -85,6 +86,25 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn(item["sha256"], beta)
         self.assertIn("SHA256SUMS.txt", html)
         self.assertNotRegex(html + beta, r"(?i)md5|gatekeeper|[.]dmg|[.]pkg")
+
+    def test_factory_copy_is_platform_neutral(self):
+        site = Path(build.SITE)
+        total = json.loads((site / "facts.json").read_text("utf8"))["windows_sessions"]["total"]
+        for path in ("index.template.html", "index.html", "og.html", "guide/index.html", "zh/guide/index.html"):
+            text = (site / path).read_text("utf8")
+            self.assertNotIn("Windows 版可选装", text)
+            self.assertNotIn("The Windows synth offers", text)
+            self.assertNotIn("Windows 可选音色库", text)
+            self.assertNotIn("optional Windows library", text)
+        page = (site / "index.html").read_text("utf8")
+        hero = page.split('<section class="hero"', 1)[1].split('</section>', 1)[0]
+        self.assertIn(f"{total:,} 个原厂预设可免费下载", hero)
+        self.assertIn(f"Download {total:,} factory presets for free", hero)
+        self.assertNotRegex(hero.split('<div class="actions">')[0], r"Windows|[↓↘]")
+        head = page.split("</head>", 1)[0]
+        self.assertIn("Windows、macOS 和 Linux", head)
+        self.assertIn("Windows, macOS and Linux", head)
+        self.assertIn(f"免费下载 {total:,} 个原厂预设", (site / "og.html").read_text("utf8"))
 
     def test_mac_beta_has_separate_links_and_visible_warning(self):
         page = (Path(build.SITE) / "index.html").read_text(encoding="utf8")
@@ -156,7 +176,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("VST2", windows)
         self.assertIn("不会自动转换", windows)
         for n in self.facts["windows_sessions"].values():
-            self.assertIn(f"{n:,}", windows)
+            self.assertIn(f"{n:,}", html.split('<section id="download"', 1)[1])
         for item in self.facts["source_assets"]:
             self.assertIn(f'/download/{self.facts["release_tag"]}/{item}"', windows)
         pilot = self.facts["linux_pilot"]
@@ -346,6 +366,14 @@ class GuideTests(unittest.TestCase):
         self.assertIn('href="#showcase"', page)
         self.assertIn('href="#windows"', page)
         self.assertIn('href="/zh/changelog/"', page)
+        self.assertIn('<html lang="zh-Hans"', page)
+        self.assertIn("<title>ErraSynth · 免费开源波表合成器</title>", page)
+        self.assertIn('<meta name="description" content="ErraSynth 是免费开源的波表合成器', page)
+        self.assertIn('data-en="Three wavetable oscillators', page)
+        self.assertIn(">三个波表振荡器，十种效果器。另有 1,616 个原厂预设可免费下载。</p>", page)
+        self.assertIn('id="guide-link" href="/zh/guide/"', page)
+        self.assertNotIn("Windows 版可选装", page)
+        self.assertNotIn("The Windows synth offers", page)
         self.assertNotIn('<section id="listen"', page)
         self.assertFalse((dist / "zh/assets").exists())
 

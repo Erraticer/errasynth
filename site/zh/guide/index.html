@@ -4,32 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ErraSynth 快速入门 · 试听 Sessions 音色</title>
-<meta name="description" content="在 Windows 版 ErraSynth 中载入 Sessions 音色，试听内嵌 MIDI，试用 Tidefold 和 Tide Teeth，再了解手动调音和 Agent Bridge。">
+<meta name="description" content="下载 Windows、macOS 和 Linux 共用的 Sessions 音色库。用屏幕琴键试听，在 Windows 版打开示范乐句，试用效果器和 Agent Bridge。">
 <link rel="canonical" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="en" href="https://errasynth.pages.dev/guide/">
 <link rel="alternate" hreflang="zh-Hans" href="https://errasynth.pages.dev/zh/guide/">
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth 快速入门 · 试听 Sessions 音色">
-<meta property="og:description" content="在 Windows 版 ErraSynth 中载入 Sessions 音色，试听内嵌 MIDI，试用 Tidefold 和 Tide Teeth，再了解手动调音和 Agent Bridge。">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.27-0da763d-r1">
+<meta property="og:description" content="下载 Windows、macOS 和 Linux 共用的 Sessions 音色库。用屏幕琴键试听，在 Windows 版打开示范乐句，试用效果器和 Agent Bridge。">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.28-15a21f0-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=nav2">
-<link rel="stylesheet" href="/assets/guide.css?v=1">
+<link rel="stylesheet" href="/assets/guide.css?v=library28">
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
   <a href="/guide/" lang="en">English</a>
-  <a class="small" href="/#windows" aria-label="下载 Windows 版">Windows ↓</a>
+  <a class="small" href="/zh/#download" aria-label="下载 ErraSynth">下载</a>
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · 快速入门</div>
   <h1 id="roll-demo">试听 Sessions 音色</h1>
-  <p class="lead">安装 Windows 乐器时保留勾选的 Sessions。打开 <strong>PRESETS</strong>，选一个带 MIDI 的音色，点底部 <strong>DEMO</strong>。也可以打开 <strong>ROLL → DEMO</strong>，点 <strong>PREVIEW</strong>。</p>
+  <p class="lead">Windows、macOS 和 Linux 共用一份 Sessions 音色库。Windows 乐器安装器可选装，乐器 ZIP 已含音色库，无需重复下载。</p>
+  <section class="copy" id="sessions">
+    <h2>导入音色库</h2>
+    <div>
+      <p>解压<a href="/zh/#sessions">独立音色库</a>，把内层的 <strong>ErraSynth Sessions</strong> 整个文件夹复制到 <strong>SETTINGS → CONTENT</strong> 所示目录下的 <strong>Presets</strong>。若已有同名文件，请先备份，只补缺少的音色。</p>
+      <p><strong>Windows 和 Linux</strong>　默认在系统文档目录下的 <code>ErraSynth/Presets/</code>。进入 <strong>PRESETS → Options → Refresh library</strong>。Linux Pilot 1 支持内嵌 DEMO。</p>
+      <p><strong>macOS</strong>　在 Finder 按 ⇧⌘G，前往 <code>~/Documents/ErraSynth/Presets/</code>。复制后点 <strong>PRESETS → REFRESH</strong>。Apple Silicon 0.4.15 Beta 1 不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。</p>
+      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.28 为例。</p>
+    </div>
+  </section>
   <section class="copy" id="demo-transport">
     <h2>独立试听</h2>
-    <div><p>切到 OSC 或 FX，示例会继续播放。弹下琴键即可接管，也可点顶栏 STOP 停止。新工程里，宿主播放空轨不会触发示例。其他音轨可以同时发声。</p><p>在 ROLL → DEMO 点 <strong>Copy to PROJECT…</strong>，确认后会替换当前乐句、循环和摇摆。用 <strong>Save preset + MIDI…</strong> 另存新预设。要保留原演奏的弯音和控制器，请直接导出 MIDI。</p></div>
+    <div><p>在 <strong>PRESETS</strong> 选带 MIDI 的音色，点底部 <strong>DEMO</strong>，或在 <strong>ROLL → DEMO</strong> 点 <strong>PREVIEW</strong>。切页后仍能听，弹一下琴键即可接管。</p><p>在 ROLL → DEMO 选 <strong>Copy to PROJECT…</strong>，先核对两个速度。复制后按 PROJECT 的速度播放，原乐句的变速不会复制。确认会替换当前乐句、循环和摇摆，可选保留调制轮。用 <strong>Save preset + MIDI…</strong> 另存副本。</p></div>
   </section>
   <section class="copy" id="new-modules">
     <h2>动态与频谱</h2>
@@ -81,9 +90,9 @@
   <section class="copy">
     <h2>下载与兼容性</h2>
     <div>
-      <p><a href="/#windows">Windows x64 正式版</a> · 乐器和 FX 均提供独立版与 VST3，不含 VST2。依赖 VST2 的旧工程不会自动转换，请保留原插件。安装包未签名，安装前请核对 SHA-256。</p>
-      <p><a href="/#macos">Apple Silicon 实验版</a> · 独立版、AU 和 VST3。真实宿主测试有限，尚无 Developer ID 签名与 Apple 公证，系统可能拦截。不含音频转 MIDI 及 Windows 版 Bridge 安装器。</p>
-      <p><a href="/#linux">Linux 实验版</a> · 适用于 Ubuntu 24.04 x86_64，仅含独立版和 VST3 乐器。未签名。真实桌面、声卡和宿主兼容性仍待验证。</p>
+      <p><a href="/zh/#windows">Windows x64 正式版</a> · 乐器和 FX 均提供独立版与 VST3，不含 VST2。依赖 VST2 的旧工程不会自动转换，请保留原插件。安装包未签名，安装前请核对 SHA-256。</p>
+      <p><a href="/zh/#macos">Apple Silicon 实验版</a> · 独立版、AU 和 VST3。真实宿主测试有限，尚无 Developer ID 签名与 Apple 公证，系统可能拦截。不含音频转 MIDI 及 Windows 版 Bridge 安装器。</p>
+      <p><a href="/zh/#linux">Linux 实验版</a> · 适用于 Ubuntu 24.04 x86_64，仅含独立版和 VST3 乐器。未签名。真实桌面、声卡和宿主兼容性仍待验证。</p>
     </div>
   </section>
 </main>

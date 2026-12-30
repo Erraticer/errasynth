@@ -25,11 +25,15 @@ click **DEMO** and switch the first oscillator to **3D** on the **OSC** tab.
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | [Windows 0.4.27 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
+| Windows 10 / 11 x64 | [Windows 0.4.28 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
 | Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
-**Windows ZIPs** · [Instrument (219.5 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_Windows_x64_v0.4.27_0da763d.zip) · [FX (31.2 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.27/SHA256SUMS-Windows-ZIP.txt)
+**Windows ZIPs** · [Instrument (216.9 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth_Windows_x64_v0.4.28_15a21f0.zip) · [FX (31.3 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth_FX_Windows_x64_v0.4.28_15a21f0.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Windows-ZIP.txt)
+
+**Sessions for Windows, macOS and Linux** · [1,616 presets](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip) · [SHA-256](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt). Follow the included instructions and keep your own edits.
+
+**Mac compatibility** · Apple Silicon 0.4.15 Beta 1 can browse and load presets but cannot play embedded DEMOs or their CC1 mod-wheel curves. Saving a preset in this beta drops the embedded MIDI and tags from the new file. Keep the original files and ZIP. Save edits under a new name.
 
 Extract the whole ZIP into a new folder. Run the app in `Standalone` or
 copy the complete `.vst3` folder from `VST3` to a location your DAW scans.
@@ -53,7 +57,7 @@ to import the library. Existing files with matching names are preserved.
 The FX packages omit Sessions.
 
 Keep old VST2 plug-ins in their original locations for existing projects.
-Windows 0.4.27 does not ship VST2 or convert projects to VST3.
+Windows 0.4.28 does not ship VST2 or convert projects to VST3.
 
 ## Play a note and soften its attack
 
@@ -120,7 +124,11 @@ Query the connected build for its supported controls and capabilities.
 
 Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)。
 仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
-Windows 0.4.27 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+Windows 0.4.28 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+
+跨平台[独立音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip)含 1,616 份预设，可用[专用校验表](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt)验证。请按随包说明导入并保留个人改动。
+
+**Mac 兼容性**　Apple Silicon 版 0.4.15 Beta 1 只能浏览和载入音色，不播放内嵌 DEMO 或其中的 CC1 调制轮曲线。另存的新文件会丢失原有 MIDI 和标签。请保留原件和 ZIP，把编辑结果另存为新文件，切勿覆盖原件。
 
 在[官网下载区](https://errasynth.pages.dev/zh/#download)可选安装器或「免安装 ZIP」。ZIP 请用 `SHA256SUMS-Windows-ZIP.txt` 校验，完整解压后从 `Standalone` 启动。给宿主使用时，复制 `VST3` 下的整个 `.vst3` 文件夹。免安装版可能与现有安装共用设置和音色库。
 

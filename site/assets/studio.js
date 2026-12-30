@@ -2,11 +2,11 @@ const root = document.documentElement
 const texts = document.querySelectorAll('[data-zh]')
 const alts = document.querySelectorAll('[data-zh-alt]')
 const langs = document.querySelectorAll('[data-lang]')
-const title = document.title
+const title = root.dataset.titleEn ?? document.title
 const meta = document.querySelector('meta[name="description"]')
-const desc = meta.content
-for (const el of texts) el.dataset.en = el.textContent
-for (const img of alts) img.dataset.enAlt = img.alt
+const desc = meta.dataset.enContent ?? meta.content
+for (const el of texts) el.dataset.en ??= el.textContent
+for (const img of alts) img.dataset.enAlt ??= img.alt
 const channel = document.getElementById('channel')
 const downloadLinks = document.querySelectorAll('[data-href-zh]')
 let preferredChannel
@@ -145,7 +145,11 @@ try {
   const saved = localStorage.getItem('errasynth.platform')
   if (downloads.some(panel => panel.id === saved)) preference = saved
 } catch {}
+const sessions = document.getElementById('sessions')
 function selectPlatform(name) {
+  // One library, after the chosen app. Without JS it follows all three platforms.
+  const slot = document.getElementById(name).querySelector('[data-sessions-slot]')
+  if (sessions && slot && slot.previousElementSibling !== sessions) slot.before(sessions)
   choices.forEach((choice, i) => {
     const selected = downloads[i].id === name
     choice.setAttribute('aria-selected', selected)

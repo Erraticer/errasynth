@@ -113,6 +113,20 @@ def validated_pin(facts, release, directory):
     return pin
 
 
+def check_archive(directory, facts, row):
+    """The archived ZIPs and current download cards must describe one release."""
+    pin = json.loads((directory / PIN).read_text(encoding="utf-8-sig"))
+    assets = confirmed(facts, pin)
+    check_sums(assets, pin["checksum_text"].encode("utf8"))
+    if pin["published_at"][:10] != row["date"]:
+        raise ValueError("Windows ZIP and release dates disagree")
+    archive = {f["name"]: f for f in row["files"]}
+    for asset in assets.values():
+        recorded = archive[asset["name"]]
+        if (asset["size"], asset["digest"]) != (recorded["bytes"], "sha256:" + recorded["sha256"]):
+            raise ValueError(f'Windows ZIP and release archive disagree for {asset["name"]}')
+
+
 def render(directory, facts, human):
     """No pin, incomplete receipt or old build means no Windows ZIP controls."""
     empty = {"SYNTH_ZIP": "", "FX_ZIP": ""}

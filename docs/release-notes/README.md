@@ -10,6 +10,7 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 | 官网 |
 | --- | --- | --- | --- | --- |
+| [0.4.28](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) | 2026-12-30 | Windows x64 | 用 DEMO 或 PROJECT 试听 AI 调整，再决定是否应用。Sessions 音色库也可单独下载。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.28) |
 | [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | 在 PRESETS 长按试听。把 DEMO 复制到 PROJECT 时，可一并保留调制轮。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | 快速重开 PROJECT 的另存窗口时，只响应当前窗口的操作。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.26) |
 | [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | 把 DEMO 复制到钢琴窗里编辑，再连同预设另存。调整键盘双轮、滑音和包络布局，修复工程恢复与 VST3 乐器的 MPE 换区问题。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.25) |
@@ -36,6 +37,23 @@
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | 改进多连接下的控制响应、工具链和预设入口。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.0) |
+
+## Windows 0.4.28 更新详情
+
+[原始附件 · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.28) · [构建 15a21f0](https://github.com/Erraticer/errasynth/commit/15a21f0bfff714c5dfc6e3900637e4ef264ff4f8)
+
+- 调音时，可让助手用同一段乐句对比修改前后。DEMO 用预设自带的 MIDI，PROJECT 用钢琴卷帘里的乐句。对比不含宿主里的其他轨道和效果器，也不含用户模块。
+- 用 Agent Bridge 1.15.0 继续改音色时，先核对目标乐器和参数，再确认应用。预演会标出部分未开启的滤波器和效果器，方便判断为什么改了参数却听不出变化。预演后若又动过旋钮，请重新核对，保存前可再读一次实际值。
+- VST3 乐器默认在音频处理中确认预演。若提示 PREVIEW_NEEDS_AUDIO，这次修改没有写入，也不会排队。恢复音频处理后再确认。暂停走带时，宿主仍可能在处理音频。
+- 按参数撤销或重做 AI 编辑时，会保留后来的手调和宿主实际送达的参数点。内置助手会说明这次撤销恢复了哪些改动。切换预设后再撤销，也能找回切换前的参数值。
+- 例如，助手先改滤波器，又通过 Bridge 严格批量命令单独改了速度。用插件自己的撤销，第一次只撤回速度，第二次才轮到滤波器。跟随宿主时钟或确认速度值没有变化时，不会多占一步。整首歌的速度仍在宿主里调。
+- 在 REAPER 7.53 中，使用 Bridge 撤销或重做预设导入，以及停止处理时实际改动速度，都能让宿主识别未保存的更改。看到 HOST_EDIT_PENDING 时，先恢复音频处理，核对当前值后再操作。
+- 在 ROLL → DEMO 选择 Copy to PROJECT…，确认前可以看到原乐句和目标速度。复制后按 PROJECT 的速度播放，原乐句中的变速不会复制。
+- REC 试听与导出使用同一段立体声裁切、淡入淡出和增益。选切点时会同时检查左右声道。单次试听结束更平滑，按住试听的声音也不会混入宿主离线导出。
+- 过采样菜单保留所选倍率，并显示实际运行倍率。若标记为待生效，请停播、松键，等尾音结束后另存并重开工程，再看实际倍率。高采样率下，实际倍率可能低于选择值。
+- 独立下载的 Sessions 音色库包含原有的 1,616 个预设，其中 420 个常规音色、1,196 个预览音色。Windows 乐器安装器可选装，乐器 ZIP 已包含，无需重复下载。解压后，把 ErraSynth Sessions 文件夹放进当前内容目录的 Presets，再刷新音色库。
+- 这次更新的是 Windows 程序。Mac 0.4.15 Beta 1 可读取预设，不播放内嵌 DEMO，另存时不保留示范 MIDI 和标签，请保留原件。Linux 0.4.23 Pilot 1 支持内嵌 DEMO。两个实验版均未在真机上试听整库。
+- Windows 乐器和 FX 都有安装器和免安装 ZIP，任选一种即可。均未签名，只含独立版和 VST3。FX 不含乐器的音色库或 Agent Bridge。旧工程请保留原 VST2 插件。
 
 ## Windows 0.4.27 更新详情
 
@@ -269,6 +287,7 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 
 | Version | Released | Platform | Highlights | Website |
 | --- | --- | --- | --- | --- |
+| [0.4.28](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) | 2026-12-30 | Windows x64 | Hear proposed edits on a DEMO or your PROJECT phrase before applying them. The Sessions library is also available separately. | [Details](https://errasynth.pages.dev/changelog/#v0.4.28) |
 | [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | Hold a preset to listen. You can now keep mod-wheel data when copying a DEMO to PROJECT. | [Details](https://errasynth.pages.dev/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | PROJECT now ignores actions from a previous save window after a quick reopen. | [Details](https://errasynth.pages.dev/changelog/#v0.4.26) |
 | [0.4.25](https://github.com/Erraticer/errasynth/releases/tag/v0.4.25) | 2026-12-27 | Windows x64 | Edit a copy of a DEMO in the piano roll and save it with a new preset. This update refines the wheels, glide and envelope layout, and fixes project recall and MPE zone changes in the VST3 instrument. | [Details](https://errasynth.pages.dev/changelog/#v0.4.25) |
@@ -295,6 +314,23 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | Improved control responsiveness with multiple clients, external tools and preset access. | [Details](https://errasynth.pages.dev/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | The installer checks for busy files before writing. | [Details](https://errasynth.pages.dev/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX. | [Details](https://errasynth.pages.dev/changelog/#v0.4.0) |
+
+## Windows 0.4.28
+
+[Original files · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) · [Details](https://errasynth.pages.dev/changelog/#v0.4.28) · [Build 15a21f0](https://github.com/Erraticer/errasynth/commit/15a21f0bfff714c5dfc6e3900637e4ef264ff4f8)
+
+- Ask your assistant to compare an edit with the original using the same phrase. DEMO uses the MIDI in the preset. PROJECT uses the piano roll. The comparison excludes other DAW tracks, host effects and custom modules.
+- With Agent Bridge 1.15.0, review the target instrument and parameter changes before approving. The preview flags controls on some inactive filters and effects, which can explain why an edit sounds unchanged. Review again if you move a knob, and check the current values before saving.
+- By default, the VST3 instrument checks for fresh audio processing on approval. PREVIEW_NEEDS_AUDIO means the edit was neither applied nor queued. Resume audio processing and confirm again. Stopping the transport can leave audio processing active.
+- Undo and redo for targeted AI edits preserve later manual adjustments and parameter points received from the host. The built-in assistant reports what undo actually restored. Undoing a preset switch also restores the live values from before the switch.
+- If an assistant edits a filter and then changes only the tempo in a separate strict Bridge batch, use plug-in undo once for the tempo and again for the filter. Host clock sync and verified same-tempo writes add no extra step. Set the song tempo in your DAW.
+- REAPER 7.53 now recognises unsaved changes when you undo or redo a preset import through Bridge or change the tempo while processing is suspended. If you see HOST_EDIT_PENDING, resume audio processing and check the current values before trying again.
+- Choose Copy to PROJECT… under ROLL → DEMO to see both tempos before confirming. The copy plays at the PROJECT tempo and skips tempo changes in the original phrase.
+- REC now uses the same stereo trim, fades and gain for preview and export. Cut points take both channels into account. One-shot previews end more smoothly, and held monitor previews stay out of offline DAW bounces.
+- The oversampling menu keeps your selection and shows the running factor. If a change is pending, stop playback, release the keys, let the tail fade, then save a copy and reopen it. The active factor may be lower at high sample rates.
+- The separate Sessions download contains the same 1,616 presets, with 420 regular sounds and 1,196 previews. The Windows synth installer offers it as an option and the synth ZIP already includes it. To add the library manually, copy the extracted ErraSynth Sessions folder into Presets under your content folder and refresh the library.
+- This application update is for Windows. Mac 0.4.15 Beta 1 can read the presets but cannot play embedded demos. Keep the originals because saving in that beta drops demo MIDI and tags. Linux 0.4.23 Pilot 1 supports embedded demos. The full library has not been auditioned on either platform.
+- Choose either the installer or ZIP for the Windows synth or FX. Both are unsigned and include standalone and VST3 builds. FX omits the synth library and Agent Bridge. Keep existing VST2 plug-ins for older projects.
 
 ## Windows 0.4.27
 

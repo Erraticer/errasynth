@@ -126,6 +126,64 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     archive_docs.from_receipt(broken, r.get("build"), self.facts)
 
+    def test_shared_library_and_windows_packages_are_separate(self):
+        release = self.by_tag["v0.4.28"]
+        fields = release_pages.sessions_fields(self.rows, self.facts)
+        self.assertEqual(len(release["files"]), 11)
+        self.assertEqual(len(self.facts["source_assets"]), 3)
+        self.assertIn("ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+                      {item["name"] for item in release["files"]})
+        self.assertIn("/" + self.facts["sessions_tag"] + "/", fields["SESSIONS_URL"])
+        self.assertTrue(fields["SESSIONS_SUMS"].endswith("/SHA256SUMS-Sessions.txt"))
+        for platform in ("linux_pilot", "mac_prerelease"):
+            self.assertNotIn(self.facts[platform]["tag"], fields["SESSIONS_URL"])
+        content = (SITE / "index.html").read_text("utf8")
+        for key in ("SESSIONS_URL", "SESSIONS_SUMS"):
+            self.assertEqual(content.count('href="' + fields[key] + '"'), 1)
+        self.assertEqual(content.count(" data-sessions-slot"), 3)
+        self.assertEqual(content.count('id="sessions-download"'), 1)
+        self.assertIn("另存会丢失示范 MIDI 和标签", content)
+        for route in ("guide", "zh/guide"):
+            guide = (SITE / route / "index.html").read_text("utf8")
+            for step in ("#sessions", "PRESETS → REFRESH", "Refresh library",
+                         "ErraSynth Sessions", "SETTINGS → CONTENT", "Acrylic Racket"):
+                self.assertIn(step, guide)
+
+    def test_archive_rejects_foreign_zips_missing_files_and_wrong_bank_checksum(self):
+        current = self.by_tag["v0.4.28"]
+        for item in current["files"]:
+            with self.subTest(name=item["name"]):
+                for change in (None, item["name"] + ".bak"):
+                    row = deepcopy(current)
+                    entry = next(f for f in row["files"] if f["name"] == item["name"])
+                    if change is None:
+                        row["files"].remove(entry)
+                    else:
+                        entry["name"] = change
+                    with self.assertRaises(ValueError):
+                        note_archive.check_downloads(row, release_pages.TAG.fullmatch(row["tag"]), self.facts)
+        for prefix in ("ErraSynth-Sessions-", "SHA256SUMS-Sessions"):
+            row = deepcopy(current)
+            item = next(f for f in row["files"] if f["name"].startswith(prefix))
+            item["sha256"] = "a" * 64
+            with self.assertRaises(ValueError):
+                note_archive.check_downloads(row, release_pages.TAG.fullmatch(row["tag"]), self.facts)
+        with self.assertRaises(ValueError):
+            release_pages.sessions_fields(self.rows, dict(self.facts, sessions_tag="v0.4.27"))
+
+    def test_archive_and_current_zip_pins_must_agree(self):
+        import windows_zip
+        row = deepcopy(self.by_tag[self.facts["release_tag"]])
+        for item in row["files"]:
+            if "_Windows_x64_" in item["name"] or item["name"] == windows_zip.SUMS:
+                for key, value in (("sha256", "f" * 64), ("bytes", item["bytes"] + 1)):
+                    with self.subTest(name=item["name"], key=key):
+                        original = item[key]
+                        item[key] = value
+                        with self.assertRaises(ValueError):
+                            windows_zip.check_archive(SITE, self.facts, row)
+                        item[key] = original
+
     def test_repository_index_matches_both_languages(self):
         for name, result in archive_docs.generate().items():
             self.assertEqual((archive_docs.DOCS / name).read_text(encoding="utf8"), result, name)
