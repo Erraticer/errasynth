@@ -1179,7 +1179,7 @@ bool ErraSynthAudioProcessor::supportsPresetEdit() const noexcept
    #if ERRA_FX_ONLY
     return false;
    #else
-    return wrapperType == wrapperType_VST3;
+    return wrapperType == wrapperType_VST3 || wrapperType == wrapperType_Standalone;
    #endif
 }
 
@@ -1204,6 +1204,18 @@ unsigned ErraSynthAudioProcessor::presetInputEpoch (const std::string& name) con
     return 0;
 }
 
+ErraSynthAudioProcessor::PresetStamp ErraSynthAudioProcessor::presetStamp (const std::string& name) const
+{
+    jassert (juce::MessageManager::existsAndIsCurrentThread());
+   #if ! ERRA_FX_ONLY
+    if (auto* wheel = vital->wheelFor (name))
+        return { wheel->notifyEpoch.load(), wheel->inputEpoch.load() };
+   #endif
+    if (auto* p = dynamic_cast<QueuedParameter*> (findBridge (name)))
+        return { p->revision.load(), p->inputEpoch.load() };
+    return {};
+}
+
 bool ErraSynthAudioProcessor::writePresetControl (const std::string& key, float value, float& out)
 {
     if (! applyControlValue (key, value, false)) return false;
@@ -1211,12 +1223,14 @@ bool ErraSynthAudioProcessor::writePresetControl (const std::string& key, float 
     return out == value;
 }
 
-std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes)
+std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes,
+                                                          const std::function<bool()>& stillCurrent)
 {
     jassert (juce::MessageManager::existsAndIsCurrentThread());
-    if (! supportsPresetEdit()) return "preset edits require a VST3 instrument";
+    if (! supportsPresetEdit()) return "preset edits require a VST3 or standalone instrument";
     if (moduleEditBusy()) return "finish the current edit first";
     if (changes.empty()) return "empty preset edit";
+    if (stillCurrent && ! stillCurrent()) return "preview changed";
     for (const auto& c : changes)
         if (hostEditPending (c.name))
             return "Pending host edit for " + c.name
@@ -1243,6 +1257,9 @@ std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth
         // before comparing this edit with the last stored snapshot.
         absorbUndoTop();
         auto& controls = vital->getControls();
+        // Snapshotting can take time. Check the original read set again
+        // just before writing, including unit dependencies and no-op values.
+        if (stillCurrent && ! stillCurrent()) return "preview changed";
         for (const auto& e : *step)
         {
             const auto it = controls.find (e.name);
@@ -1617,9 +1634,36 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
     return true;
 }
 
-bool ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state)
+bool ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state, bool fromPreset, bool fromEditor)
 {
-    return applyProjectState (state.engine.toRawUTF8(), state.modules, state.pattern, {}, false, state.sample.get());
+    // Ordinary VST3 instrument history can change sound without changing the roll.
+    // The live state can already equal the target after a host edit. Compare the
+    // actual result, including protected Read lanes, not just the two stack entries.
+    const bool compare = wrapperType == wrapperType_VST3 && supportsPresetEdit() && ! fromPreset;
+    ImportState before;
+    if (compare) before.patch = snapshotNow (&before);
+    {
+        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
+        if (! applyProjectState (state.engine.toRawUTF8(), state.modules, state.pattern, {}, false, state.sample.get()))
+            return false;
+    }
+
+    bool soundChanged = false;
+    if (compare)
+    {
+        ImportState after;
+        after.patch = snapshotNow (&after);
+        const auto& a = before.patch.sample;
+        const auto& b = after.patch.sample;
+        soundChanged = ! before.sameEngine (after) || before.patch.modules != after.patch.modules
+                    || (a != b && (! a || ! b || ! a->sameContent (*b)));
+    }
+
+    // Module cards can still re-seed their slots. Keep the existing settle
+    // and issue at most one notice, after all history bookkeeping.
+    settleAfterUndoApply();
+    commitPatternEdit (fromEditor && fromPreset, soundChanged);
+    return true;
 }
 
 void ErraSynthAudioProcessor::beginUndoGesture()
@@ -1767,13 +1811,87 @@ void ErraSynthAudioProcessor::timerCallback()
     commitUndoPoint();
 }
 
+// Only successful VST3 performEdit calls can arm these tickets. Another
+// performEdit would be a new write, not a cancellation of the original.
+// Inspect the prospective target before settling a gesture or moving history.
+bool ErraSynthAudioProcessor::rejectPendingHistory (bool forward)
+{
+    historyPendingAt_.store (0);
+   #if ! ERRA_FX_ONLY
+    if (wrapperType != wrapperType_VST3 || ! supportsPresetEdit() || ! vital || ! undoHistory_.current())
+        return false;
+    const auto& inputs = vital->hostInputs;
+    if (inputs.beginInput() == inputs.processed.load (std::memory_order_acquire)) return false;
+
+    auto* current = undoHistory_.current();
+    auto* target = undoHistory_.adjacent (forward);
+    const bool settling = isTimerRunning() && ! undoAbsorbPending_ && ! undoGestureActive_
+                       && snapshotNow() != *current;
+    if (settling)
+    {
+        if (forward) return false; // Existing commit will discard the redo branch.
+        target = current;
+    }
+    if (! target) return false;
+    const auto refuse = [this]
+    {
+        historyPendingAt_.store (juce::jmax (1u, juce::Time::getMillisecondCounter()));
+        return true;
+    };
+    const auto& controls = vital->getControls();
+    const auto& step = forward ? target->presetEdit : current->presetEdit;
+    if (! settling && step)
+    {
+        // replayPresetEdit touches only its write set, never a neighbouring lane.
+        for (const auto& e : *step)
+        {
+            if (! hostEditPending (e.name) || presetInputEpoch (e.name) != e.inputEpoch) continue;
+            const auto live = controls.find (e.name);
+            if (live != controls.end() && live->second
+                && live->second->value() == (forward ? e.before : e.after))
+                return refuse();
+        }
+        return false;
+    }
+
+    // Ordinary history restores a whole document. A pending X must not
+    // prevent a Y-only move that leaves X untouched.
+    const auto doc = json::parse (target->engine.toRawUTF8(), nullptr, false);
+    if (! doc.is_object() || ! doc.count ("settings")) return refuse();
+    const auto& settings = doc.at ("settings");
+    for (const auto& entry : bridgeLookup)
+    {
+        if (! inputs.awaitingInput (entry.second->getParameterIndex())) continue;
+        const auto stored = settings.find (entry.first);
+        const auto live = controls.find (entry.first);
+        if (stored == settings.end() || ! stored->is_number() || live == controls.end()
+            || ! live->second || live->second->value() != stored->get<float>())
+            return refuse();
+    }
+   #else
+    juce::ignoreUnused (forward);
+   #endif
+    return false;
+}
+
+juce::String ErraSynthAudioProcessor::historyNotice() const
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    if (const auto t = presetWriteRefusedAt(); t && now - t < 3500)
+        return presetWriteReason();
+    if (const auto t = historyPendingAt_.load(); t && now - t < 3500)
+        return juce::SystemStats::getUserLanguage().startsWithIgnoreCase ("zh")
+            ? juce::String::fromUTF8 ("恢复音频处理后重试") : "Resume audio. Retry.";
+    return {};
+}
+
 bool ErraSynthAudioProcessor::undo (std::vector<std::string>* preserved) { return undoImpl (false, preserved); }
 bool ErraSynthAudioProcessor::undoFromEditor() { return undoImpl (true); }
 bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string>* preserved)
 {
     // History moves may apply full snapshots or a targeted preset edit. Refuse before
     // settling edits, invalidating a bank request, or moving the cursor.
-    if (rejectPresetDuringWrite()) return false;
+    if (rejectPresetDuringWrite() || rejectPendingHistory (false)) return false;
     ++bankEpoch_;
     //  An edit still waiting to settle is part of what the user is looking at,
     //  so it lands on the stack before the cursor moves - otherwise this undo
@@ -1793,7 +1911,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string
         }
     }
 
-    const bool notify = fromEditor && undoHistory_.current() && undoHistory_.current()->fromPreset;
+    const bool fromPreset = undoHistory_.current() && undoHistory_.current()->fromPreset;
     const auto step = undoHistory_.current() ? undoHistory_.current()->presetEdit : nullptr;
     auto* target = undoHistory_.undo();
     if (target == nullptr)
@@ -1810,20 +1928,11 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string
     //  written would be a dangling pointer waiting to happen.
     const osundo::Snapshot state = *target;
 
+    if (! applySnapshot (state, fromPreset, fromEditor))
     {
-        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
-        if (! applySnapshot (state))
-        {
-            undoHistory_.redo();
-            return false;
-        }
+        undoHistory_.redo();
+        return false;
     }
-
-    //  What the snapshot leaves behind is not exactly what it said: the chain is
-    //  re-instantiated and its cards re-seed their slots. Give those a moment to
-    //  land, then write the result into this entry rather than on top of it.
-    settleAfterUndoApply();
-    commitPatternEdit (notify);
     return true;
 }
 
@@ -1831,7 +1940,7 @@ bool ErraSynthAudioProcessor::redo (std::vector<std::string>* preserved) { retur
 bool ErraSynthAudioProcessor::redoFromEditor() { return redoImpl (true); }
 bool ErraSynthAudioProcessor::redoImpl (bool fromEditor, std::vector<std::string>* preserved)
 {
-    if (rejectPresetDuringWrite()) return false;
+    if (rejectPresetDuringWrite() || rejectPendingHistory (true)) return false;
     ++bankEpoch_;
     //  Same as undo(): settle first. A committed edit here also drops the redo
     //  branch, which is correct - there is nothing to redo towards once the user
@@ -1862,17 +1971,11 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor, std::vector<std::string
 
     const osundo::Snapshot state = *target;
 
+    if (! applySnapshot (state, state.fromPreset, fromEditor))
     {
-        juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
-        if (! applySnapshot (state))
-        {
-            undoHistory_.undo();
-            return false;
-        }
+        undoHistory_.undo();
+        return false;
     }
-
-    settleAfterUndoApply();
-    commitPatternEdit (fromEditor && state.fromPreset);
     return true;
 }
 
@@ -5715,12 +5818,26 @@ ErraSynthAudioProcessor::StepSafety ErraSynthAudioProcessor::deferredStepSafety(
 }
 #endif
 
+void ErraSynthAudioProcessor::notifyBridgeParameterEdit()
+{
+    // Ordinary writes retain their existing host gestures. While the host is
+    // writing automation it owns the edit; do not raise a second dirty signal
+    // or use the refusal check (which would change the history notice).
+    if (wrapperType != wrapperType_VST3 || ! supportsPresetEdit()
+        || ! juce::MessageManager::existsAndIsCurrentThread()) return;
+   #if JUCE_WINDOWS
+    if (reaperPresetHost3_.writingPreset && reaperPresetHost3_.writingPreset()) return;
+   #endif
+    notifyHostStateChange();
+}
+
 bool ErraSynthAudioProcessor::rejectPresetDuringWrite()
 {
    #if JUCE_WINDOWS
     if (juce::MessageManager::existsAndIsCurrentThread() && reaperPresetHost3_.writingPreset
         && reaperPresetHost3_.writingPreset())
     {
+        historyPendingAt_.store (0); // writing supersedes any earlier pending-edit notice
         presetWriteRefusedAt_.store (juce::jmax (1u, juce::Time::getMillisecondCounter()));
         return true;
     }
@@ -5765,11 +5882,11 @@ void ErraSynthAudioProcessor::notifyEditorPresetChange()
     notifyHostStateChange();
 }
 
-std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall)
+std::uint32_t ErraSynthAudioProcessor::commitPatternEdit (bool presetRecall, bool soundChanged)
 {
     auto saved = notePattern_.toString();
     const bool changed = saved != committedPattern_;
-    if (! presetRecall && ! changed) return patternHistoryRevision();
+    if (! presetRecall && ! soundChanged && ! changed) return patternHistoryRevision();
     committedPattern_ = std::move (saved); // before any re-entrant host callback
     const auto ownRevision = changed ? ++patternHistoryRev_ : patternHistoryRevision();
     if (presetRecall) notifyEditorPresetChange();
@@ -8657,6 +8774,7 @@ void ErraSynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    historyPendingAt_.store (0);
    #if JUCE_WINDOWS
     presetWriteRefusedAt_.store (0);
     ++restoreSerial_;

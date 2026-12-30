@@ -2359,10 +2359,9 @@ namespace osui
         }
        #endif
         auto name = proc_.engine().getPresetName();
+        if (const auto notice = proc_.historyNotice(); notice.isNotEmpty())
+            name = notice;
        #if JUCE_WINDOWS
-        if (const auto rejected = proc_.presetWriteRefusedAt();
-            rejected != 0 && juce::Time::getMillisecondCounter() - rejected < 3500)
-            name = proc_.presetWriteReason();
         else if (deferredStep_) name = "Loading presets... (Esc)";
         else if (stepNoticeAt_ != 0)
         {

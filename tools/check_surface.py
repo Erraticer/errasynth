@@ -57,6 +57,7 @@ COVERAGE = {
     "set":         (["set_parameter"], ["set"]),
     "setMany":     (["set_parameters"], ["setmany"]),
     "previewParameters": (["set_parameters"], ["setmany"]),
+    "applyParameterPreview": (["apply_parameter_preview"], ["apply-preview"]),
     "setManyStrict": (["set_parameters"], ["setmany"]),
     "setPresetParameters": (["set_parameters"], ["setmany"]),
     "modules": (["modules"], ["modules"]),

@@ -2283,7 +2283,7 @@ inline std::string feedStream (Dialect d, StreamState& st, const std::string& ra
 // There is an assertion in tools/ai_provider_test.cpp holding all of this.
 inline bool toolMutates (const std::string& name)
 {
-    return name == "set" || name == "set_many" || name == "reset"
+    return name == "set" || name == "set_many" || name == "apply_parameter_preview" || name == "reset"
         || name == "mod_connect" || name == "mod_disconnect" || name == "mod_set"
         || name == "mod_curve" || name == "lfo_shape"
         || name == "preset_load" || name == "import_preset"

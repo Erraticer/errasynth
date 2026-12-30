@@ -301,7 +301,7 @@ A rejected strict request never falls back to legacy writes. Default
 now exits 3 with `PARTIAL_WRITE`, `applied` and `errors`. Read back before
 retrying. MCP includes these fields in structuredContent.
 
-For sound design while VST3 processing is stopped, check the instance for
+For sound design in the VST3 or standalone instrument, check the instance for
 `capabilities.presetEdit` and Bridge 1.14+ for the corresponding option.
 Use `set_parameters(presetEdit=true, values={"filter_1_cutoff":63})` or
 `setmany --preset-edit filter_1_cutoff=63` from the first edit. Add
@@ -311,12 +311,50 @@ automation points. Host parameter displays may retain their last value.
 Queued ordinary writes and automation still take effect. Read back with
 `get_parameter` after processing resumes and before saving. Do not fall back
 to ordinary writes if the option is unavailable. Use the standard path for
-host automation. Standalone, FX and offline drafts lack this capability.
+host automation. FX and offline drafts lack this capability.
+
+### Continue a sound the player has edited
+
+With Bridge 1.15+, check `tools/list` for `apply_parameter_preview` and
+the selected instance for `applyParameterPreview`. Copy its `editTarget`
+from `list_instances`. Use `set_parameters` to preview just the requested
+controls. This example also uses `rollPhrase` and a playable preset DEMO.
+
+```json
+{
+  "instance": "<editTarget>",
+  "dryRun": true,
+  "presetEdit": true,
+  "values": {"filter_1_cutoff": {"hz": 1100}, "env_1_release": {"ms": 380}},
+  "audition": {"source": "demo", "tailSeconds": 0.5}
+}
+```
+
+Check `get_status.performanceSources`. For the internal PROJECT roll, use
+`"source":"project"`. To keep local WAVs, add an existing absolute
+`wavDir` inside `audition`. Otherwise this returns measurements.
+The optional A/B uses 1–8 changed continuous controls, one pass including
+rests and CC1, up to 128 notes and 30 seconds including tail. Check
+`performanceSource` for ignored DEMO messages. The isolated synth render
+excludes DAW clips, host effects and the user module rack. To preview just
+the values, omit `audition`.
+
+Review `valid`, `changes` and `errors`. Stop here for preview-only work.
+If authorized, follow `next.tool` with `next.arguments` on the original
+instance. The server applies the reviewed values by ID, once. The last
+eight previews on each instance expire individually after five minutes.
+The equivalent CLI is `setmany --dry-run --preset-edit` followed by
+`apply-preview PREVIEW_ID` with the same port and instance ID.
+On `STALE_PREVIEW` or `PREVIEW_UNAVAILABLE`, read back and make a new
+proposal that preserves intervening edits. A timeout needs readback too.
+Unrelated controls remain editable. A preview does not lock the DAW or
+prevent a subsequently delivered automation point.
 
 After a manual gesture or ordinary write, let the host process audio before
 switching modes. A `Pending host edit` error leaves the entire batch untouched.
 Sleeping does not deliver queued input. Read the affected controls again and
-preview the revised batch. Later automation can still take ownership.
+preview the revised batch. If undo or redo returns `HOST_EDIT_PENDING`,
+resume audio processing, verify the state and retry explicitly.
 
 Undo and redo of a preset edit affect only controls changed in that step.
 `changed` reports cursor movement. Check `preserved` for any controls skipped

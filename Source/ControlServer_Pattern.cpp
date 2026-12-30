@@ -191,7 +191,23 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
                 // Read on the message thread as well: it costs nothing and makes
                 // "the pattern a client sees" the same object the editor paints,
                 // never a torn one.
-                if (! onMessageThread ([this, &b] { b = patternView (processor.notePattern()); }))
+                if (! onMessageThread ([this, &b] {
+                    const auto& p = processor.notePattern();
+                    b = patternView (p);
+                   #if ! ERRA_FX_ONLY
+                    // Summaries only. DEMO is not the editable PROJECT pattern.
+                    const auto host = processor.uiBpm();
+                    const auto bpm = host > 0. ? host : processor.internalBpm();
+                    auto& sources = b["performanceSources"];
+                    if (p.count > 0)
+                        sources["project"] = Json {{"notes", p.count}, {"cc1", p.wheel.count}, {"bpm", bpm},
+                            {"seconds", 60. * p.ticksToPpq (p.clampedLength()) / bpm}};
+                    if (const auto demo = processor.presetDemo())
+                        sources["demo"] = Json {{"notes", demo->pattern.count}, {"cc1", demo->modWheelCount},
+                            {"bpm", demo->bpm}, {"seconds", demo->seconds}};
+                    if (sources.is_null()) sources = Json::object();
+                   #endif
+                }))
                     return fail ("pattern read timed out");
             }
             return reply (b, envelope);

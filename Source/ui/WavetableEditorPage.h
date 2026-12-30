@@ -150,16 +150,12 @@ namespace osui
         // ---- engine -> screen ------------------------------------------------
         void syncFromEngine()
         {
-           #if JUCE_WINDOWS
             // This page covers the preset bar. Mirror its refusal in the name field.
-            const auto rejected = proc_.presetWriteRefusedAt();
-            const bool showNotice = rejected != 0 && juce::Time::getMillisecondCounter() - rejected < 3500;
-            if (showNotice != writeNotice_.isNotEmpty())
+            if (const auto notice = proc_.historyNotice(); notice != writeNotice_)
             {
-                writeNotice_ = showNotice ? proc_.presetWriteReason() : juce::String();
+                writeNotice_ = notice;
                 repaint (pillR_);
             }
-           #endif
             auto* table = proc_.engine().getWavetable (osc_);
 
             const auto* data = table != nullptr ? table->getAllData() : nullptr;

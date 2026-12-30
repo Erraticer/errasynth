@@ -848,7 +848,10 @@ class Client:
             # fall back to reading the sentence it sent.
             if reply.get("code") == "PATCH_BUSY":
                 message += ". Wait for the active operation to finish. Retry reads serially. Check current state before retrying a write."
-            raise ErraSynthError(message, reply.get("code") or classify(message))
+            error = ErraSynthError(message, reply.get("code") or classify(message))
+            if error.code == "STALE_PREVIEW" and isinstance(reply.get("conflicts"), list):
+                error.details = {"conflicts": reply["conflicts"], "applied": {}}
+            raise error
         return reply
 
     def raw(self, request: dict, timeout: float | None = None) -> dict:
@@ -1016,6 +1019,15 @@ class Client:
             error.details = details
             raise error
         return result
+
+    def apply_parameter_preview(self, preview_id: str) -> dict:
+        """Apply only the reviewed values held by this VST3 or standalone instrument."""
+        if (not isinstance(preview_id, str) or len(preview_id) != 32
+                or any(c not in "0123456789abcdef" for c in preview_id)):
+            raise ErraSynthError("Use the previewId from a valid preset edit preview.", "BAD_ARGUMENT")
+        if self.hello().get("capabilities", {}).get("applyParameterPreview") is not True:
+            raise ErraSynthError("Guarded preview unavailable. No controls written.", "UNSUPPORTED")
+        return self.call(cmd="applyParameterPreview", previewId=preview_id)
 
     def reset(self, name: str | None = None, prefix: str | None = None) -> int:
         req = {"cmd": "reset"}

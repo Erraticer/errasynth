@@ -1,6 +1,7 @@
 #pragma once
 #include "sound_engine.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <functional>
 
 namespace erra_analysis
 {
@@ -8,7 +9,8 @@ namespace erra_analysis
 template <typename Engine>
 bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
                  int note, float velocity, double& lastSecondsTime,
-                 juce::AudioBuffer<float>& out, juce::MidiBuffer* phrase = nullptr)
+                 juce::AudioBuffer<float>& out, juce::MidiBuffer* phrase = nullptr,
+                 const std::function<int (int, int)>& advanceRoll = {})
 {
     out.setSize (numChannels, wanted);
     out.clear();
@@ -71,7 +73,7 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
     }
 
     juce::MidiBuffer midi;
-    if (! phrase) midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
+    if (! phrase && ! advanceRoll) midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, note),
                                               juce::jlimit (0.0f, 1.0f, velocity)), 0);
 
     // Start the clock at zero: a free-running LFO would otherwise sit at a
@@ -89,9 +91,15 @@ bool renderNote (Engine* vital, double rate, int wanted, int numChannels,
             stop();
             return false;
         }
-        const int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
+        int numSamples = juce::jmin (wanted - offset, (int) vital::kMaxBufferSize);
+        if (advanceRoll)
+        {
+            const int end = advanceRoll (offset, offset + numSamples);
+            if (end <= offset || end > offset + numSamples) { stop(); return false; }
+            numSamples = end - offset;
+        }
         vital->getEngine()->correctToTime (lastSecondsTime);
-        vital->processMidi (phrase ? *phrase : midi, offset, offset + numSamples);
+        if (! advanceRoll) vital->processMidi (phrase ? *phrase : midi, offset, offset + numSamples);
         vital->processAudio (&out, numChannels, numSamples, offset);
         lastSecondsTime += numSamples * sampleTime;
         offset += numSamples;

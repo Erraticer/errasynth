@@ -71,6 +71,7 @@
 #include "Audio/NoteReport.h"
 #include "Audio/AuditionWav.h"
 #include "Audio/PhraseRender.h"
+#include "Audio/RollPhrase.h"
 #include "BridgeParameterEdit.h"
 #include <mutex>
 
@@ -422,7 +423,22 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
         erra_analysis::AnalysisSnapshot::RenderTempo tempo;
         double captureMs = 0;
         bool suspended = false, unavailable = false, missedCallback = false;
+        const bool useRoll = phrase && request.at ("phrase").count ("source");
+        std::unique_ptr<errasynth::NotePattern> project;
+        std::shared_ptr<const errasynth::PresetDemo> demo;
+        double projectBpm = 0;
         auto capture = [&] {
+            if (useRoll)
+            {
+                const auto& source = request.at ("phrase").at ("source");
+                if (source == "project")
+                {
+                    project = std::make_unique<errasynth::NotePattern> (processor.notePattern());
+                    const auto host = processor.uiBpm();
+                    projectBpm = host > 0. ? host : processor.internalBpm();
+                }
+                else if (source == "demo") demo = processor.presetDemo();
+            }
             if (audition || offer) sources = erra_analysis::sourceIds (processor.engine());
             if (warp) warpSource = processor.engine().getWavetableCreator (slot)->stateToJson();
             const juce::ScopedTryLock guard (processor.getCallbackLock());
@@ -487,7 +503,10 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
             if (phrase)
             {
                 erra_analysis::PhrasePlan plan;
-                const auto reason = plan.prepare (request.at ("phrase"), rate, channels, bpm);
+                erra_analysis::RollPhrase roll;
+                const auto reason = useRoll
+                    ? roll.prepare (plan, request.at ("phrase"), rate, channels, project.get(), projectBpm, demo.get())
+                    : plan.prepare (request.at ("phrase"), rate, channels, bpm);
                 if (! reason.empty()) return fail (reason, "BAD_ARGUMENT");
                 const bool patch = request.count ("patchTrial") != 0;
                 const bool trial = patch || request.count ("routeTrial");
@@ -507,10 +526,14 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     engine->getEngine()->setBpm ((float) plan.bpm);
                     double clock = 0;
                     const auto velocityMidi = plan.firstVelocity / 127.0f;
+                    size_t next = 0;
+                    std::function<int (int, int)> advance;
+                    if (useRoll)
+                        advance = [&] (int pos, int end) { return roll.advance (*engine->getEngine(), next, pos, end); };
                     if (! erra_analysis::renderNote (engine.get(), rate, juce::roundToInt (.5 * rate),
                             channels, plan.firstNote, velocityMidi, clock, buffer)
                         || ! erra_analysis::renderNote (engine.get(), rate, plan.frames, channels,
-                            plan.firstNote, velocityMidi, clock, buffer, &plan.events))
+                            plan.firstNote, velocityMidi, clock, buffer, &plan.events, advance))
                         return false;
                     for (int ch = 0; ch < channels; ++ch)
                         if (! std::all_of (buffer.getReadPointer (ch), buffer.getReadPointer (ch) + plan.frames,
@@ -587,6 +610,7 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     {"tailPeak", tail ? audio.getMagnitude (plan.lastOff, tail) : 0.0f},
                     {"endPeak", audio.getMagnitude (plan.frames - endWindow, endWindow)},
                     {"lufs", std::isfinite (lufs) ? Json (lufs) : Json (nullptr)}};
+                if (useRoll) result["performanceSource"] = roll.report;
                 // Full-mix windows, including concurrent voices and effect tails.
                 // Do not attribute a peak to a particular oscillator or note.
                 auto sections = [&] (const juce::AudioBuffer<float>& mix) {

@@ -279,6 +279,8 @@ public:
     bool importPreset (const juce::File&);     // dispatch on content, not extension
     // Editor and REAPER VST3 Agent loads call this immediately after a successful import.
     void notifyEditorPresetLoaded();
+    // One completed external parameter request, on the message thread.
+    void notifyBridgeParameterEdit();
     // Message-thread preset requests only. No bank, history or project mutation on refusal.
     bool rejectPresetDuringWrite();
     juce::uint32 presetWriteRefusedAt() const noexcept { return presetWriteRefusedAt_.load(); }
@@ -840,7 +842,19 @@ public:
     // They never publish automation points to the VST3 host.
     bool supportsPresetEdit() const noexcept;
     bool hostEditPending (const std::string& name) const;
-    std::string editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes);
+    // Per-control generations cover a turn away and back, including a host
+    // point which repeats the current value. A preset recall retires them too.
+    struct PresetStamp
+    {
+        unsigned edit, input;
+        bool operator== (const PresetStamp& other) const noexcept
+        {
+            return edit == other.edit && input == other.input;
+        }
+    };
+    PresetStamp presetStamp (const std::string& name) const;
+    std::string editPresetParameters (std::vector<errasynth_control::ParameterChange>& changes,
+                                      const std::function<bool()>& stillCurrent = {});
 
     // ---- undo / redo ----
     //  Snapshots, not diffs: an LFO shape, a modulation route, a swapped
@@ -878,6 +892,8 @@ public:
 
     bool undo (std::vector<std::string>* preserved = nullptr);
     bool redo (std::vector<std::string>* preserved = nullptr);
+    bool historyHostPending() const noexcept { return historyPendingAt_.load() != 0; }
+    juce::String historyNotice() const;
     bool undoFromEditor();
     bool redoFromEditor();
     bool canUndo() const { return undoHistory_.canUndo(); }
@@ -1563,7 +1579,9 @@ private:
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
-    bool applySnapshot (const osundo::Snapshot& state);
+    bool applySnapshot (const osundo::Snapshot& state, bool fromPreset, bool fromEditor);
+    bool rejectPendingHistory (bool forward);
+    std::atomic<juce::uint32> historyPendingAt_ { 0 };
     //  The rebuild setStateInformation() does, lifted out so the host's project
     //  load and an undo cannot drift apart. `modules` and `pattern` are only
     //  applied when they actually differ from what is in the engine now; `aiId`
@@ -1645,7 +1663,7 @@ private:
     unsigned presetInputEpoch (const std::string& name) const;
     bool writePresetControl (const std::string& name, float value, float& out);
     bool replayPresetEdit (const osundo::PresetStep& step, bool redo, std::vector<std::string>* preserved);
-    std::uint32_t commitPatternEdit (bool presetRecall = false);
+    std::uint32_t commitPatternEdit (bool presetRecall = false, bool soundChanged = false);
     void notifyHostStateChange();
     // The AI page's conversation and undo stack. Declared after the notes and
     // before the engine like everything else here, and touched only from the

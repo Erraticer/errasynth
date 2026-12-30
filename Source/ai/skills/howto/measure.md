@@ -13,12 +13,13 @@ Measure specific predictions. Only the player can judge preference in the mix.
 
 ## Continuous performance
 
-For a phrase, use measure with phrase.notes (MIDI note, velocity 1..127,
-start, length), units seconds or beats, optional bpm and tailSeconds.
-Use keepReference=true on A. Repeat the phrase with comparePhrase set to
-referenceId on B. Alternatively, use routeTrial with phrase to test one depth
-in isolation, without a reference. deltaLU measures loudness alone. Check sections and endPeak
-for tails. Isolated instrument only, excludes user rack.
+Use `measure` with `{"phrase":{"source":"project","tailSeconds":0.5}}` for
+the internal roll with swing and CC1, or source `demo` for the preset.
+Check performanceSource for ignored events. Excludes DAW and user rack.
+Or supply phrase.notes (MIDI note, velocity 1..127, start, length), seconds
+or beats, optional bpm and tailSeconds. Use keepReference=true on A, then
+comparePhrase=referenceId on B with the same phrase. routeTrial tests one
+depth without a reference. deltaLU measures level. Check sections and endPeak.
 
 For linked changes use patchTrial. Add offerPatch=true for A/B review in AI.
 Wait for the user. Never apply it yourself.
@@ -30,20 +31,16 @@ This briefly pauses audio. Allow at least 2 s for a more stable comparison.
 
 ## The numbers
 
-- `rmsDb` / `peakDb` - how loud. Compare with your earlier reading of the same
-  patch, never with a fixed target.
+- `rmsDb` / `peakDb` - compare level to the earlier patch.
 - `crest` - peak over rms: high is plucky, low is sustained or squashed.
 - `attackMs` - time to half of the loudest millisecond.
-- `centroidHz` - centre of gravity of the spectrum. Brighter or darker as one
-  number, and the one to quote.
+- `centroidHz` - spectral centre. Quote for brightness trends.
 - `bandwidthHz` - how far energy spreads around that centre.
 - `bandsDb` - eight bands, each as its share of the whole, in dB.
 - `sideToMidDb` / `correlation` - width. A mono patch has no side at all.
 - `zcr` - zero crossings per second: noise and high harmonics.
-- `fingerprint` - the numbers above, hashed. It answers "is this bit-identical",
-  which is usually no even when nothing audible changed: compare the numbers.
-- `silent` - read this first. A bypassed oscillator or a closed filter measures
-  as nothing, and nothing is not a quiet patch.
+- `fingerprint` - numeric hash. Compare metrics for audible differences.
+- `silent` - check first for bypassed oscillators or closed filters.
 - `settledMs` / `analysedMs` - the skipped start and the measured part, in ms.
 
 ## Reading bandsDb

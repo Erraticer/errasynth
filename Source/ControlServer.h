@@ -5,6 +5,7 @@
 #include <atomic>
 #include <array>
 #include <memory>
+#include <map>
 #include <functional>
 #include <string>
 #include <utility>
@@ -353,7 +354,9 @@ private:
     // ControlServer.cpp.
     juce::String handleIntrospect (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleRead (const nlohmann::json& request, const nlohmann::json& envelope);
-    juce::String handleWrite (const nlohmann::json& request, const nlohmann::json& envelope);
+    using DirectWrites = std::map<std::string, std::pair<float, float>>;
+    juce::String handleWrite (const nlohmann::json& request, const nlohmann::json& envelope,
+                              DirectWrites* direct = nullptr);
     juce::String handleMod (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handlePreset (const nlohmann::json& request, const nlohmann::json& envelope);
     juce::String handleAnalyze (const nlohmann::json& request, const nlohmann::json& envelope, LocalAudition*);
@@ -447,6 +450,9 @@ private:
     // Serialise bridge patch mutations with offline measurement, without
     // keeping editors out during a remote generation request.
     juce::CriticalSection patchCommandLock;
+    // Bounded, per-instance, message thread only. Excluded from saved state.
+    struct ParameterPreview;
+    std::vector<std::shared_ptr<ParameterPreview>> parameterPreviews;
     // Protected by patchCommandLock. Only recipes, never PCM or live pointers.
     nlohmann::json pendingAudition;
 

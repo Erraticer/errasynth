@@ -97,7 +97,7 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 {"dryRun":true,"strict":true,"values":{"env_1_attack":{"ms":3},"lfo_1_sync":0,"lfo_1_frequency":{"hz":2},"filter_1_cutoff":{"hz":900},"volume":{"db":-6}}}
 ~~~
 
-- 预演只读。以 valid 为准，检查 changes、errors 和空的 applied。无效请求仍可能显示其他字段的预期变化。确认后去掉 dryRun，保留 strict=true 提交。预演不会锁定工程，另一位编辑者修改后请再次检查。
+- 预演只读。以 valid 为准，检查 changes、errors 和空的 applied。无效请求仍可能显示其他字段的预期变化。使用普通严格写入前先重新核对参数。接着修改已有音色时，优先使用下文的预览编号。
 - 数字仍为原始值。get_parameter 单项和 list_parameters 带值查询返回 physical。包络时间支持 ms 或 s，主音量用 db，滤波截止和均衡中心频率用 hz。物理量对象只允许一个数值字段，混合批次整批校验。单项也可以用 set_parameters 提交。
 - LFO 自由速率用 hz，freeRateActive 为 false 时该值未生效。切换到自由速率需明确指定 sync=0。保留节拍同步时读取对应 sync 和 tempo 的 currentLabel，按枚举标签设置。
 - 内置 Agent 用 set_many 的 values 和 dryRun，默认整批校验。源码 CLI 可用 setmany --dry-run env_1_attack=3ms volume=-6db，确认后改用 --strict。预演范围仅为参数，未包含波表替换、接线和效果器机架变更。
@@ -108,9 +108,28 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 {"presetEdit":true,"values":{"filter_1_cutoff":63,"env_1_attack":{"ms":8}}}
 ```
 
-这种写法不发送自动化点。需要把参数变化写给宿主时，用原来的写法。旧版本、独立版、FX 和离线草稿没有此选项，不要自动改用普通写入。源码 CLI 对应 `setmany --preset-edit`。
+这种写法不发送自动化点。需要把参数变化写给宿主时，用原来的写法。独立乐器也可按能力使用，FX 和离线草稿没有此选项。不支持时请勿自动改用普通写入。源码 CLI 对应 `setmany --preset-edit`。
 
-刚在界面上调过轮子或用普通方式改过参数，请先让宿主处理一段音频。看到 `Pending host edit` 时，这批修改没有写入。等几秒不能替代音频处理。恢复处理后用 `get_parameter` 核对，重新预演，再决定是否继续。宿主通用参数列表可能仍显示旧值，迟到的自动化点仍会生效。
+### 接着调已有音色
+
+使用 Bridge 1.15 及以上时，先确认工具列表有 `apply_parameter_preview`，目标乐器支持 `applyParameterPreview`。将 `list_instances` 返回的 `editTarget` 原样代入。要带着乐句对比，先看 `get_status` 的 `performanceSources` 和 `rollPhrase` 能力。下面是给 `set_parameters` 的一组预览参数。
+
+```json
+{
+  "instance": "<editTarget>",
+  "dryRun": true,
+  "presetEdit": true,
+  "values": {"filter_1_cutoff":{"hz":1100},"env_1_release":{"ms":380}},
+  "audition": {"source":"demo","tailSeconds":0.5}
+}
+```
+
+- `demo` 用预设乐句，`project` 用 ErraSynth 内置钢琴窗。给 `audition` 加上指向已有目录的绝对路径 `wavDir` 可导出本地对照音频，默认只返回测量结果。去掉整个 `audition` 就只预览参数。
+- 试听适用于 1 到 8 个发生变化的连续参数。一次演奏含休止和 CC1，最多 128 个音符，含尾音最多 30 秒。独立渲染不含宿主轨道、宿主效果器或用户模块。检查 `performanceSource` 中被忽略的事件，勿把读数当成听感结论。
+- 预览后核对 `valid`、`changes`、`errors`。如果用户只想试听，到这里结束。获准应用后按 `next.tool` 和 `next.arguments` 调用原实例，只传目标和 `previewId`。每个实例保留最近 8 份预览，每份有效 5 分钟，只能应用一次。
+- 遇到 `STALE_PREVIEW` 或 `PREVIEW_UNAVAILABLE`，保留用户新调整的部分，读回后重新预览。超时也先读回。不要直接重发旧数值。内置 Agent 用 `set_many` 的 `dryRun` 和 `presetEdit` 取得编号，另用 `measure` 的 `phrase.source` 选择乐句。
+
+刚在界面上调过轮子或用普通方式改过参数，请先让宿主处理一段音频。看到 `Pending host edit` 时，这批修改没有写入。撤销或重做返回 `HOST_EDIT_PENDING` 时也请恢复音频处理，用 `get_parameter` 核对后主动重试。等待几秒不会处理宿主积压的输入。宿主通用参数列表可能仍显示旧值，迟到的自动化点仍会生效。
 
 撤销或重做这一批只会动本批实际修改的参数。宿主随后接管的参数会保留，即使它发回相同的数值。`changed` 表示历史位置已移动，`preserved` 列出跳过的参数。比如只改滤波器 1，宿主随后改了滤波器 2，撤销本批会保留滤波器 2。另存音色前先读回确认。
 

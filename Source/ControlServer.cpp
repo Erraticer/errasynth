@@ -1445,6 +1445,13 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (request.count ("expectedInstanceId") && request.at ("expectedInstanceId") != instanceId().toStdString())
         return fail ("instance changed; copy a new prompt from the intended synth");
 
+    if (request.count ("previewId") && cmd != "applyParameterPreview")
+        return fail ("use applyParameterPreview with previewId only", "BAD_ARGUMENT");
+    // A misplaced preview option must never turn an intended read into a write.
+    if (request.count ("dryRun") || request.count ("dry_run") || request.count ("audition")
+        || (request.count ("presetEdit") && cmd != "previewParameters"))
+        return fail ("use previewParameters for a read-only parameter preview", "BAD_ARGUMENT");
+
     //  The five commands that can take seconds - one renders and suspends audio
     //  for the duration, one waits on a remote service for up to 320 s, one runs
     //  a model, and export/render are the first one under another name - take
@@ -1489,7 +1496,7 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
                           ? request["action"].get<std::string>() : std::string();
     const bool patch = cmd == "modules" || cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
         || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "setPresetParameters"
-        || cmd == "previewParameters" || cmd == "reset" || cmd == "mod"
+        || cmd == "previewParameters" || cmd == "applyParameterPreview" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")
         || (cmd == "library" && action.find ("wavetable_") == 0);
@@ -1499,6 +1506,24 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
 
     if (auto r = handleIntrospect (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleRead       (request, envelope); r.isNotEmpty()) return r;
+    // Only ordinary socket edits. Keep local tools, previews and presetEdit
+    // on their existing paths. Resolve the owning project before replying.
+    if (client.socket && processor.wrapperType == juce::AudioProcessor::wrapperType_VST3 && processor.supportsPresetEdit()
+        && (cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "reset"))
+    {
+        juce::String result;
+        if (! onMessageThread ([&] {
+            DirectWrites writes;
+            result = handleWrite (request, envelope, &writes);
+            for (const auto& change : writes)
+                if (change.second.first != change.second.second)
+                {
+                    processor.notifyBridgeParameterEdit();
+                    break;
+                }
+        })) return fail ("parameter edit did not complete; read back before retrying");
+        return result;
+    }
     if (auto r = handleWrite      (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handleMod        (request, envelope); r.isNotEmpty()) return r;
     if (auto r = handlePreset     (request, envelope); r.isNotEmpty()) return r;

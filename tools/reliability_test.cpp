@@ -1,4 +1,6 @@
 #include "PluginProcessor.h"
+#include "ControlServer.h"
+#include "Audio/RollPhrase.h"
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -49,6 +51,127 @@ bool harmonicTailTest()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        // PROJECT timing must match the roll, including swing, wheel points,
+        // the unplayed end of a bar and the explicitly requested release tail.
+        using namespace erra_analysis;
+        errasynth::NotePattern p;
+        p.length = 384;
+        p.swing = .5f;
+        p.count = 1;
+        p.notes[0] = {24, 64, .75f, 24};
+        CHECK (p.wheel.add (0, 0) && p.wheel.add (960, 127));
+        PhrasePlan plan;
+        RollPhrase roll;
+        auto prepare = [&] (PhraseJson spec) { return roll.prepare (plan, spec, 48000, 2, &p, 120, nullptr); };
+        const PhraseJson project {{"source", "project"}, {"tailSeconds", .5}};
+        CHECK (! prepare (PhraseJson::object()).empty());
+        CHECK (! prepare ({{"source", "demo"}}).empty());
+        CHECK (! prepare ({{"source", "project"}, {"notes", PhraseJson::array()}}).empty());
+        CHECK (prepare (project).empty());
+        CHECK (plan.frames == 120000 && plan.lastOff == 13500 && plan.firstNote == 64 && plan.firstVelocity == 95);
+        CHECK (roll.events.size() == 4 && roll.events[0].status == 176 && roll.events[1].frame == 7500
+               && roll.events[2].frame == 13500 && roll.events[3].frame == 24000 && roll.events[3].value == 127);
+        CHECK (roll.report.at ("cc1") == 2 && roll.report.at ("swingTicks") == 6);
+        p.notes[1] = p.notes[0];
+        p.count = 2;
+        CHECK (! prepare (project).empty());
+        p.count = 1;
+        CHECK (prepare (project).empty() && roll.events.size() == 4);
+        std::puts ("PASS PROJECT isolated performance: swing, CC1, velocity, rest, tail, invalid input and reuse");
+    }
+    {
+        using P = juce::AudioProcessor;
+        using Json = nlohmann::json;
+        P::setTypeOfNextNewPlugin (P::wrapperType_VST3);
+        auto p = std::make_unique<ErraSynthAudioProcessor>();
+        P::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+        p->setRateAndBufferSizeDetails (48000, 128);
+        p->prepareToPlay (48000, 128);
+        ControlServer server (*p);
+        const auto send = [&] (const Json& request) {
+            return Json::parse (server.dispatchLocal (juce::String (request.dump())).toStdString());
+        };
+        const std::string x = "filter_1_cutoff", y = "filter_2_cutoff";
+        const auto read = [&] (const std::string& key) { return p->engine().getControls().at (key)->value(); };
+        const auto oldX = read (x), oldY = read (y);
+        const Json preview {{"cmd", "previewParameters"}, {"presetEdit", true}, {"values", {{x, 63}, {y, 85}}}};
+        CHECK (send ({{"cmd", "set"}, {"name", x}, {"value", 44}, {"dryRun", true}}).at ("code") == "BAD_ARGUMENT");
+        CHECK (send ({{"cmd", "reset"}, {"name", y}, {"audition", {}}}).at ("code") == "BAD_ARGUMENT");
+        CHECK (send ({{"cmd", "setManyStrict"}, {"values", {{x, 44}}}, {"presetEdit", true}}).at ("code") == "BAD_ARGUMENT");
+        const auto first = send (preview);
+        CHECK (first.at ("valid") && first.at ("applied").empty() && first.at ("expiresInSeconds") == 300);
+        CHECK (read (x) == oldX && read (y) == oldY);
+        Json apply {{"cmd", "applyParameterPreview"}, {"previewId", first.at ("previewId")}};
+        CHECK (send ({{"cmd", "applyParameterPreview"}, {"previewId", first.at ("previewId")}, {"values", {{x, 42}}}}).at ("code") == "BAD_ARGUMENT");
+        CHECK (p->setControlValue (x, 40));
+        const auto stale = send (apply);
+        CHECK (stale.at ("code") == "STALE_PREVIEW" && stale.at ("applied").empty());
+        CHECK (read (x) == 40 && read (y) == oldY);
+        CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
+        apply["previewId"] = send (preview).at ("previewId");
+        CHECK (send (apply).at ("ok") == true && read (x) == 63 && read (y) == 85);
+        CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
+        CHECK (p->undo() && read (x) == 40 && read (y) == oldY);
+        std::puts ("PASS guarded preview: no eager writes, no replacement payload, conflict rollback, one use and grouped undo");
+    }
+    {
+        struct Watch final : juce::AudioProcessorListener
+        {
+            int points = 0, dirty = 0, programs = 0;
+            void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override { ++points; }
+            void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override
+            {
+                dirty += d.nonParameterStateChanged;
+                programs += d.programChanged;
+            }
+        } watch;
+        using P = juce::AudioProcessor;
+        auto make = [] {
+            P::setTypeOfNextNewPlugin (P::wrapperType_VST3);
+            auto p = std::make_unique<ErraSynthAudioProcessor>();
+            P::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+            p->setRateAndBufferSizeDetails (48000, 128);
+            p->prepareToPlay (48000, 128);
+            return p;
+        };
+        auto a = make(), b = make();
+        const std::string x = "filter_1_cutoff", y = "filter_2_cutoff";
+        a->addListener (&watch);
+        const auto read = [&] (const std::string& name) { return a->engine().getControls().at (name)->value(); };
+        const auto before = read (x), oldY = read (y);
+        auto& input = a->engine().hostInputs;
+        const auto index = a->findBridge (x)->getParameterIndex();
+        // Mark the same ticket as a successful VST3 performEdit, on the
+        // message thread. The native host suite exercises the actual callback.
+        CHECK (before != 63 && a->setControlValue (x, 63));
+        input.sent (index);
+        const auto epoch = a->previewEditEpoch();
+        const auto depth = a->undoDepth(), position = a->undoPosition();
+        CHECK (! a->undoFromEditor() && a->historyHostPending() && a->historyNotice().isNotEmpty());
+        CHECK (read (x) == 63 && read (y) == oldY && a->previewEditEpoch() == epoch);
+        CHECK (a->undoDepth() == depth && a->undoPosition() == position);
+        CHECK (! watch.dirty && ! watch.programs && ! watch.points);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (320);
+        const auto stableDepth = a->undoDepth(), stablePosition = a->undoPosition();
+        const auto points = watch.points, dirty = watch.dirty;
+        juce::MemoryBlock left, right;
+        a->getStateInformation (left);
+        CHECK (! a->undo() && ! a->undoFromEditor());
+        a->getStateInformation (right);
+        CHECK (left == right && a->undoDepth() == stableDepth && a->undoPosition() == stablePosition);
+        CHECK (watch.points == points && watch.dirty == dirty && ! watch.programs && a->previewEditEpoch() == epoch);
+        CHECK (b->setControlValue (x, 77) && b->undoFromEditor() && ! b->historyHostPending());
+        CHECK (read (x) == 63 && a->setControlValue (y, 70));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        CHECK (a->undoFromEditor() && read (x) == 63 && read (y) == oldY);
+        CHECK (! a->undoFromEditor() && read (x) == 63);
+        input.endInput (input.beginInput());
+        CHECK (a->undoFromEditor() && read (x) == before && ! a->historyHostPending());
+        CHECK (a->redo() && read (x) == 63 && read (y) == oldY);
+        a->removeListener (&watch);
+        std::printf ("PASS pending history: unsettled and settled, saved bytes %zu, notifications, second instance, Y-only snapshot, retry\n", left.getSize());
+    }
     {
         struct Watch final : juce::AudioProcessorListener
         {

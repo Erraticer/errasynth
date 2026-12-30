@@ -41,15 +41,21 @@ def check(folder):
         if request["cmd"] == "hello":
             probes.append(port)
             return dict(info)
-        assert request["cmd"] in ("set", "setManyStrict", "modules", "setPresetParameters", "previewParameters"), request
+        assert request["cmd"] in ("set", "setManyStrict", "modules", "setPresetParameters",
+                                  "previewParameters", "applyParameterPreview"), request
         assert request.get("expectedInstanceId") == info["instanceId"] and info["instanceId"]
         commands.append(request["cmd"])
         if request["cmd"] == "previewParameters":
-            return dict(ok=True, valid=True, applied={}, changes={}, presetEdit=request.get("presetEdit",False))
+            reply = dict(ok=True, valid=True, applied={}, changes={}, presetEdit=request.get("presetEdit", False))
+            if reply["presetEdit"] and info["capabilities"].get("applyParameterPreview"):
+                reply["previewId"] = "ab" * 16
+            return reply
+        if request["cmd"] == "applyParameterPreview":
+            assert "values" not in request and request["previewId"] == "ab" * 16
         writes.append((port, info["instanceId"]))
         return dict(ok=True, name=request.get("name"), applied=request.get("values"), value=request.get("value"))
 
-    def rpc(name="set_parameters", **extra):
+    def rpc(name="set_parameters", /, **extra):
         args = {"values": {"osc_1_level": .42}, "strict": True} if name == "set_parameters" else {}
         responses.last = None
         mcp.handle({"id": 1, "jsonrpc": "2.0", "method": "tools/call",
@@ -146,6 +152,28 @@ def check(folder):
         preview = rpc(instance=target, presetEdit=True, dryRun=True)
         assert preview["valid"] and preview["presetEdit"] is True
         assert len(writes) == n and commands[-1] == "previewParameters"
+        assert "next" not in preview and "previewId" not in preview
+        apply = "apply_parameter_preview"
+        pid = "ab" * 16
+        refused(lambda: rpc(apply, instance=target, previewId=pid), "UNSUPPORTED")
+        refused(lambda: command("apply-preview", pid, *choice["cliArgs"]), "UNSUPPORTED")
+        live[b]["capabilities"]["applyParameterPreview"] = True
+        plan = rpc(instance=target, presetEdit=True, dryRun=True)
+        assert plan["next"] == {"tool": apply, "arguments": {"previewId": pid, "instance": target}}
+        assert len(writes) == n
+        refused(lambda: rpc(apply, instance=target, previewId="bad"), "BAD_ARGUMENT")
+        refused(lambda: rpc(apply, instance=target, previewId=pid, values={}), "BAD_ARGUMENT")
+        refused(lambda: rpc(instance=target, previewId=pid), "BAD_ARGUMENT")
+        refused(lambda: rpc(instance=target, audition={"source": "demo"}), "BAD_ARGUMENT")
+        refused(lambda: rpc("reset_parameters", instance=target, audition={}), "BAD_ARGUMENT")
+        for extra in ({"dryRun": True}, {"dry_run": True}, {"presetEdit": True}):
+            refused(lambda: rpc("set_parameter", instance=target, name="osc_1_level", value=.2, **extra), "BAD_ARGUMENT")
+        refused(lambda: rpc(instance=target, dryRun=True, presetEdit=True, audition={"source": "project"}), "UNSUPPORTED")
+        edited(lambda: rpc(apply, **plan["next"]["arguments"]), new)
+        edited(lambda: command("apply-preview", pid, *choice["cliArgs"]), new)
+        assert commands[-2:] == ["applyParameterPreview", "applyParameterPreview"]
+        live[b]["capabilities"].pop("applyParameterPreview")
+        print("PASS guarded preview targeting, no payload override or unsupported fallback")
         edited(lambda: rpc(instance=target, presetEdit=True), new)
         edited(lambda: command("setmany", "--preset-edit", "osc_1_level=.42", *choice["cliArgs"]), new)
         edited(lambda: rpc(instance=target), new)

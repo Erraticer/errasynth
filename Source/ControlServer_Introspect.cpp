@@ -83,9 +83,11 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
        #if ! ERRA_FX_ONLY
         b["capabilities"]["isolatedAnalysis"] = true;
         b["capabilities"]["presetEdit"] = processor.supportsPresetEdit();
+        b["capabilities"]["applyParameterPreview"] = processor.supportsPresetEdit();
         b["capabilities"]["waveAudition"] = true;
         b["capabilities"]["noteGrid"] = true;
         b["capabilities"]["phraseRender"] = true;
+        b["capabilities"]["rollPhrase"] = true;
         b["capabilities"]["routeTrial"] = true;
         b["capabilities"]["patchTrial"] = true;
         b["capabilities"]["offerPatch"] = true;
@@ -115,9 +117,10 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
-            Json{{"cmd", "previewParameters"}, {"args", "values{}"}, {"does", "strict parameter dry run, returns valid, changes and errors without editing or adding undo history"}},
+            Json{{"cmd", "previewParameters"}, {"args", "values{}, [presetEdit]"}, {"does", "strict dry run. With presetEdit on VST3 or standalone instruments, valid previews include a single-use previewId."}},
+            Json{{"cmd", "applyParameterPreview"}, {"args", "previewId"}, {"does", "apply that exact preset edit once on this instance. A changed target or required sync mode cancels the batch."}},
             Json{{"cmd", "setManyStrict"}, {"args", "values{}"}, {"does", "validate all names and ranges before writing a single undo group"}},
-            Json{{"cmd", "setPresetParameters"}, {"args", "values{}"}, {"does", "strict VST3 instrument edit without automation points. Check presetEdit and read back through the bridge."}},
+            Json{{"cmd", "setPresetParameters"}, {"args", "values{}"}, {"does", "strict instrument edit without automation points. Check presetEdit and read back through the bridge."}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
             Json{{"cmd", "reset"}, {"args", "name? | prefix?"}, {"does", "back to the parameter default"}},
             Json{{"cmd", "undo|redo"}, {"does", "step the editor's undo stack; a drag is one step, a preset switch is one step, and the whole state (LFO shapes, routes, module rack) comes back with it"}},

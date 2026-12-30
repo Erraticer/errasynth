@@ -148,7 +148,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("pairs", nargs="+")
     p.add_argument("--dry-run", action="store_true", help="preview changes only. Use NAME=3ms, 2hz, -6db or 0.3s")
     p.add_argument("--strict", action="store_true", help="require strictBatch, validate all before writing")
-    p.add_argument("--preset-edit", action="store_true", help="VST3 instrument sound design, strict without automation points. Read back via get.")
+    p.add_argument("--preset-edit", action="store_true", help="VST3 or standalone instrument sound design, strict without automation points. Read back via get.")
+
+    p = sub.add_parser("apply-preview", parents=[common], help="apply a reviewed setmany --dry-run --preset-edit on the same VST3 or standalone instrument")
+    p.add_argument("preview_id", help="single-use previewId, valid up to five minutes")
 
     p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
     p.add_argument("action", nargs="?", default="list", choices=["list", "load", "set", "move", "remove", "measure"])
@@ -455,6 +458,8 @@ def main(argv=None) -> int:
                 guide["batch"] = "setmany --strict NAME=VALUE ..."
             if caps.get("presetEdit"):
                 guide["presetEdit"] = "Use setmany --preset-edit for sound design with processing stopped. Read back via get."
+            if caps.get("applyParameterPreview"):
+                guide["preview"] = "Use setmany --dry-run --preset-edit, review changes, then apply-preview PREVIEW_ID on this instance."
             if caps.get("moduleMeasure"):
                 guide["moduleMeasure"] = "modules measure --module-id ID --input tone --port %d --instance-id ID" % client.port
             if caps.get("moduleRack"):
@@ -566,6 +571,10 @@ def main(argv=None) -> int:
                 emit(r, args.human, "error: " + r.get("error", "?"))
                 return 3
             emit(r, args.human, "%s = %s" % (r["name"], _fmt(r["value"])))
+
+        elif args.command == "apply-preview":
+            r = client.apply_parameter_preview(args.preview_id)
+            emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
 
         elif args.command == "setmany":
             values = {}

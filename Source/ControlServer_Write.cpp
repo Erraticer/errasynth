@@ -38,7 +38,39 @@
 
 using namespace errasynth_control;
 
-juce::String ControlServer::handleWrite (const Json& request, const Json& envelope)
+// Store the resolved numbers the user saw. Re-parsing a second request
+// could change a unit, a label, an alias or even the target set.
+struct ControlServer::ParameterPreview
+{
+    struct Read
+    {
+        std::string name;
+        float before;
+        ErraSynthAudioProcessor::PresetStamp stamp;
+    };
+    static constexpr int lifetimeSeconds = 300;
+    static constexpr size_t maxPlans = 8;
+    const std::string id = juce::Uuid().toString().toStdString();
+    const double expires = juce::Time::getMillisecondCounterHiRes() + 1000.0 * lifetimeSeconds;
+    std::vector<ParameterChange> changes;
+    std::vector<Read> reads;
+
+    std::vector<std::string> conflicts (ErraSynthAudioProcessor& p) const
+    {
+        std::vector<std::string> names;
+        const auto& controls = controlsOf (p);
+        for (const auto& r : reads)
+        {
+            const auto it = controls.find (r.name);
+            if (it == controls.end() || ! it->second || it->second->value() != r.before
+                || p.hostEditPending (r.name) || ! (p.presetStamp (r.name) == r.stamp))
+                names.push_back (r.name);
+        }
+        return names;
+    }
+};
+
+juce::String ControlServer::handleWrite (const Json& request, const Json& envelope, DirectWrites* direct)
 {
     const std::string cmd = request.value ("cmd", std::string());
 
@@ -54,13 +86,14 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
 
         // The editor and its settle timer own the history on the message
         // thread. Move the cursor and read its result in one dispatch.
-        bool moved = false, writing = false;
+        bool moved = false, writing = false, pending = false;
         Json out;
         if (! onMessageThread ([&] {
             std::vector<std::string> preserved;
             moved = wantUndo ? processor.undo (&preserved) : wantRedo ? processor.redo (&preserved) : false;
             if (moved && ! preserved.empty()) out["preserved"] = preserved;
             writing = ! moved && (wantUndo || wantRedo) && processor.presetWriteRefusedAt() != 0;
+            pending = ! moved && (wantUndo || wantRedo) && processor.historyHostPending();
             out["changed"]  = moved;
             out["canUndo"]  = processor.canUndo();
             out["canRedo"]  = processor.canRedo();
@@ -78,6 +111,13 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             out["error"] = processor.presetWriteReason().toStdString();
             return reply (out, envelope);
         }
+        if (pending)
+        {
+            out["ok"] = false;
+            out["code"] = "HOST_EDIT_PENDING";
+            out["error"] = "Pending host edit. Resume audio processing, read back, then retry. History unchanged.";
+            return reply (out, envelope);
+        }
         if (! moved)
             return fail (wantUndo ? "nothing to undo" : "nothing to redo");
 
@@ -85,6 +125,20 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
     }
 
     // ---- writes ----
+    // Compare the first observed value with the final applied value per key.
+    // This includes partial successes, duplicate aliases and strict rollback.
+    const auto write = [&] (const std::string& key, float target, float& out)
+    {
+        if (! direct) return writeControl (processor, key, target, out);
+        const auto& controls = controlsOf (processor);
+        const auto it = controls.find (key);
+        if (it == controls.end() || ! it->second) return false;
+        const float before = it->second->value();
+        auto& values = direct->try_emplace (key, before, before).first->second;
+        if (! writeControl (processor, key, target, out)) return false;
+        values.second = out;
+        return true;
+    };
     if (cmd == "set")
     {
         const juce::String asked = juce::String (request.value ("name", std::string()));
@@ -151,7 +205,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             return fail ("missing 'value'");
 
         float applied = 0.0f;
-        if (! writeControl (processor, name, value, applied))
+        if (! write (name, value, applied))
             return fail ("could not write " + juce::String (name));
 
         Json b;
@@ -171,6 +225,64 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         return reply (b, envelope);
     }
 
+    if (cmd == "applyParameterPreview")
+    {
+        if (! processor.supportsPresetEdit())
+            return fail ("guarded preset edits require a VST3 or standalone instrument", "UNSUPPORTED");
+        for (auto it = request.begin(); it != request.end(); ++it)
+            if (it.key() != "cmd" && it.key() != "previewId" && it.key() != "token"
+                && it.key() != "expectedInstanceId" && it.key() != "id")
+                return fail ("pass previewId only. Do not resend values.", "BAD_ARGUMENT");
+        if (! request.count ("previewId") || ! request["previewId"].is_string()
+            || request["previewId"].get_ref<const std::string&>().size() != 32)
+            return fail ("expected a previewId from previewParameters", "BAD_ARGUMENT");
+
+        const auto id = request["previewId"].get<std::string>();
+        Json out {{"ok", false}, {"applied", Json::object()}, {"presetEdit", true}};
+        if (! onMessageThread ([&] {
+            const auto it = std::find_if (parameterPreviews.begin(), parameterPreviews.end(),
+                [&] (const auto& preview) { return preview->id == id; });
+            if (it == parameterPreviews.end() || juce::Time::getMillisecondCounterHiRes() >= (*it)->expires)
+            {
+                if (it != parameterPreviews.end()) parameterPreviews.erase (it);
+                out["code"] = "PREVIEW_UNAVAILABLE";
+                out["error"] = "Preview unavailable on this instance. Read back before making a new preview.";
+                return;
+            }
+
+            const auto plan = *it;
+            parameterPreviews.erase (it);
+            if (processor.rejectPresetDuringWrite())
+            {
+                out["code"] = "AUTOMATION_WRITING";
+                out["error"] = "Stop writing automation, then read back and make a new preview.";
+                return;
+            }
+            std::vector<std::string> conflicts;
+            const auto failure = processor.editPresetParameters (plan->changes, [&] {
+                conflicts = plan->conflicts (processor);
+                return conflicts.empty();
+            });
+            if (! conflicts.empty())
+            {
+                out["code"] = "STALE_PREVIEW";
+                out["conflicts"] = conflicts;
+                out["error"] = "No controls written. Changed or pending: "
+                    + Json (conflicts).dump() + ". Keep the user's edits. Read back and make a new preview.";
+                return;
+            }
+            if (! failure.empty())
+            {
+                out["error"] = failure;
+                return;
+            }
+            out["ok"] = true;
+            for (const auto& change : plan->changes)
+                out["applied"][change.name] = change.actual;
+        })) return fail ("preview application not confirmed. Read back before retrying.");
+        return reply (out, envelope);
+    }
+
     // A separate verb makes preview fail closed even on older servers.
     const bool preview = cmd == "previewParameters";
     if (preview && request.count ("presetEdit") && ! request["presetEdit"].is_boolean())
@@ -179,21 +291,20 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
     if (cmd == "setMany" || cmd == "setManyStrict" || presetEdit || preview)
     {
         if (presetEdit && ! processor.supportsPresetEdit())
-            return fail ("setPresetParameters requires a VST3 instrument");
+            return fail ("setPresetParameters requires a VST3 or standalone instrument", "UNSUPPORTED");
         Json applied = Json::object();
         Json appliedHz = Json::object();
         Json errors = Json::array();
 
         // A distinct command prevents an older server silently ignoring strict mode.
         const bool strict = preview || presetEdit || cmd == "setManyStrict";
-        if (request.count ("dryRun") || request.count ("dry_run"))
-            return fail ("use the previewParameters command for a dry run");
         if (strict && (! request.count ("values") || ! request["values"].is_object()
                        || request["values"].empty() || request.count ("pairs")))
             return fail (cmd + " needs a nonempty values object only");
         std::map<std::string, float> pending;
         std::set<std::string> explicitRates;
         Json proposed = Json::object();
+        const auto plan = preview && presetEdit ? std::make_shared<ParameterPreview>() : nullptr;
 
         auto one = [&] (const juce::String& askedName, const Json& v)
         {
@@ -278,7 +389,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 return;
             }
             float out = 0.0f;
-            if (! writeControl (processor, name, value, out))
+            if (! write (name, value, out))
                 errors.push_back ((juce::String ("could not write ") + askedName).toStdString());
             else
             {
@@ -333,7 +444,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                         errors.push_back ("unavailable control: " + kv.first);
                     else
                     {
-                        if (preview && presetEdit && processor.hostEditPending (kv.first))
+                        if (plan && processor.hostEditPending (kv.first))
                             errors.push_back ("Pending host edit for " + kv.first
                                 + ". Let the host process audio and read back before editing.");
                         if (explicitRates.count (kv.first))
@@ -341,6 +452,9 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                             const auto key = rateSyncKey (kv.first);
                             const auto sync = controls.find (key);
                             const auto next = pending.find (key);
+                            // A frequency in Hz also reads the free/synced mode.
+                            if (plan && next == pending.end())
+                                plan->reads.push_back ({key, 0.0f, processor.presetStamp (key)});
                             const bool free = next != pending.end() ? next->second == 0.0f
                                 : sync != controls.end() && sync->second && sync->second->value() == 0.0f;
                             if (! free)
@@ -349,7 +463,14 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                                 continue;
                             }
                         }
+                        if (plan)
+                            plan->reads.push_back ({kv.first, 0, processor.presetStamp (kv.first)});
                         const float before = it->second->value();
+                        if (plan)
+                        {
+                            plan->reads.back().before = before;
+                            plan->changes.push_back ({kv.first, before, kv.second, 0});
+                        }
                         if (preview)
                         {
                             Json diff {{"before", before}, {"after", kv.second}};
@@ -365,6 +486,17 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                             changes.push_back ({kv.first, before, kv.second, 0});
                     }
                 }
+                if (plan && errors.empty())
+                {
+                    for (const auto& name : plan->conflicts (processor))
+                        errors.push_back ("changed or pending during preview: " + name);
+                    if (errors.empty())
+                    {
+                        if (parameterPreviews.size() >= ParameterPreview::maxPlans)
+                            parameterPreviews.erase (parameterPreviews.begin());
+                        parameterPreviews.push_back (plan);
+                    }
+                }
                 if (preview || ! errors.empty()) return;
                 if (presetEdit)
                 {
@@ -372,10 +504,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                     failure = processor.editPresetParameters (changes);
                 }
                 else
-                    failure = editParameters (processor, changes,
-                        [&] (const std::string& key, float value, float& out) {
-                            return writeControl (processor, key, value, out);
-                        });
+                    failure = editParameters (processor, changes, write);
                 if (failure.empty())
                     for (const auto& item : changes)
                         applied[item.name] = item.actual;
@@ -395,6 +524,11 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             b["dryRun"] = true;
             b["valid"] = errors.empty();
             b["changes"] = proposed;
+            if (plan && errors.empty())
+            {
+                b["previewId"] = plan->id;
+                b["expiresInSeconds"] = ParameterPreview::lifetimeSeconds;
+            }
         }
         if (! errors.empty()) b["errors"] = errors;
         return reply (b, envelope);
@@ -429,7 +563,7 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 continue;
 
             float out = 0.0f;
-            if (writeControl (processor, c.first, d->default_value, out))
+            if (write (c.first, d->default_value, out))
                 ++count;
         }
 

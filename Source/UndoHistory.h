@@ -181,6 +181,12 @@ public:
         return &states_[cursor_];
     }
 
+    const Snapshot* adjacent (bool forward) const
+    {
+        if (forward) return canRedo() ? &states_[cursor_ + 1] : nullptr;
+        return canUndo() ? &states_[cursor_ - 1] : nullptr;
+    }
+
     const Snapshot* current() const
     {
         return states_.empty() ? nullptr : &states_[cursor_];

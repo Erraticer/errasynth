@@ -1059,7 +1059,7 @@ static void testStreamingDecoder()
 static void testUndoSnapshots()
 {
     // ---- which tools need a snapshot --------------------------------------
-    const char* mutates[] = { "set", "set_many", "reset", "mod_connect",
+    const char* mutates[] = { "set", "set_many", "apply_parameter_preview", "reset", "mod_connect",
                               "mod_disconnect", "mod_set", "mod_curve", "lfo_shape",
                               "preset_load", "import_preset",
                               "pattern_set", "pattern_clear", "pattern_load",
@@ -1894,7 +1894,7 @@ static void testLoadSkillWiring()
 
     // And the shape of the guarantee, so a future tool cannot be added to
     // toolMutates() by accident: everything it accepts is checked here.
-    const char* const mutating[] = { "set", "set_many", "reset", "mod_connect",
+    const char* const mutating[] = { "set", "set_many", "apply_parameter_preview", "reset", "mod_connect",
                                      "mod_disconnect", "mod_set", "mod_curve", "lfo_shape",
                                      "preset_load", "import_preset",
                                      "pattern_set", "pattern_clear", "pattern_load",

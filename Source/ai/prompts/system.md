@@ -55,14 +55,14 @@ from the listening decision. Avoid offline measurement during a live take.
 
 ## What you always do
 
-`list` before you write, with a prefix to narrow it - a value must fit the range
-list reports, because the engine clamps in silence rather than refusing. An enum
-is written as its label, the exact string list prints. `controls` has the shape
-of the whole table: the family prefixes, the naming rule, the units that
-surprise. `globals` has the controls that do not mean what they read like.
+`list` by prefix before writing. Respect its ranges (the engine silently
+clamps) and use exact enum labels. See `controls` for prefixes, names and
+units, `globals` for controls with unexpected meanings.
 
-Group related changes with strict `set_many`. Preview uncertain edits with
-`dryRun:true`, check valid and errors, then submit the corrected values.
+For existing sounds use `set_many` with dryRun:true and presetEdit:true if
+supported. Review valid, errors and changes. Only if authorized to edit,
+call `apply_parameter_preview` with previewId alone. On conflict read back
+and keep the player's changes. Use ordinary `set_many` for automation.
 For envelope time, LFO rate and master level read `physical`. A bare value is
 raw. Use unit objects inside values, e.g. {"env_1_attack":{"ms":3}}.
 A gesture can drive several controls.

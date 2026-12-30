@@ -120,6 +120,19 @@ def add_feedback(comparison, goals, before, after):
     comparison["audition"] = "Measurements only. Audition matched A/B audio for taste or style. No audio was heard."
 
 
+def audition_edit(client, changes, options):
+    """Use the exact raw values from the strict preview, including unit conversions."""
+    rows = [{"name": name, "from": row["before"], "value": row["after"]}
+            for name, row in changes.items() if row["after"] != row["before"]]
+    if not 1 <= len(rows) <= 8:
+        raise ErraSynthError("Audition requires 1..8 changed continuous controls.", "BAD_ARGUMENT")
+    request = {"phrase": {k: v for k, v in options.items() if k != "wavDir"},
+               "patchTrial": {"parameters": rows}}
+    if "wavDir" in options:
+        request["wavDir"] = options["wavDir"]
+    return render_phrase(client, request)
+
+
 def render_phrase(client, args):
     """One isolated performance. Only the engine holds the optional A clip."""
     if "offerPatch" in args and ("patchTrial" not in args or type(args["offerPatch"]) is not bool):
@@ -138,6 +151,12 @@ def render_phrase(client, args):
     info = client.hello()
     if not info.get("capabilities", {}).get("phraseRender") or not info.get("instanceId"):
         raise ErraSynthError("This instrument does not support phraseRender.", "UNSUPPORTED")
+    source = args["phrase"].get("source")
+    if "source" in args["phrase"]:
+        if source not in ("project", "demo") or args["phrase"].keys() - {"source", "tailSeconds"}:
+            raise ErraSynthError("Use source project or demo with optional tailSeconds only.", "BAD_ARGUMENT")
+        if info["capabilities"].get("rollPhrase") is not True:
+            raise ErraSynthError("This instrument does not support rollPhrase.", "UNSUPPORTED")
     if trial and not info["capabilities"].get(trial):
         raise ErraSynthError("This instrument does not support " + trial, "UNSUPPORTED")
     if "offerPatch" in args and not info["capabilities"].get("offerPatch"):
@@ -145,6 +164,11 @@ def render_phrase(client, args):
     request = {k: args[k] for k in ("phrase", "wavDir", "keepReference", "comparePhrase",
                                      "routeTrial", "patchTrial", "offerPatch") if k in args}
     reply = client.call(cmd="analyzeIsolated", timeout=120, **request)
+    if source:
+        perf = reply.get("performanceSource")
+        if (not isinstance(perf, dict) or perf.get("source") != source
+                or not perf.get("notes") or not perf.get("bodyFrames")):
+            raise ErraSynthError("Missing or mismatched performance source.", "PROTOCOL")
     if (reply.get("instanceId") != info["instanceId"] or reply.get("renderer") != "isolated"
             or reply.get("phrase") != args["phrase"] or reply.get("includesUserRack") is not False
             or reply.get("warmupDiscarded") is not True or not reply.get("frames")

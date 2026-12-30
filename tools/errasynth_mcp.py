@@ -89,7 +89,7 @@ import agent_draft as draft  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.14.0"
+SERVER_VERSION = "1.15.0"
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -434,8 +434,13 @@ def _read_patch(client, caps, info, design=False):
     if effect:
         info["oscillators"] = []
     else:
+        def pattern_summary():
+            pattern = client.pattern_get()
+            if caps.get("rollPhrase") and isinstance(pattern.get("performanceSources"), dict):
+                info["performanceSources"] = pattern["performanceSources"]
+            return pattern.get("count")
         reads.extend([("oscillators", lambda: client.oscillator_status(caps)),
-                      ("patternNotes", lambda: client.pattern_get().get("count"))])
+                      ("patternNotes", pattern_summary)])
     if effect or (design and caps.get("effectChain")):
         reads.append(("effectChain", lambda: client.readout("effect_chain_order").get("effectChain")))
     for key, read in reads:
@@ -553,7 +558,7 @@ def _first_patch(client, hello):
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
                  "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "parameterPreview", "physicalUnits", "isolatedAnalysis", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
-    for key in ("oscillators", "effectChain", "presetEdit"):
+    for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "rollPhrase"):
         if key in caps:
             patch["capabilities"][key] = caps[key]
     _read_patch(client, caps, patch)
@@ -577,14 +582,18 @@ def _first_patch(client, hello):
         steps.append("wavetable search rank=bright|dark|moving, then load by returned path into oscillator 1..3.")
     if caps.get("waveFrame"):
         steps.append("wave_frame get then preview. Use returned revision for set and read back.")
-    if caps.get("parameterPreview"):
+    if caps.get("applyParameterPreview"):
+        steps.append("For edits to an existing sound, set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview on the same instance with previewId only. On conflict keep the user's edits and read back.")
+        if caps.get("rollPhrase"):
+            steps.append('For A/B on the instrument piano roll add audition={"source":"project"} or {"source":"demo"} to this preview. Optional wavDir writes audio. No host timeline or user rack.')
+    elif caps.get("parameterPreview"):
         steps.append("Preview set_parameters with dryRun=true. Check valid and changes before strict=true.")
     if caps.get("strictBatch"):
         steps.append("set_parameters strict=true validates the entire batch before writing.")
     else:
         steps.append("Legacy parameter batches can partially apply. Read back before retrying.")
     if caps.get("presetEdit"):
-        steps.append("For stopped VST3 sound design use set_parameters presetEdit=true throughout. No automation points. Read back via get_parameter.")
+        steps.append("Use set_parameters presetEdit=true throughout sound design. No automation points. For VST3, process pending host edits first. Read back via get_parameter.")
     steps.append("analyze_preset isolated=true repeats=3 excludes the user rack. Add trackChanges=true for edit diffs. Pass the intact report as compareTo after editing." if caps.get("isolatedAnalysis")
                  else "Read settings first. Offline analysis may interrupt playback.")
     if caps.get("waveRecipe"):
@@ -654,8 +663,8 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
-                                           "waveAudition", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
+                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "applyParameterPreview", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                           "waveAudition", "noteGrid", "phraseRender", "rollPhrase", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
                 "target": "port:%d" % item.port,
                 "editTarget": osx.edit_target(item.port, hello.get("instanceId"))}
         if hello.get("code") == "TOO_MANY_CLIENTS":
@@ -784,8 +793,12 @@ def tool_get_status(args: dict) -> str:
     if caps.get("strictBatch"):
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("presetEdit"):
-        info["guide"]["presetEdit"] = "For stopped VST3 sound design use set_parameters presetEdit=true throughout. Read via get_parameter. Host automation can override."
-    if caps.get("parameterPreview"):
+        info["guide"]["presetEdit"] = "Use set_parameters presetEdit=true throughout sound design. Read via get_parameter. Host automation can override."
+    if caps.get("applyParameterPreview"):
+        info["guide"]["preview"] = "For existing sounds use set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview with the same editTarget and previewId. If stale, preserve manual edits and read back."
+        if caps.get("rollPhrase"):
+            info["guide"]["editAudition"] = "Add audition with source project or demo to this preview for isolated A/B. Use wavDir for audio. Host automation is visible only after delivery, so process pending edits first."
+    elif caps.get("parameterPreview"):
         info["guide"]["preview"] = "Use set_parameters dryRun=true for before/after. Check valid and errors."
     if caps.get("physicalUnits"):
         info["guide"]["physical"] = "Read physical for units. value/min/max/default are raw. Write unit objects via set_parameters."
@@ -882,13 +895,36 @@ def tool_set_parameters(args: dict) -> str:
     values = _require(args, "values")
     if not isinstance(values, dict):
         raise osx.ErraSynthError("'values' must be an object of name -> value", "BAD_ARGUMENT")
-    if set(args) - {"values", "strict", "dryRun", "presetEdit", "instance"}:
+    if set(args) - {"values", "strict", "dryRun", "presetEdit", "instance", "audition"}:
         raise osx.ErraSynthError("Unexpected argument. Use dryRun=true to preview.", "BAD_ARGUMENT")
+    if "audition" in args:
+        options = args["audition"]
+        if (args.get("dryRun") is not True or args.get("presetEdit") is not True
+                or not isinstance(options, dict) or options.keys() - {"source", "wavDir", "tailSeconds"}
+                or options.get("source") not in ("project", "demo")):
+            raise osx.ErraSynthError("Audition requires dryRun=true, presetEdit=true and source project or demo.", "BAD_ARGUMENT")
+        caps = client.hello().get("capabilities", {})
+        if not all(caps.get(k) is True for k in ("rollPhrase", "applyParameterPreview", "patchTrial", "phraseRender")):
+            raise osx.ErraSynthError("This instance cannot audition an edit. No controls written.", "UNSUPPORTED")
     if "dryRun" in args or "presetEdit" in args:
         result = client.batch_reply(values, strict=args.get("strict", False), dry_run=args.get("dryRun", False),
                                     preset_edit=args.get("presetEdit", False))
+        if args.get("dryRun") and result.get("valid") and "audition" in args:
+            if not result.get("previewId"):
+                raise osx.ErraSynthError("Missing previewId. No controls written.", "PROTOCOL")
+            result["audition"] = feedback.audition_edit(client, result["changes"], options)
+        if args.get("dryRun") and result.get("valid") and result.get("previewId"):
+            apply_args = {"previewId": result["previewId"],
+                          "instance": osx.edit_target(client.port, client.expected_instance_id)}
+            result["next"] = {"tool": "apply_parameter_preview", "arguments": apply_args}
         return _as_text(result if args.get("dryRun") else result["applied"])
     return _as_text(client.set_many(values, strict=args.get("strict", False)))
+
+
+def tool_apply_parameter_preview(args: dict) -> str:
+    if set(args) - {"previewId", "instance"}:
+        raise osx.ErraSynthError("Pass previewId only on the original instance.", "BAD_ARGUMENT")
+    return _as_text(get_client().apply_parameter_preview(_require(args, "previewId")))
 
 
 def tool_reset_parameters(args: dict) -> str:
@@ -1531,8 +1567,8 @@ def tool_draft_preset(args: dict) -> str:
         _check_edit_fields(name, payload)
         if name == "set_parameters" and payload.setdefault("strict", True) is not True:
             bad("Draft parameter batches are strict")
-        if name == "set_parameters" and "presetEdit" in payload:
-            bad("Omit presetEdit on an isolated draft")
+        if name == "set_parameters" and ("presetEdit" in payload or "audition" in payload):
+            bad("Omit presetEdit and audition on an isolated draft")
         if name == "wavetable" and (payload.get("action", "status") not in ("generate", "status")
                                     or "wavDir" in payload or "path" in payload):
             bad("Draft wavetable supports status and generate. Use wave_frame for edits.")
@@ -1606,6 +1642,7 @@ def run_draft(argv):
             if argv[1] == "set_parameters":
                 properties.pop("strict", None)
                 properties.pop("presetEdit", None)
+                properties.pop("audition", None)
             print(json.dumps(dict(schema, properties=properties), ensure_ascii=False))
             return 0
         if argv == ["--stdin"]:
@@ -1784,6 +1821,10 @@ def tool_listen(args: dict) -> str:
 
 def _check_edit_fields(name, args):
     """Reject ambiguous edit targets before either frontend dispatches them."""
+    if "dry_run" in args or (name != "set_parameters" and {"dryRun", "presetEdit", "audition"}.intersection(args)):
+        raise osx.ErraSynthError("Use set_parameters with dryRun=true to preview.", "BAD_ARGUMENT")
+    if "previewId" in args and name != "apply_parameter_preview":
+        raise osx.ErraSynthError("Use apply_parameter_preview with previewId only.", "BAD_ARGUMENT")
     if name == "save_preset" and "name" in args:
         raise osx.ErraSynthError("Use path with the preset filename. Omit name.", "BAD_ARGUMENT")
     if name == "set_modulation" and "index" in args:
@@ -1921,8 +1962,15 @@ TOOLS = [
             "properties": {
                 "dryRun": {"type": "boolean", "default": False,
                            "description": "Requires parameterPreview. Strict read-only check. Review valid, errors and changes."},
+                "audition": {
+                    "type": "object", "additionalProperties": False, "required": ["source"],
+                    "description": "Add only to a dryRun=true presetEdit=true preview for isolated A/B of 1..8 changed continuous knobs. One pass of the instrument PROJECT or preset DEMO. No DAW timeline, track FX or user rack. wavDir explicitly requests local WAVs.",
+                    "properties": {
+                        "source": {"type": "string", "enum": ["project", "demo"]},
+                        "tailSeconds": {"type": "number", "minimum": 0, "maximum": 15, "default": 1},
+                        "wavDir": {"type": "string", "description": "Existing folder for A/B WAVs and matched pair when measurable."}}},
                 "presetEdit": {"type": "boolean", "default": False,
-                               "description": "Requires presetEdit. Strict VST3 instrument edit without automation points. Use throughout a stopped session. If a host edit is pending, let the host process audio and read back before retrying. Host displays may lag."},
+                               "description": "Requires presetEdit. Strict instrument edit without automation points. Add dryRun=true for a previewId if applyParameterPreview is available. For pending host edits process audio, then read back. Host displays may lag."},
                 "strict": {"type": "boolean", "default": False,
                            "description": "0.4.8+: validate every control and range before any write, then group undo. Use JSON numbers, booleans or known labels. Older plugins reject this command."},
                 "values": {"type": "object", "description": "object of control name -> value"},
@@ -1931,6 +1979,19 @@ TOOLS = [
             "additionalProperties": False,
         },
         "handler": tool_set_parameters,
+    },
+    {
+        "name": "apply_parameter_preview",
+        "description": "Apply a reviewed set_parameters preview (dryRun=true, presetEdit=true) once on the same instrument. No values to resend. If stale, keep user edits and read back before re-planning. Never retry as a direct write.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "previewId": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Single-use ID. Last 8 previews per instance, 5 minutes."},
+            },
+            "required": ["previewId"],
+            "additionalProperties": False,
+        },
+        "handler": tool_apply_parameter_preview,
     },
     {
         "name": "reset_parameters",
@@ -2087,9 +2148,11 @@ TOOLS = [
                 "path": {"type": "string",
                          "description": "import this preset first; omit to measure whatever is "
                                         "already loaded"},
-                "phrase": {"type": "object", "additionalProperties": False, "required": ["notes"],
-                           "description": "phraseRender only. Continuous isolated playback, built-in FX, no user rack. 0.05..30s including tail. Combine with wavDir and one of keepReference, comparePhrase, routeTrial or patchTrial. No overlapping same pitch.",
+                "phrase": {"type": "object", "additionalProperties": False,
+                           "oneOf": [{"required": ["notes"]}, {"required": ["source"]}],
+                           "description": "Continuous isolated playback with built-in FX, no user rack. 0.05..30s including tail. Use explicit notes or with rollPhrase use source project or demo plus optional tailSeconds only. PROJECT is internal to ErraSynth. Supports wavDir and one trial.",
                            "properties": {
+                               "source": {"type": "string", "enum": ["project", "demo"]},
                                "units": {"type": "string", "enum": ["seconds", "beats"], "default": "seconds"},
                                "bpm": {"type": "number", "minimum": 20, "maximum": 300},
                                "tailSeconds": {"type": "number", "minimum": 0, "maximum": 15, "default": 1},
@@ -2787,7 +2850,7 @@ for _tool in TOOLS:
 # the catalogue, not permissions. The independent hearing gate always applies.
 SOUND_TOOLS = (
     "list_instances", "get_status", "wavetable", "wave_frame", "lfo_shape", "list_parameters", "get_parameter", "readout",
-    "set_parameters", "list_modulation_connections", "connect_modulation", "set_modulation",
+    "set_parameters", "apply_parameter_preview", "list_modulation_connections", "connect_modulation", "set_modulation",
     "disconnect_modulation", "play_note", "all_notes_off", "analyze_preset", "export_result", "listen", "performance", "modules",
     "save_preset", "import_preset", "pattern", "undo", "watch",
 )
@@ -2795,7 +2858,7 @@ SOUND_TOOLS = (
 
 # MCP may serve instruments and FX simultaneously. Only narrow the tool list
 # for a pinned Bridge session. Validate instrument actions on the selected client.
-INSTRUMENT_TOOLS = frozenset(("wave_frame", "play_note", "all_notes_off", "pattern",
+INSTRUMENT_TOOLS = frozenset(("wave_frame", "play_note", "all_notes_off", "pattern", "apply_parameter_preview",
                               "analyze_preset", "export_result", "listen"))
 
 
@@ -2818,7 +2881,10 @@ def _session_tool(name, effect):
     }
     schema = tool["inputSchema"]
     props = dict(schema["properties"])
-    if name == "wavetable":
+    if name == "set_parameters":
+        props.pop("presetEdit", None)
+        props.pop("audition", None)
+    elif name == "wavetable":
         props = {k: props[k] for k in ("library", "query", "rank", "path", "offset", "limit", "instance")}
         props["action"] = {"type": "string", "enum": ["search"], "default": "search"}
         props["path"] = {"type": "string", "description": "Search folder"}
@@ -3214,8 +3280,10 @@ def run_session(argv):
                 payload = {}
             else:
                 raise ValueError("supply TOOL --stdin or TOOL --file PATH with a JSON object")
-            if not isinstance(payload, dict) or payload.get("instance", spec) != spec:
+            if not isinstance(payload, dict) or payload.get("instance", spec) not in (spec, osx.edit_target(client.port, expected)):
                 raise ValueError("expected an object for the current instance")
+            if "instance" in payload:
+                payload["instance"] = spec
             tool = _session_tool(name, effect)
             if effect and name == "wavetable" and payload.setdefault("action", "search") != "search":
                 raise osx.ErraSynthError("FX supports wavetable search only", "UNSUPPORTED")

@@ -4571,9 +4571,14 @@ private:
         for (const auto& t : tools_)
         {
             const auto name = t["function"].value ("name", std::string());
+            if (name == "apply_parameter_preview" && ! processor_.supportsPresetEdit()) continue;
             if (waveTurn_ ? WaveProposal::allowedTool (name)
                           : (name != "wave_compare" && (audition || ! isAuditionTool (name))))
+            {
                 kept.push_back (t);
+                if (name == "set_many" && ! processor_.supportsPresetEdit())
+                    kept.back()["function"]["parameters"]["properties"].erase ("presetEdit");
+            }
         }
 
         return kept;
@@ -4622,8 +4627,15 @@ private:
                   "lfo_1_frequency {hz:2} with lfo_1_sync=0, filter_1_cutoff {hz:900}, volume {db:-6}.",
                   Json { { "values", { { "type", "object" },
                                        { "description", "map of parameter name to value" } } },
-                         { "dryRun", { { "type", "boolean" }, { "default", false } } } },
+                         { "dryRun", { { "type", "boolean" }, { "default", false } } },
+                         { "presetEdit", { { "type", "boolean" }, { "default", false },
+                             { "description", "For revising an existing patch use with dryRun=true. Review changes, then use apply_parameter_preview. Host automation may arrive after preview." } } } },
                   Json { "values" }),
+            tool ("apply_parameter_preview", "Apply the exact reviewed set_many preview once without automation points. "
+                  "If stale, keep the user's edits and read back. Never retry with a direct write. "
+                  "If you offered an A/B for user review, wait for the user.",
+                  Json { { "previewId", pStr ("From a valid dryRun=true presetEdit=true preview, within 5 minutes") } },
+                  Json { "previewId" }),
             tool ("reset", "Return controls to their default.",
                   Json { { "name", pStr ("one parameter") }, { "prefix", pStr ("or a prefix") } }),
             tool ("mod_list", "List the modulation matrix: source -> destination, amount, slot.",
@@ -4734,7 +4746,7 @@ private:
                              "measure once per idea, and compare fingerprints to tell "
                              "'nothing moved' from 'moved a little'.",
                   Json { { "phrase", { { "type", "object" },
-                                { "description", "Isolated instrument only. Instead of note/seconds/velocity use notes array of {note,velocity (1..127),start,length}, units seconds or beats, optional bpm and tailSeconds. 30s total. Built-in FX only." } } },
+                                { "description", "Use {source:project} for the instrument's PROJECT or {source:demo} for its preset DEMO. Alternatively use notes [{note,velocity (1..127),start,length}], units seconds or beats, optional bpm. 30s total including tailSeconds. Isolated instrument and built-in FX only." } } },
                          { "offerPatch", { { "type", "boolean" }, { "description",
                              "With phrase + patchTrial only. Offer matched A/B on the AI page. Wait for the user and do not write the proposed edits." } } },
                          { "patchTrial", { { "type", "object" },
@@ -5823,7 +5835,8 @@ private:
                 s << " (some sections keep their own)";
             return s;
         }
-        if (tool == "set_many" && hasKey (result, "applied") && result["applied"].is_object())
+        if ((tool == "set_many" || tool == "apply_parameter_preview")
+            && hasKey (result, "applied") && result["applied"].is_object())
         {
             if (hasKey (result, "errors") && ! result["errors"].empty())
                 return "未写入 · 请检查参数";
@@ -5915,6 +5928,11 @@ private:
 
     juce::String executeTool (const std::string& name, const Json& args)
     {
+        if (args.count ("previewId") && name != "apply_parameter_preview")
+            throw std::runtime_error ("Use apply_parameter_preview with previewId only.");
+        if (args.count ("dry_run") || args.count ("audition")
+            || (name != "set_many" && (args.count ("dryRun") || args.count ("presetEdit"))))
+            throw std::runtime_error ("Use set_many with dryRun=true to preview, or measure for a phrase.");
         // The toolsForRequest() filter is what keeps the model from asking; this
         // is what keeps a call from *arriving* anyway - a turn that was already
         // in flight when the switch was flipped still carries the four names, and
@@ -5989,11 +6007,22 @@ private:
         }
         else if (name == "set_many")
         {
-            if (! args.is_object() || ! args.count ("values") || args.size() != 1 + args.count ("dryRun")
-                || (args.count ("dryRun") && ! args.at ("dryRun").is_boolean()))
-                throw std::runtime_error ("set_many takes values and optional boolean dryRun");
+            if (! args.is_object() || ! args.count ("values")
+                || args.size() != 1 + args.count ("dryRun") + args.count ("presetEdit")
+                || (args.count ("dryRun") && ! args.at ("dryRun").is_boolean())
+                || (args.count ("presetEdit") && ! args.at ("presetEdit").is_boolean()))
+                throw std::runtime_error ("set_many takes values and optional boolean dryRun and presetEdit");
+            if (args.value ("presetEdit", false) && ! args.value ("dryRun", false))
+                throw std::runtime_error ("For presetEdit, first request dryRun=true then use apply_parameter_preview.");
             req = { { "cmd", args.value ("dryRun", false) ? "previewParameters" : "setManyStrict" },
                     { "values", args.at ("values") } };
+            if (args.value ("presetEdit", false)) req["presetEdit"] = true;
+        }
+        else if (name == "apply_parameter_preview")
+        {
+            if (! args.is_object() || args.size() != 1 || ! opt ("previewId"))
+                throw std::runtime_error ("Pass previewId only.");
+            req = { { "cmd", "applyParameterPreview" }, { "previewId", args.at ("previewId") } };
         }
         else if (name == "reset")
         {
