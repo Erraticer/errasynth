@@ -14,6 +14,7 @@
 #include "Audio/WaveFrameEdit.h"
 
 #include "Audio/AudioAnalyzer.h"
+#include "Audio/PhraseLevels.h"
 #include "sample_source.h"
 #include "sound_engine.h"
 #include "modulation_connection_processor.h"
@@ -1472,6 +1473,19 @@ int main()
         CHECK (tap.readInterleaved (cursor, 2, result, 16, lost) == 16);
         CHECK (lost == 21 && result[0] == l[21] && result[31] == l[36]);
         std::puts ("PASS two readers, wrap, format change, oversized block");
+    }
+    {
+        using erra_analysis::rawPhraseLevel;
+        CHECK (rawPhraseLevel (std::numeric_limits<float>::quiet_NaN()).is_null());
+        CHECK (rawPhraseLevel (std::numeric_limits<float>::infinity()).is_null());
+        CHECK (rawPhraseLevel (0).at ("samplePeakDbFS").is_null());
+        CHECK (! rawPhraseLevel (.5f).count ("suggestedCutDb"));
+        CHECK (rawPhraseLevel (.9f).at ("suggestedCutDb") == 1.1);
+        const auto full = rawPhraseLevel (1);
+        CHECK (full.at ("samplePeakDbFS") == 0 && full.at ("overFullScale") == false);
+        CHECK (full.at ("suggestedCutDb") == 2 && rawPhraseLevel (2).at ("suggestedCutDb") == 8.1);
+        CHECK (rawPhraseLevel (std::nextafter (1.f, 2.f)).at ("overFullScale") == true);
+        std::puts ("PASS raw phrase peaks and advisory headroom");
     }
     juce::AudioBuffer<float> signal (2, 48000);
     auto analyse = [&] { return juce::JSON::parse (erra_analysis::analysisToJson (signal, 48000, 1, 60, 1)); };

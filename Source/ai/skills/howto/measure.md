@@ -21,6 +21,9 @@ or beats, optional bpm and tailSeconds. Use keepReference=true on A, then
 comparePhrase=referenceId on B with the same phrase. routeTrial tests one
 depth without a reference. deltaLU measures level. Check sections and endPeak.
 
+Use rawLevels for pre-match sample peaks. overFullScale alone cannot prove
+clipping. suggestedCutDb is an optional reduction for 2 dB of headroom.
+
 For linked changes use patchTrial. Add offerPatch=true for A/B review in AI.
 Wait for the user. Never apply it yourself.
 

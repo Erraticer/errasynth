@@ -499,6 +499,8 @@ parameters 可含 1–8 个振荡器、滤波器、包络、LFO、宏或内置�
 3. wav 为本次原始音频。comparison.deltaLU 为 B 减 A 的原始响度差。matchedA 和 matchedB 均用固定增益衰减，目标取较安静者且不高于 −21 LUFS，留至少 2 dB 采样峰值余量。按 K 加权、400 ms 窗和双门限估算，复核差值超过 0.2 LU 时不输出配对文件。静音、低于门限或短于 400 ms 看 matchUnavailable。无法据此判断偏好。
 4. sections 逐秒列出整体混音的线性 peak 与 rms。tailPeak 是最后松键后的峰值，endPeak 是末 50 ms 的峰值。若仍明显有声，加长尾音并重新做两版。保留原始电平用于检查动态。隔离渲染包含内置效果，排除用户模块机架和宿主效果。
 
+若返回 rawLevels，按 reference（参考 A）、candidate（对比的 B）或 render（单次）查看匹配前的全段采样峰值 samplePeakDbFS，峰值为零时为 null。overFullScale 仅在峰值超过 0 dBFS 时为真，不能据此断言已削波。若距满刻度不足 2 dB，suggestedCutDb 给出达到 targetPeakDbFS 的建议降幅，向上取整到 0.1 dB，未自动应用。
+
 每次 1–128 个音符。note 为 0–127，velocity 为 1–127 的整数。start 非负，length 为正。units 默认 seconds，使用 beats 时以四分音符为一拍。速度默认跟随快照，可指定 20–300 BPM。支持和弦、不同音高重叠和同音衔接，拒绝同音交叠。尾音默认 1 秒，可设 0–15 秒。总长 0.05–30 秒，最多 576 万帧，支持 16–384 kHz 单声道或立体声。相位随机的音色建议重复测量。
 
 ### 0.4.10 多音区和力度检查

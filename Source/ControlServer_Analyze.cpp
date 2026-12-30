@@ -71,6 +71,7 @@
 #include "Audio/NoteReport.h"
 #include "Audio/AuditionWav.h"
 #include "Audio/PhraseRender.h"
+#include "Audio/PhraseLevels.h"
 #include "Audio/RollPhrase.h"
 #include "BridgeParameterEdit.h"
 #include <mutex>
@@ -610,6 +611,10 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     {"tailPeak", tail ? audio.getMagnitude (plan.lastOff, tail) : 0.0f},
                     {"endPeak", audio.getMagnitude (plan.frames - endWindow, endWindow)},
                     {"lufs", std::isfinite (lufs) ? Json (lufs) : Json (nullptr)}};
+                auto& levels = result["rawLevels"];
+                levels["targetPeakDbFS"] = -erra_analysis::phraseHeadroomDb;
+                if (comparing) levels["reference"] = erra_analysis::rawPhraseLevel (ref->peak);
+                levels[comparing ? "candidate" : keep ? "reference" : "render"] = erra_analysis::rawPhraseLevel (peak);
                 if (useRoll) result["performanceSource"] = roll.report;
                 // Full-mix windows, including concurrent voices and effect tails.
                 // Do not attribute a peak to a particular oscillator or note.
@@ -660,8 +665,8 @@ juce::String ControlServer::handleAnalyze (const Json& request, const Json& enve
                     // Only attenuate. Match to the quieter render, with at
                     // least 2 dB sample-peak headroom. No limiting or resampling.
                     const double target = std::min ({ref->lufs, lufs, -21.0,
-                        ref->lufs - 20.0 * std::log10 ((double) ref->peak) - 2.0,
-                        lufs - 20.0 * std::log10 ((double) peak) - 2.0});
+                        ref->lufs - 20.0 * std::log10 ((double) ref->peak) - erra_analysis::phraseHeadroomDb,
+                        lufs - 20.0 * std::log10 ((double) peak) - erra_analysis::phraseHeadroomDb});
                     result["comparison"] = {{"referenceLufs", ref->lufs}, {"deltaLU", lufs - ref->lufs},
                         {"targetLufs", target}, {"gainDbA", target - ref->lufs}, {"gainDbB", target - lufs}};
                     if (files || proposal)
