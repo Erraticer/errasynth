@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,20 @@ namespace errasynth_control
         std::string name;
         float before, target, actual;
     };
+
+    // Only a candidate for the existing whole-state check at undo settlement.
+    // A real tempo edit can be overwritten by the next host block, so compare
+    // the value at the write as well as the original request and readback.
+    inline bool unchangedForClockCheck (const ParameterChange& edit, float atWrite,
+                                        double bpmBefore, double bpmAfter)
+    {
+        if (edit.before != edit.target || atWrite != edit.target || edit.actual != edit.target)
+            return false;
+        if (edit.name != "beats_per_minute") return true;
+        // Vital stores beats per second, even though the control is named BPM.
+        return bpmBefore == bpmAfter && bpmBefore > 0 && std::isfinite (bpmBefore)
+            && edit.target == static_cast<float> (bpmBefore) / 60.0f;
+    }
 
     // Message thread. Host notifications already delivered cannot be recalled.
     template <class Write>

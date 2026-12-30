@@ -1275,7 +1275,7 @@ std::string ErraSynthAudioProcessor::editPresetParameters (std::vector<errasynth
 
     // Commit now, before any later host or editor changes can join this step.
     stopTimer();
-    undoCheckClock_.store (false);
+    undoCheckClock_.store (ClockCheck::none);
     auto state = snapshotNow();
     state.presetEdit = std::move (step);
     if (undoHistory_.commit (state)) notifyHostStateChange();
@@ -1336,10 +1336,23 @@ namespace
     struct UndoScope
     {
         explicit UndoScope (ErraSynthAudioProcessor& p) : proc (p) { proc.beginUndoGesture(); }
-        ~UndoScope() { proc.endUndoGesture(); }
+        ~UndoScope() { if (! settled) proc.endUndoGesture(); }
 
         ErraSynthAudioProcessor& proc;
+        bool settled = false;
     };
+
+   #if ! ERRA_FX_ONLY
+    // Watch just the synchronous write. A nested gesture or extra write before
+    // or after it invalidates the ticket. No pointer survives the calling scope.
+    struct TempoWrite
+    {
+        ErraSynthAudioProcessor* owner;
+        std::uint64_t entry;
+        std::optional<std::uint64_t> ticket;
+    };
+    thread_local TempoWrite* activeTempoWrite = nullptr;
+   #endif
 }
 
 struct ErraSynthAudioProcessor::ImportState
@@ -1369,7 +1382,15 @@ std::uint32_t ErraSynthAudioProcessor::importClock() const noexcept
    #endif
 }
 
-osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importComparison, bool checkClock)
+struct ErraSynthAudioProcessor::TempoProbe
+{
+    bool matchesPrior = false;
+    float readBack = 0;
+    juce::String atWrite;
+};
+
+osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importComparison, ClockCheck checkClock,
+                                                       TempoProbe* probe)
 {
     osundo::Snapshot state;
 
@@ -1403,16 +1424,38 @@ osundo::Snapshot ErraSynthAudioProcessor::snapshotNow (ImportState* importCompar
     if (tempo != settings.end() && tempo->is_number())
         state.capturedBps = tempo->get<float>();
 
+    // For an intentional tempo edit compare both endpoints to the previous
+    // entry, without normalising the real snapshots destined for history.
+    if (probe && state.capturedBps > 0)
+    {
+        const auto* prior = undoHistory_.current();
+        if (prior && prior->capturedBps > 0 && prior->sample == state.sample
+            && prior->modules == state.modules && prior->pattern == state.pattern)
+        {
+            const auto actual = *tempo;
+            *tempo = prior->capturedBps;
+            probe->matchesPrior = prior->engine == juce::String (engineState.dump());
+            if (probe->matchesPrior && probe->readBack > 0 && probe->readBack != state.capturedBps)
+            {
+                *tempo = probe->readBack;
+                probe->atWrite = juce::String (engineState.dump());
+            }
+            *tempo = actual;
+        }
+    }
+
     // At settlement only, test the existing snapshot with the preset tempo.
     // Keep ALL other bytes, including any late module or parameter changes.
     // A mismatch always gets its full real tempo back before we commit.
-    if (checkClock)
+    if (checkClock != ClockCheck::none)
     {
         const auto* prior = undoHistory_.current();
         const auto bpm = uiBpm();
         // Protect an existing redo branch even on a live rack or after the
-        // host stops audio. Without redo, restrict this to a prepared preset.
-        if (prior && (undoHistory_.canRedo() || (prior->fromPreset && audioPrepared() && ! isSuspended()))
+        // host stops audio. A verified repeat of the live clock also applies
+        // to a normal edit at the top of the stack with no redo branch.
+        if (prior && (checkClock == ClockCheck::repeatedTempo || undoHistory_.canRedo()
+                      || (prior->fromPreset && audioPrepared() && ! isSuspended()))
             && prior->capturedBps > 0 && bpm > 0 && std::isfinite (bpm)
             && state.capturedBps > 0 && state.capturedBps == static_cast<float> (bpm) / 60.0f
             && state.capturedBps != prior->capturedBps && prior->sample == state.sample
@@ -1662,12 +1705,55 @@ bool ErraSynthAudioProcessor::applyProjectState (std::string_view engine,
     return true;
 }
 
+// A verified single-tempo step never reloads the preset, modules, DEMO or
+// unrelated controls. In particular, a preceding targeted AI edit must keep
+// its own input generations when crossing this step in either direction.
+bool ErraSynthAudioProcessor::replayBridgeTempo (float target)
+{
+    const std::string name = "beats_per_minute";
+    if (! vital || ! (target > 0) || ! std::isfinite (target)) return false;
+    const auto& controls = vital->getControls();
+    const auto it = controls.find (name);
+    if (it == controls.end() || ! it->second) return false;
+    const auto deviceStopped = [&] {
+       #if JUCE_WINDOWS
+        return ! isNonRealtime() && juce::MessageManager::existsAndIsCurrentThread()
+            && reaperPresetHost3_.audioStopped && reaperPresetHost3_.audioStopped();
+       #else
+        return false;
+       #endif
+    };
+    const auto stopped = deviceStopped();
+    const auto prepared = audioPrepared();
+    const auto bpm = uiBpm();
+    const auto input = presetInputEpoch (name);
+    const auto resets = audioClockResets();
+    const auto samples = audioSampleClock();
+    const auto before = it->second->value();
+    if (before != target)
+    {
+        const juce::ScopedValueSetter<bool> applying (applyingUndoSnapshot_, true);
+        if (! applyControlValue (name, target, false)) return false;
+    }
+    // An active host can immediately take back the clock. A stopped REAPER
+    // may still report its last BPM even though the new value is persistent.
+    const auto actual = it->second->value();
+    const bool changed = before != actual && actual == target && std::isfinite (before)
+                      && input == presetInputEpoch (name) && prepared == audioPrepared()
+                      && bpm == uiBpm() && resets == audioClockResets() && samples == audioSampleClock()
+                      && (bpm <= 0 || (stopped && deviceStopped()));
+    settleAfterUndoApply();
+    commitPatternEdit (false, changed);
+    return true;
+}
+
 bool ErraSynthAudioProcessor::applySnapshot (const osundo::Snapshot& state, bool fromPreset, bool fromEditor)
 {
-    // Ordinary VST3 instrument history can change sound without changing the roll.
-    // The live state can already equal the target after a host edit. Compare the
-    // actual result, including protected Read lanes, not just the two stack entries.
-    const bool compare = wrapperType == wrapperType_VST3 && supportsPresetEdit() && ! fromPreset;
+    // Bridge history can also cross a real preset import. The editor already
+    // reports that via its existing program-change path. Compare the actual
+    // result for a REAPER Bridge recall, without replaying parameter gestures.
+    const bool compare = wrapperType == wrapperType_VST3 && supportsPresetEdit()
+                      && (! fromPreset || (! fromEditor && reaperPresetHost3_.mark));
     ImportState before;
     if (compare) before.patch = snapshotNow (&before);
     {
@@ -1757,11 +1843,117 @@ void ErraSynthAudioProcessor::endUndoGesture()
     armUndoCommit();
 }
 
-void ErraSynthAudioProcessor::noteUnchangedBridgeBatch()
+void ErraSynthAudioProcessor::noteUnchangedBridgeBatch (bool withTempo)
 {
     if (wrapperType == wrapperType_VST3 && supportsPresetEdit() && ! moduleEditBusy()
         && isTimerRunning() && ! undoAbsorbPending_)
-        undoCheckClock_.store (true);
+        undoCheckClock_.store (withTempo ? ClockCheck::repeatedTempo : ClockCheck::ordinary);
+}
+
+// The history entry can still say (cutoff 99, 126 BPM) after a host
+// block moves the actual engine to (99, 120). An intentional return to 126
+// must then get its own undo step, even though it equals the old entry.
+void ErraSynthAudioProcessor::editBridgeTempo (float before, float target, double bpm,
+                                             const std::function<bool()>& write)
+{
+    jassert (juce::MessageManager::existsAndIsCurrentThread());
+   #if ERRA_FX_ONLY
+    juce::ignoreUnused (before, target, bpm);
+    UndoScope scope (*this);
+    write();
+   #else
+    // Begin exactly as for any strict batch. This closes a previous verified
+    // same-value gesture, so its pending timer cannot disqualify this edit.
+    const bool eligible = canCheckBridgeClock() && ! undoAbsorbPending_ && ! dispatchingHostChanges_;
+    UndoScope scope (*this);
+    const auto ordinary = [&] { write(); };
+    const auto* prior = undoHistory_.current();
+    if (! eligible || wrapperType != wrapperType_VST3 || ! supportsPresetEdit() || ! vital || before == target
+        || ! prior || ! (bpm > 0) || ! std::isfinite (bpm) || uiBpm() != bpm
+        || (prior->capturedBps != before && static_cast<float> (bpm) / 60.0f != before)
+        || ! undoGestureActive_ || inPresetLoad || applyingUndoSnapshot_ || isTimerRunning() || undoAbsorbPending_
+        || dispatchingHostChanges_ || activeTempoWrite || isNonRealtime())
+        return ordinary();
+
+    // absorb() preserves the preceding step's identity and targeted lanes.
+    // Keep that exact identity throughout the write, including null.
+    const auto previousEdit = prior->presetEdit;
+    const auto& input = vital->hostInputs;
+    const auto inputTicket = input.beginInput();
+    const auto processed = input.processed.load (std::memory_order_acquire);
+    // A previous notification may legitimately wait until the device starts.
+    // Never consume it here. The existing barrier still owns undo and redo.
+    const auto backlogStable = [&] {
+        if (input.beginInput() != inputTicket || input.processed.load (std::memory_order_acquire) != processed)
+            return false;
+        if (inputTicket == processed) return true;
+       #if JUCE_WINDOWS
+        return reaperPresetHost3_.audioStopped && reaperPresetHost3_.audioStopped();
+       #else
+        return false;
+       #endif
+    };
+    const auto pending = [&] {
+        const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
+        return ! pendingHostNotifications.empty();
+    };
+    if (! backlogStable() || pending())
+        return ordinary();
+
+    const auto stamp = presetStamp ("beats_per_minute");
+    const auto position = undoHistory_.position();
+    const auto resets = audioClockResets();
+    const auto prepared = audioPrepared();
+    const auto stable = [&] {
+        return ! isTimerRunning() && ! undoAbsorbPending_ && ! applyingUndoSnapshot_ && ! inPresetLoad
+            && ! dispatchingHostChanges_ && ! isNonRealtime() && backlogStable()
+            && uiBpm() == bpm && audioClockResets() == resets && audioPrepared() == prepared
+            && undoHistory_.position() == position
+            && undoHistory_.current() && undoHistory_.current()->presetEdit == previousEdit;
+    };
+    const auto epoch = previewEditEpoch();
+    TempoProbe start;
+    const auto base = snapshotNow (nullptr, ClockCheck::none, &start);
+    if (! start.matchesPrior || base.capturedBps != before || ! stable() || ! undoGestureActive_
+        || previewEditEpoch() != epoch || ! (presetStamp ("beats_per_minute") == stamp) || pending())
+        return ordinary();
+
+    // Failure (including rollback) and any intervening input keep the normal
+    // gesture end. Never stop a timer that could belong to another edit.
+    TempoWrite watch { this, previewEditEpoch(), {} };
+    const auto lastTempo = hostTempoBlock_.load (std::memory_order_acquire);
+    {
+        const juce::ScopedValueSetter<TempoWrite*> watching (activeTempoWrite, &watch);
+        if (! write()) return;
+    }
+    const auto ours = [&] {
+        const auto now = presetStamp ("beats_per_minute");
+        return watch.ticket && *watch.ticket == previewEditEpoch() && stable() && undoGestureActive_
+            && now.input == stamp.input && now.edit == stamp.edit + 1;
+    };
+    if (! ours()) return;
+    TempoProbe end;
+    end.readBack = target; // the writer already verified the actual engine readback
+    auto after = snapshotNow (nullptr, ClockCheck::none, &end);
+    if (! end.matchesPrior || ! ours()) return;
+    if (after.capturedBps != target)
+    {
+        // The next block can restore the host tempo between readback and
+        // snapshot. Keep the observed edit in local history only when every
+        // other byte still matches. Never write it to the host a second time.
+        if (end.atWrite.isEmpty() || hostTempoBlock_.load (std::memory_order_acquire) <= lastTempo || after != base
+            || after.capturedBps != static_cast<float> (bpm) / 60.0f || ! ours()) return;
+        after.engine = std::move (end.atWrite);
+        after.capturedBps = target;
+    }
+
+    after.explicitTempo = true;
+    undoHistory_.absorb (base);
+    undoHistory_.commit (after);
+    undoGestureActive_ = false;
+    ++bankEpoch_;
+    scope.settled = true;
+   #endif
 }
 
 void ErraSynthAudioProcessor::commitUndoPoint()
@@ -1778,13 +1970,20 @@ void ErraSynthAudioProcessor::commitUndoPoint()
     //  commit() compares and drops an unchanged state, so calling this too often
     //  costs a string compare and never a bogus step. That is what lets the drag
     //  path and the timer path overlap without coordinating.
-    undoHistory_.commit (snapshotNow (nullptr, undoCheckClock_.exchange (false)));
+    undoHistory_.commit (snapshotNow (nullptr, undoCheckClock_.exchange (ClockCheck::none)));
 }
 
 void ErraSynthAudioProcessor::armUndoCommit()
 {
-    undoCheckClock_.store (false); // any later write owns the next settle
+    undoCheckClock_.store (ClockCheck::none); // any later write owns the next settle
+   #if ERRA_FX_ONLY
     ++bankEpoch_;
+   #else
+    const auto previous = bankEpoch_.fetch_add (1);
+    if (undoGestureActive_ && activeTempoWrite && activeTempoWrite->owner == this
+        && activeTempoWrite->entry == previous)
+        activeTempoWrite->ticket = previous + 1;
+   #endif
     //  A snapshot written back into the engine is not a new edit, and a preset
     //  load has its own commit point. A drag owns its step until mouseUp.
     if (applyingUndoSnapshot_ || undoGestureActive_ || inPresetLoad)
@@ -1822,7 +2021,7 @@ void ErraSynthAudioProcessor::absorbUndoTop()
 
 void ErraSynthAudioProcessor::settleAfterUndoApply()
 {
-    undoCheckClock_.store (false);
+    undoCheckClock_.store (ClockCheck::none);
     undoAbsorbPending_ = true;
     startTimer (kUndoSettleMilliseconds);
 }
@@ -1949,6 +2148,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string
     }
 
     const bool fromPreset = undoHistory_.current() && undoHistory_.current()->fromPreset;
+    const bool explicitTempo = undoHistory_.current() && undoHistory_.current()->explicitTempo;
     const auto step = undoHistory_.current() ? undoHistory_.current()->presetEdit : nullptr;
     auto* target = undoHistory_.undo();
     if (target == nullptr)
@@ -1965,7 +2165,7 @@ bool ErraSynthAudioProcessor::undoImpl (bool fromEditor, std::vector<std::string
     //  written would be a dangling pointer waiting to happen.
     const osundo::Snapshot state = *target;
 
-    if (! applySnapshot (state, fromPreset, fromEditor))
+    if (! (explicitTempo ? replayBridgeTempo (state.capturedBps) : applySnapshot (state, fromPreset, fromEditor)))
     {
         undoHistory_.redo();
         return false;
@@ -2008,7 +2208,7 @@ bool ErraSynthAudioProcessor::redoImpl (bool fromEditor, std::vector<std::string
 
     const osundo::Snapshot state = *target;
 
-    if (! applySnapshot (state, state.fromPreset, fromEditor))
+    if (! (state.explicitTempo ? replayBridgeTempo (state.capturedBps) : applySnapshot (state, state.fromPreset, fromEditor)))
     {
         undoHistory_.undo();
         return false;
@@ -3065,6 +3265,7 @@ void ErraSynthAudioProcessor::queueHostNotification (const std::string& name, fl
 void ErraSynthAudioProcessor::handleAsyncUpdate()
 {
     finishBankTrial();
+    const juce::ScopedValueSetter<bool> dispatch (dispatchingHostChanges_, true);
     decltype (pendingHostNotifications) pending;
     {
         const juce::SpinLock::ScopedLockType lock (hostNotifyLock);
@@ -3297,6 +3498,7 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //  offset starts at 0), so the counter has to start there too or the delay
     //  picture would keep a phase the engine has thrown away.
     audioSampleClock_.store (0, std::memory_order_relaxed);
+    hostTempoBlock_.store (0, std::memory_order_relaxed);
     ++audioClockResets_; // distinguish a new clock even if it has passed the old sample count
 
     //  The engine's MIDI layer keeps its own copy of the MPE flags, and both
@@ -5677,7 +5879,7 @@ void ErraSynthAudioProcessor::commitImportedPreset (const ImportState& original)
 {
     // Keep identity-based history, but do not dirty a project just because
     // reloading the same sound allocated a new sample bank.
-    undoCheckClock_.store (false);
+    undoCheckClock_.store (ClockCheck::none);
     const auto& before = original.patch;
     ImportState current;
     auto& after = current.patch;
@@ -5715,6 +5917,7 @@ void ErraSynthAudioProcessor::ReaperPresetHost3::setIHostApplication (Steinberg:
    #if JUCE_WINDOWS
     stepSafety = {};
     writingPreset = {};
+    audioStopped = {};
    #endif
    #if ERRA_FX_ONLY
     clockRouted = {};
@@ -5724,6 +5927,15 @@ void ErraSynthAudioProcessor::ReaperPresetHost3::setIHostApplication (Steinberg:
     if (app && app->queryInterface (erraReaper::IReaperHostApplication_iid, &raw) == Steinberg::kResultOk && raw)
     {
         auto host = Steinberg::owned (static_cast<erraReaper::IReaperHostApplication*> (raw));
+       #if ! ERRA_FX_ONLY
+        // REAPER can run audio with the transport stopped. A gap between
+        // process calls, or a missing host function, cannot prove shutdown.
+        audioStopped = [host]
+        {
+            auto running = reinterpret_cast<int (*) ()> (host->getReaperApi ("Audio_IsRunning"));
+            return running && host->getReaperParent (3) && running() == 0;
+        };
+       #endif
        #if ERRA_FX_ONLY
         clockRouted = [host]
         {
@@ -7953,7 +8165,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     //  (see audioSampleClock in the header). Added before the block is
     //  processed, because the head moves while it is being processed and the
     //  picture must not be a block behind.
-    audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
+    const auto blockStart = audioSampleClock_.fetch_add ((std::uint64_t) totalSamples, std::memory_order_relaxed);
 
     // host transport -> engine bpm / song position (tempo-synced LFOs and delays)
     bool hostPlaying = false;
@@ -7969,6 +8181,10 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             {
                 vital->getEngine()->setBpm ((vital::mono_float) *bpm);
                 uiBpm_.store (*bpm, std::memory_order_relaxed);
+                // getPosition() can span a message-thread edit. Publish the
+                // existing frame number after setBpm, never at callback entry.
+                if (totalSamples > 0 && wrapperType == wrapperType_VST3)
+                    hostTempoBlock_.store (blockStart + (std::uint64_t) totalSamples, std::memory_order_release);
                 if (position->getIsPlaying())
                 {
                     hostPlaying = true;
@@ -8848,7 +9064,7 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     //  actually is. The stack has nothing to offer across that boundary, which
     //  is why canUndo() is false right after a load.
     stopTimer();
-    undoCheckClock_.store (false);
+    undoCheckClock_.store (ClockCheck::none);
     undoAbsorbPending_ = false;
     undoHistory_.reset (snapshotNow());
 }

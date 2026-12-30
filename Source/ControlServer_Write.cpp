@@ -537,6 +537,8 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             std::string failure;
             bool writing = false;
             if (! onMessageThread ([&] {
+                const bool withTempo = direct && pending.count ("beats_per_minute") != 0;
+                const auto bpmBefore = withTempo ? processor.uiBpm() : 0.0;
                 auto& controls = controlsOf (processor);
                 std::vector<ParameterChange> changes;
                 for (const auto& kv : pending)
@@ -622,12 +624,33 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 else
                 {
                     const bool checkClock = direct && processor.canCheckBridgeClock();
-                    failure = editParameters (processor, changes, write);
-                    if (checkClock && failure.empty() && ! changes.empty()
-                        && std::all_of (changes.begin(), changes.end(), [] (const auto& c) {
-                            return c.before == c.target && c.actual == c.before && c.name != "beats_per_minute";
-                        }))
-                        processor.noteUnchangedBridgeBatch();
+                    if (checkClock && withTempo && changes.size() == 1
+                        && changes.front().before != changes.front().target)
+                    {
+                        const auto& c = changes.front();
+                        processor.editBridgeTempo (c.before, c.target, bpmBefore, [&] {
+                            failure = writeParameters (changes, write);
+                            const auto observed = direct->find (c.name);
+                            return failure.empty() && observed != direct->end()
+                                && observed->second.first == c.before && c.actual == c.target;
+                        });
+                    }
+                    else
+                    {
+                        failure = editParameters (processor, changes, write);
+                        if (checkClock && failure.empty() && ! changes.empty())
+                        {
+                            const auto bpmAfter = withTempo ? processor.uiBpm() : 0.0;
+                            const auto unchanged = [&] (const auto& c) {
+                                if (! withTempo) return c.before == c.target && c.actual == c.before;
+                                const auto observed = direct->find (c.name);
+                                return observed != direct->end()
+                                    && unchangedForClockCheck (c, observed->second.first, bpmBefore, bpmAfter);
+                            };
+                            if (std::all_of (changes.begin(), changes.end(), unchanged))
+                                processor.noteUnchangedBridgeBatch (withTempo);
+                        }
+                    }
                 }
                 if (failure.empty())
                     for (const auto& item : changes)

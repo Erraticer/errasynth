@@ -285,9 +285,11 @@ public:
     {
         // A new strict gesture settles the previous timer first. Only allow
         // chaining when it, too, was an unchanged bridge request.
-        return ! moduleEditBusy() && (! isTimerRunning() || undoCheckClock_.load());
+        return ! moduleEditBusy() && (! isTimerRunning() || undoCheckClock_.load() != ClockCheck::none);
     }
-    void noteUnchangedBridgeBatch();
+    void noteUnchangedBridgeBatch (bool withTempo);
+    // Runs a strict single-tempo write exactly once, inside its own gesture.
+    void editBridgeTempo (float before, float target, double bpm, const std::function<bool()>& write);
     // Message-thread preset requests only. No bank, history or project mutation on refusal.
     bool rejectPresetDuringWrite();
     juce::uint32 presetWriteRefusedAt() const noexcept { return presetWriteRefusedAt_.load(); }
@@ -1586,11 +1588,15 @@ private:
     //  same three getStateInformation() writes into a project, minus the AI
     //  session id - undoing a knob must not change which conversation is open.
     //  Not const: VitalEngine::stateToString() is not.
-    osundo::Snapshot snapshotNow (ImportState* importComparison = nullptr, bool checkClock = false);
+    struct TempoProbe;
+    enum class ClockCheck : unsigned char { none, ordinary, repeatedTempo };
+    osundo::Snapshot snapshotNow (ImportState* importComparison = nullptr, ClockCheck checkClock = ClockCheck::none,
+                                 TempoProbe* probe = nullptr);
     //  Write one snapshot back into the engine. Segment by segment: an undo of
     //  a knob must not tear down and re-instantiate the wasm rack, because that
     //  is the one expensive part of a restore.
     bool applySnapshot (const osundo::Snapshot& state, bool fromPreset, bool fromEditor);
+    bool replayBridgeTempo (float target);
     bool rejectPendingHistory (bool forward);
     std::atomic<juce::uint32> historyPendingAt_ { 0 };
     //  The rebuild setStateInformation() does, lifted out so the host's project
@@ -1702,7 +1708,7 @@ private:
     //  settling its own values, which the settle timer measures. While it is set
     //  the commit path writes into the current entry instead of pushing one.
     bool undoAbsorbPending_ = false;
-    std::atomic<bool> undoCheckClock_ { false }; // only the armed, unchanged strict batch
+    std::atomic<ClockCheck> undoCheckClock_ { ClockCheck::none }; // only the armed, unchanged strict batch
     // The position the sequencer was clocked at last block - the grid's
     // playhead. See sequencerPpq() for why uiPpq() cannot serve.
     std::atomic<double> seqPpq_ { 0.0 };
@@ -1758,6 +1764,8 @@ private:
     // The delay picture's clock. See audioSampleClock(). Reset in prepareToPlay,
     // which is also where the engine rebuilds its ring buffers.
     std::atomic<std::uint64_t> audioSampleClock_ { 0 };
+    // Last positive block that actually supplied a tempo to this instrument.
+    std::atomic<std::uint64_t> hostTempoBlock_ { 0 };
     std::atomic<unsigned> audioClockResets_ { 0 };
 
     ValueBridge* bypassParameter = nullptr;
@@ -1765,6 +1773,7 @@ private:
 
     std::unique_ptr<ControlServer> controlServer;
     juce::SpinLock hostNotifyLock;
+    bool dispatchingHostChanges_ = false; // message-thread callbacks can re-enter the bridge
     // Cached by drivenControlValue(); see the note there.
     vital::output_map modulationReadouts;
     vital::output_map polyModulationReadouts;
@@ -1799,6 +1808,7 @@ private:
        #if JUCE_WINDOWS
         std::function<StepSafety()> stepSafety;
         std::function<bool()> writingPreset;
+        std::function<bool()> audioStopped;
        #endif
        #if ERRA_FX_ONLY
         std::function<bool()> clockRouted;

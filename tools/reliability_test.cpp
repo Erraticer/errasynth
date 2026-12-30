@@ -3,6 +3,7 @@
 #include "Audio/RollPhrase.h"
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include "ControlServerInternal.h"
 #include "BridgeWaveEdit.h"
@@ -51,6 +52,212 @@ bool harmonicTailTest()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    {
+        using namespace errasynth_control;
+        const ParameterChange tempo { "beats_per_minute", 2.f, 2.f, 2.f };
+        CHECK (unchangedForClockCheck (tempo, 2.f, 120., 120.));
+        CHECK (! unchangedForClockCheck (tempo, 2.f, 0., 0.));
+        CHECK (! unchangedForClockCheck (tempo, 2.f, 120., std::numeric_limits<double>::quiet_NaN()));
+        CHECK (! unchangedForClockCheck (tempo, 2.f, 126., 126.));
+        CHECK (! unchangedForClockCheck (tempo, 2.f, 120., 126.));
+        CHECK (! unchangedForClockCheck (tempo, 2.f, 126., 120.));
+        CHECK (! unchangedForClockCheck (tempo, 1.75f, 120., 120.));
+        // The host restored 120 before readback, but 105 was explicitly requested.
+        CHECK (! unchangedForClockCheck ({tempo.name, 2.f, 1.75f, 2.f}, 2.f, 120., 120.));
+        CHECK (! unchangedForClockCheck ({tempo.name, 1.75f, 2.f, 2.f}, 1.75f, 120., 120.));
+        CHECK (! unchangedForClockCheck ({tempo.name, 2.f, 2.f, 1.75f}, 2.f, 120., 120.));
+        CHECK (unchangedForClockCheck ({"filter_1_cutoff", 99.f, 99.f, 99.f}, 99.f, 0., 0.));
+        CHECK (! unchangedForClockCheck ({"filter_1_cutoff", 99.f, 99.f, 99.f}, 40.f, 120., 120.));
+        CHECK (! unchangedForClockCheck ({"filter_1_cutoff", 99.f, 63.f, 63.f}, 99.f, 120., 120.));
+        std::puts ("PASS strict batch distinguishes a repeated host tempo from real and intervening edits");
+    }
+    {
+        // Reproduce a host tempo drift without a DAW. The control and saved
+        // history agreed at 126; a later block updated only the engine to 120.
+        struct TempoHead final : juce::AudioPlayHead
+        {
+            double bpm = 126;
+            std::function<void()> onPosition;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                if (onPosition) onPosition();
+                PositionInfo pos;
+                pos.setBpm (bpm);
+                pos.setIsPlaying (false);
+                return pos;
+            }
+        } head;
+        using P = juce::AudioProcessor;
+        P::setTypeOfNextNewPlugin (P::wrapperType_VST3);
+        auto p = std::make_unique<ErraSynthAudioProcessor>();
+        P::setTypeOfNextNewPlugin (P::wrapperType_Undefined);
+        p->setPlayHead (&head);
+        p->setRateAndBufferSizeDetails (48000, 128);
+        p->prepareToPlay (48000, 128);
+        const auto value = [&] (const char* key) { return p->engine().getControls().at (key)->value(); };
+        const auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (300); };
+        const auto tick = [&] {
+            juce::AudioBuffer<float> audio (2, 128);
+            juce::MidiBuffer midi;
+            audio.clear();
+            p->processBlock (audio, midi);
+        };
+        const char* x = "filter_1_cutoff";
+        const char* tempo = "beats_per_minute";
+        tick();
+        CHECK (p->setControlValue (x, 99));
+        settle();
+        CHECK (p->setControlValue (x, 63));
+        settle();
+        CHECK (p->undo());
+        settle();
+        tick();
+        CHECK (value (x) == 99 && p->canRedo() && value (tempo) == 2.1f);
+        const auto pos = p->undoPosition();
+        head.bpm = 120;
+        tick();
+        CHECK (value (tempo) == 2 && p->undoPosition() == pos);
+        std::vector<errasynth_control::ParameterChange> changes {{tempo, 2, 2.1f, 0}};
+        int calls = 0;
+        p->editBridgeTempo (2, 2.1f, 120, [&] {
+            ++calls;
+            return errasynth_control::writeParameters (changes, [&] (const auto& name, float v, float& actual) {
+                return errasynth_control::writeControl (*p, name, v, actual);
+            }).empty();
+        });
+        CHECK (calls == 1 && changes.front().actual == 2.1f);
+        CHECK (! p->canRedo() && p->undoPosition() == pos + 1);
+        settle();
+        CHECK (p->undoPosition() == pos + 1 && p->undo());
+        CHECK (value (x) == 99 && value (tempo) == 2 && p->undoPosition() == pos);
+        settle();
+        CHECK (p->redo() && value (x) == 99 && value (tempo) == 2.1f);
+        tick();
+        CHECK (value (x) == 99 && value (tempo) == 2);
+        settle();
+        CHECK (p->undo() && value (x) == 99);
+        settle();
+        CHECK (p->canRedo() && p->undoPosition() == pos);
+        // The engine really read 105 before the next block took over. The
+        // previous redo must not return after the clock put 120 back.
+        float readBack = 0;
+        p->editBridgeTempo (2, 1.75f, 120, [&] {
+            ++calls;
+            if (! errasynth_control::writeControl (*p, tempo, 1.75f, readBack)) return false;
+            tick();
+            return readBack == 1.75f;
+        });
+        CHECK (calls == 2 && readBack == 1.75f && value (tempo) == 2.f);
+        CHECK (! p->canRedo() && p->undoPosition() == pos + 1);
+        settle();
+        CHECK (p->undo() && value (x) == 99 && value (tempo) == 2.f);
+        settle();
+        CHECK (p->redo() && value (x) == 99 && value (tempo) == 1.75f);
+        settle();
+        CHECK (p->undo());
+        settle();
+        CHECK (value (tempo) == 2 && p->canRedo() && p->undoPosition() == pos);
+        // Begin the block before the write. Release just the mock playhead
+        // after the readback. No test hook or wait in the plugin itself.
+        juce::WaitableEvent querying, complete;
+        bool signalled = false;
+        head.onPosition = [&] {
+            querying.signal();
+            signalled = complete.wait (3000);
+        };
+        std::thread processing ([&] {
+            const juce::ScopedLock lock (p->getCallbackLock());
+            tick();
+        });
+        const bool started = querying.wait (3000);
+        const auto inFlight = p->audioSampleClock();
+        p->editBridgeTempo (2, 1.5f, 120, [&] {
+            ++calls;
+            const bool ok = errasynth_control::writeControl (*p, tempo, 1.5f, readBack);
+            complete.signal();
+            processing.join();
+            return ok && readBack == 1.5f;
+        });
+        head.onPosition = {};
+        CHECK (started && signalled && calls == 3 && readBack == 1.5f);
+        CHECK (value (tempo) == 2 && inFlight == p->audioSampleClock());
+        settle();
+        CHECK (! p->canRedo() && p->undoPosition() == pos + 1);
+        CHECK (p->undo() && value (x) == 99 && value (tempo) == 2);
+        settle();
+        CHECK (p->redo() && value (x) == 99 && value (tempo) == 1.5f);
+        std::puts ("PASS an in-flight host clock cannot restore the earlier redo branch");
+        settle();
+        head.bpm = 126;
+        tick();
+        CHECK (p->setControlValue (x, 71));
+        settle();
+        const auto ordinary = p->undoPosition();
+        CHECK (! p->canRedo() && value (x) == 71 && value (tempo) == 2.1f);
+        head.bpm = 120;
+        tick();
+        changes = {{tempo, 2, 2, 0}};
+        CHECK (errasynth_control::editParameters (*p, changes, [&] (const auto& name, float v, float& actual) {
+            return errasynth_control::writeControl (*p, name, v, actual);
+        }).empty());
+        CHECK (errasynth_control::unchangedForClockCheck (changes.front(), 2, 120, 120));
+        p->noteUnchangedBridgeBatch (true);
+        settle();
+        CHECK (p->undoPosition() == ordinary && ! p->canRedo() && value (x) == 71);
+        CHECK (p->undo() && value (x) == 99);
+        std::puts ("PASS a repeated host tempo adds no fake step after an ordinary cutoff edit");
+        settle();
+        // Fail before touching a control. The attempted writer runs just
+        // once and the previous redo is still reachable.
+        p->editBridgeTempo (value (tempo), 2.3f, 120, [&] { ++calls; return false; });
+        settle();
+        CHECK (calls == 4 && p->canRedo() && p->undoPosition() == ordinary - 1);
+        CHECK (p->redo() && value (x) == 71);
+        std::puts ("PASS rejected tempo transaction does not claim a write or consume redo");
+        settle();
+        head.bpm = 126;
+        tick();
+        changes = {{x, 71, 85, 0}};
+        CHECK (p->editPresetParameters (changes).empty() && value (x) == 85);
+        settle();
+        const auto targeted = p->undoPosition();
+        head.bpm = 120;
+        tick();
+        p->editBridgeTempo (2, 2.1f, 120, [&] {
+            ++calls;
+            return errasynth_control::writeControl (*p, tempo, 2.1f, readBack) && readBack == 2.1f;
+        });
+        settle();
+        CHECK (calls == 5 && value (x) == 85 && value (tempo) == 2.1f);
+        CHECK (p->undoPosition() == targeted + 1 && ! p->canRedo());
+        CHECK (p->undo() && value (x) == 85 && value (tempo) == 2);
+        settle();
+        CHECK (p->undo() && value (x) == 71 && value (tempo) == 2);
+        CHECK (p->redo() && value (x) == 85 && value (tempo) == 2);
+        CHECK (p->redo() && value (x) == 85 && value (tempo) == 2.1f);
+        std::puts ("PASS a subsequent tempo gesture keeps the preceding targeted preset edit separate");
+        settle();
+        // The user takes over the previous AI lane at the same value and
+        // automates an unrelated filter. Neither lane belongs to the clock.
+        const char* y = "filter_2_cutoff";
+        p->engine().hostInputs.repeatedHostPoint (p->findBridge (x)->getParameterIndex());
+        p->parameterChanged (y, 40);
+        CHECK (value (x) == 85 && value (y) == 40);
+        std::vector<std::string> kept;
+        CHECK (p->undo (&kept) && kept.empty() && value (x) == 85 && value (y) == 40 && value (tempo) == 2);
+        settle();
+        CHECK (p->undo (&kept) && kept.size() == 1 && kept.front() == x);
+        CHECK (value (x) == 85 && value (y) == 40 && value (tempo) == 2);
+        kept.clear();
+        CHECK (p->redo (&kept) && kept.size() == 1 && kept.front() == x);
+        kept.clear();
+        CHECK (p->redo (&kept) && kept.empty());
+        CHECK (value (x) == 85 && value (y) == 40 && value (tempo) == 2.1f);
+        std::puts ("PASS tempo undo keeps later host automation and same-value ownership of an AI edit");
+        p->setPlayHead (nullptr);
+        p->releaseResources();
+        std::puts ("PASS strict speed-only return never undoes the preceding cutoff");
+    }
     {
         // PROJECT timing must match the roll, including swing, wheel points,
         // the unplayed end of a bar and the explicitly requested release tail.

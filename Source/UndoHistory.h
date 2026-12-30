@@ -48,6 +48,7 @@ struct Snapshot
     std::shared_ptr<const SampleState> sample;
     // Describes the transition into this entry, never part of state equality.
     bool fromPreset = false;
+    bool explicitTempo = false; // only a verified single-tempo bridge gesture
     float capturedBps = 0.0f; // private comparison hint, never written to the document
     std::shared_ptr<const PresetStep> presetEdit;
 
@@ -156,9 +157,11 @@ public:
 
         bytes_ -= states_[cursor_].byteSize();
         const auto fromPreset = states_[cursor_].fromPreset;
+        const auto explicitTempo = states_[cursor_].explicitTempo;
         const auto presetEdit = states_[cursor_].presetEdit;
         states_[cursor_] = state;
         states_[cursor_].fromPreset = fromPreset;
+        states_[cursor_].explicitTempo = explicitTempo;
         states_[cursor_].presetEdit = presetEdit;
         bytes_ += states_[cursor_].byteSize();
         trim();
