@@ -7,6 +7,8 @@
 #include "PresetAssets.h"
 #include "sample_source.h"
 #include "ui/ProjectDemoSave.h"
+#include "ui/PresetSaveTarget.h"
+#include "ui/PresetFolder.h"
 #include "ui/PresetDemoRoll.h"
 #include "ui/DemoProjectCopy.h"
 #include "ui/ControlWidgets.h"
@@ -1245,6 +1247,73 @@ void projectSaveSessions()
     std::puts ("PASS retired actions stay invalid across visibility changes and synchronous reopening");
     std::puts ("PASS PROJECT save sessions, queued Return, posted callbacks, mouse and Escape");
 }
+void presetFileActions()
+{
+    using osui::presetSave::resolve;
+    using osui::presetSave::suffix;
+    // Use the same resolver as the Options menu, without starting a file manager.
+    const auto docs = local ("Test Documents");
+    const auto defaultRoot = docs.getChildFile ("ErraSynth/Presets");
+    const auto other = local ("My Sounds");
+    const auto library = other.getChildFile ("Presets");
+    REQUIRE (defaultRoot.createDirectory().wasOk() && library.createDirectory().wasOk());
+    juce::File opened;
+    auto select = [&] (juce::String setting, juce::String env)
+    {
+        opened = juce::File();
+        return osui::presetfolder::open (setting, env, docs, [&] (const auto& path)
+        {
+            opened = path;
+            return true;
+        });
+    };
+    REQUIRE (select ({}, {}).isEmpty() && opened == defaultRoot);
+    REQUIRE (select ({}, other.getFullPathName()).isEmpty() && opened == library);
+    REQUIRE (select (other.getFullPathName(), docs.getFullPathName()).isEmpty() && opened == library);
+    const auto empty = docs.getChildFile ("Missing");
+    REQUIRE (select (empty.getFullPathName(), {}).isNotEmpty());
+    REQUIRE (opened == juce::File() && ! empty.exists());
+    REQUIRE (select (empty.getChildFile ("Subfolder").getFullPathName(), {}).isNotEmpty());
+    REQUIRE (opened == defaultRoot && ! empty.exists());
+    REQUIRE (osui::presetfolder::open ({}, {}, docs, [] (auto) { return false; }).isNotEmpty());
+    std::puts ("PASS presets folder selection, fallback and no writes");
+
+    // Model a chooser that returned only the title, including a dot in the title.
+    const auto source = library.getChildFile ("Source.errasynth");
+    auto original = json::parse (local ("live.errasynth").loadFileAsString().toStdString());
+    original["tags"] = json::array ({"House", "Lead"});
+    REQUIRE (source.replaceWithText (juce::String (original.dump())));
+    Run r;
+    auto& p = r.p;
+    REQUIRE (p.importPreset (source) && p.presetDemo());
+    const auto demo = p.presetDemo()->smf;
+    const auto epoch = p.previewEditEpoch();
+    const auto seq = p.lastImportSeq.load();
+    r.clock.running = true;
+    r.clock.bpm = 125.;
+    r.many (8);
+    REQUIRE (p.previewEditEpoch() == epoch && p.lastImportSeq.load() == seq);
+    const auto picked = library.getChildFile ("My Lead v1.2");
+    REQUIRE (resolve (picked, suffix (1)).file.getFileName() == "My Lead v1.2.vital");
+    REQUIRE (resolve (picked, suffix (3)).file.getFileName() == "My Lead v1.2.fxp");
+    REQUIRE (resolve (picked, suffix (0)).file == juce::File());
+    REQUIRE (resolve (source, suffix (1)).file == juce::File());
+    REQUIRE (resolve (library.getChildFile ("Other.vital"), suffix (2)).file == juce::File());
+    const auto dest = resolve (picked, suffix (2));
+    REQUIRE (dest.file == library.getChildFile ("My Lead v1.2.errasynth"));
+    REQUIRE (dest.problem().isEmpty() && p.savePreset (dest.file));
+    REQUIRE (! picked.exists() && ! picked.withFileExtension ("vital").exists());
+    REQUIRE (dest.problem().isNotEmpty() && resolve (picked, suffix (2)).problem().isNotEmpty());
+    REQUIRE (resolve (dest.file, suffix (2)).problem().isEmpty());
+    const auto saved = json::parse (dest.file.loadFileAsString().toStdString());
+    REQUIRE (saved["tags"] == original["tags"] && saved["preset_name"] == "My Lead v1.2");
+    REQUIRE (saved["erra_demo"]["smfBase64"] == original["erra_demo"]["smfBase64"]);
+    REQUIRE (p.importPreset (local ("plain.errasynth")) && ! p.presetDemo());
+    REQUIRE (p.importPreset (dest.file) && p.presetDemo() && p.presetDemo()->smf == demo);
+    REQUIRE (json::parse (source.loadFileAsString().toStdString()) == original);
+    std::puts ("PASS format choice, collision check and native DEMO, CC1 and tags after save and reload");
+}
+
 void projectDemoCopy()
 {
     using Pattern = errasynth::NotePattern;
@@ -1491,6 +1560,7 @@ int main()
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     {Run r;r.make();r.make(true);}
+    presetFileActions();
     originalPerformanceCopy();
     projectTempoLabels();
     oversamplingDisplay();

@@ -1,4 +1,5 @@
 #include "ErraSynthEditor.h"
+#include "PresetSaveTarget.h"
 #if JUCE_WINDOWS
 #include "AgentPanel.h"
 #endif
@@ -1865,9 +1866,9 @@ namespace osui
     void PresetBar::showSaveMenu()
     {
         juce::PopupMenu menu;
-        menu.addItem (1, "Vital preset  (.vital)");
-        menu.addItem (2, "ErraSynth preset  (.errasynth, plain JSON)");
-        menu.addItem (3, "Serum preset  (.fxp, Serum 1)");
+        menu.addItem (2, "ErraSynth preset  (.errasynth)");
+        menu.addItem (1, "Export Vital preset  (.vital)");
+        menu.addItem (3, "Export Serum 1 preset  (.fxp)");
         //  Notes share the SAVE menu because they are part of filing a patch and
         //  because both writers read the same string: .errasynth/.vital keep it
         //  whole under "comments", a .fxp keeps the first line in its 62-byte
@@ -1891,29 +1892,52 @@ namespace osui
 
     void PresetBar::startSave (int choice)
     {
-        if (choice == 0)
+        const auto extension = presetSave::suffix (choice);
+        if (extension.isEmpty())
             return;
 
-        const juce::String name = proc_.engine().getPresetName();
-        const juce::File start = proc_.lastPresetDir.getChildFile (
-            name.isEmpty() || name == "Init" ? juce::String ("patch") : name);
-        const juce::String filter = choice == 1 ? "*.vital"
-                                 : choice == 2 ? "*.errasynth"
-                                               : "*.fxp";
+        const auto start = proc_.lastPresetDir.getChildFile (
+            presetSave::suggestion (proc_.engine().getPresetName(), extension));
         saveChooser_ = std::make_unique<juce::FileChooser> (
-            "Save preset", start, filter);
+            "Save preset", start, "*" + extension);
 
         const auto flags = juce::FileBrowserComponent::saveMode
                          | juce::FileBrowserComponent::canSelectFiles
                          | juce::FileBrowserComponent::warnAboutOverwriting;
-        saveChooser_->launchAsync (flags, [safe = juce::Component::SafePointer (this)]
-                                        (const juce::FileChooser& fc)
+        const auto safe = juce::Component::SafePointer (this);
+        const auto warn = [safe] (const juce::String& message)
         {
-            if (safe == nullptr)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                "Preset not saved", message, "OK", safe.getComponent());
+        };
+        const auto confirmed = [safe, warn, owner = saveChooser_.get(), seq = proc_.lastImportSeq.load(),
+                                epoch = proc_.previewEditEpoch()]
+        {
+            if (safe == nullptr || safe->saveChooser_.get() != owner)
+                return false;
+            if (safe->proc_.lastImportSeq.load() == seq && safe->proc_.previewEditEpoch() == epoch)
+                return true;
+            warn ("The preset changed. Choose SAVE again.");
+            return false;
+        };
+        saveChooser_->launchAsync (flags, [safe, confirmed, warn, extension] (const juce::FileChooser& fc)
+        {
+            const auto picked = fc.getResult();
+            if (picked == juce::File() || ! confirmed())
                 return;
-            const auto file = fc.getResult();
+
+            const auto target = presetSave::resolve (picked, extension);
+            const auto file = target.file;
             if (file == juce::File())
+            {
+                warn ("Choose a name ending in " + extension + " or select a different format in SAVE.");
                 return;
+            }
+            if (const auto error = target.problem(); error.isNotEmpty())
+            {
+                warn (error);
+                return;
+            }
 
             // M3. One preset, two things on disk - asked about once, here, and
             // only when it is actually about to happen: the reader is
@@ -1948,11 +1972,22 @@ namespace osui
                     .withButton ("Save as folder")
                     .withButton ("Cancel")
                     .withAssociatedComponent (safe.getComponent()),
-                [safe, file] (int chosen)
+                [safe, confirmed, target, warn, zones] (int chosen)
                 {
-                    if (safe == nullptr || chosen != 1)
+                    if (chosen != 1 || ! confirmed())
                         return;
-                    safe->selection_->save (safe->proc_, file);
+                    auto* now = safe->proc_.engine().getSample();
+                    if (now == nullptr || now->zoneCount() != zones)
+                    {
+                        warn ("Sample zones changed. Choose Save again.");
+                        return;
+                    }
+                    if (const auto error = target.problem(); error.isNotEmpty())
+                    {
+                        warn (error);
+                        return;
+                    }
+                    safe->selection_->save (safe->proc_, target.file);
                     safe->refresh();
                 });
         });
