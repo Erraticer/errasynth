@@ -293,6 +293,12 @@ chinesesimplified.SessionsFailed=预设导入未完成。请用目标账户普�
 #endif
 english.AgentGroup=External agents
 chinesesimplified.AgentGroup=外部助手
+english.RequiredBridge=Agent Bridge (required)
+chinesesimplified.RequiredBridge=Agent Bridge（必装）
+english.BridgeIncomplete=Agent Bridge update incomplete
+chinesesimplified.BridgeIncomplete=Agent Bridge 更新未完成
+english.BridgeProblem=Cannot update or verify Agent Bridge. Close Bridge and Draft, check folder permissions and retry.%n%1
+chinesesimplified.BridgeProblem=无法更新或核验 Agent Bridge。请关闭 Bridge 和 Draft，检查目录权限后重试。%n%1
 english.AgentSkillTask=Register ErraSynth Skill for this user in Codex and compatible agents (.agents)
 chinesesimplified.AgentSkillTask=为当前用户注册 ErraSynth 技能，供 Codex 和兼容助手使用（.agents）
 english.AgentSkillFailed=ErraSynth installed. Skill registration was skipped or failed. Check for an existing or modified skill. See README.txt for manual registration.
@@ -337,12 +343,12 @@ chinesesimplified.RemovedMsg=ErraSynth 已卸载。%n%n你自己的文件被有�
 #ifdef SessionsDir
 Name: "sessions"; Description: "{cm:SessionsTask}"
 #endif
-Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"; Components: bridge
+Name: "agentskill"; Description: "{cm:AgentSkillTask}"; GroupDescription: "{cm:AgentGroup}"
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Components: standalone
 
 [Registry]
 ; VST2/VST3 can live on a different drive from the application.
-Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty; Components: bridge
+Root: HKA; Subkey: "Software\ErraSynth"; ValueType: string; ValueName: "AgentBridge"; ValueData: "{app}\AgentBridge"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Files]
 #ifdef SessionsDir
@@ -351,7 +357,7 @@ Source: "{#SessionsHelper}"; DestDir: "{app}\Sessions"; DestName: "AddSessions.e
 #endif
 Source: "Skins\*.erratheme"; DestDir: "{app}\Skins"; Flags: ignoreversion
 Source: "Skins\*.erratheme"; DestDir: "{userdocs}\ErraSynth\Skins"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: bridge
+Source: "{#ReleaseDir}\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; The standalone app, with its factory modules in the Modules\ folder it looks
 ; for beside itself. The MSVC runtime DLLs come along unasked: this entry
@@ -455,7 +461,7 @@ Filename: "{app}\AgentBridge\ErraSynthBridge.exe"; Parameters: "--skill remove";
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchApp}"; \
-    Flags: nowait postinstall skipifsilent; Components: standalone
+    Flags: nowait postinstall skipifsilent; Components: standalone; Check: CanLaunch
 
 [Code]
 // Constants for the two Win32 calls below. Spelled out rather than imported
@@ -476,7 +482,213 @@ function CloseHandle(hObject: THandle): Boolean;
 function GetLastError: DWORD;
   external 'GetLastError@kernel32.dll stdcall';
 
+var
+  BridgeVerified: Boolean;
+  BridgeError: String;
+
 #include "PluginWizard.iss"
+
+// The mandatory payload and its verification must not depend on the saved
+// component list. Probe existing files without modifying them. Check every
+// installed file against the build input before executing any optional tasks.
+function BridgePathOK(const Path, Digest: String; Verify: Boolean): Boolean;
+var
+  Attr, Err: Integer;
+  H: THandle;
+begin
+  Result := False;
+  Attr := TargetAttributes(Path);
+  if Attr = -1 then
+  begin
+    Err := DLLGetLastError;
+    Result := not Verify and ((Err = 2) or (Err = 3));
+    Exit;
+  end;
+  if (Attr and $400) <> 0 then Exit; // no redirected Bridge subtrees
+  if Digest = '' then
+  begin
+    Result := (Attr and $10) <> 0;
+    Exit;
+  end;
+  if (Attr and $10) <> 0 then Exit;
+  if Verify then
+    Result := CompareText(GetSHA256OfFile(Path), Digest) = 0
+  else
+  begin
+    H := CreateFileW(Path, ERRA_GENERIC_WRITE, 0, 0, ERRA_OPEN_EXISTING, 0, 0);
+    Result := H <> ERRA_INVALID_HANDLE;
+    if Result then CloseHandle(H);
+  end;
+end;
+
+#define BridgeRoot AddBackslash(ReleaseDir) + "AgentBridge\"
+// The reviewed Windows Bridge layout is independent of the incoming stage.
+// Update it deliberately when changing Python, PyInstaller or the helper kit.
+#define BridgeMissing(str N) (!FileExists(BridgeRoot + N) || FileSize(BridgeRoot + N) <= 0)
+#define BridgeSeen 0
+#if BridgeMissing("ErraDraft.exe") || \
+    BridgeMissing("ErraSynthBridge.exe") || \
+    BridgeMissing("monitor_errasynth.ps1") || \
+    BridgeMissing("Python-LICENSE.txt")
+  #error Incomplete AgentBridge payload (.)
+#endif
+#if BridgeMissing("_internal\api-ms-win-core-console-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-datetime-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-debug-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-errorhandling-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-fibers-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-fibers-l1-1-1.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-file-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-file-l1-2-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-file-l2-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-handle-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-heap-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-interlocked-l1-1-0.dll")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("_internal\api-ms-win-core-kernel32-legacy-l1-1-1.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-libraryloader-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-localization-l1-2-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-memory-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-namedpipe-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-processenvironment-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-processthreads-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-processthreads-l1-1-1.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-profile-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-rtlsupport-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-string-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-synch-l1-1-0.dll")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("_internal\api-ms-win-core-synch-l1-2-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-sysinfo-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-sysinfo-l1-2-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-timezone-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-core-util-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-conio-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-convert-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-environment-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-filesystem-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-heap-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-locale-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-math-l1-1-0.dll")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("_internal\api-ms-win-crt-process-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-runtime-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-stdio-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-string-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-time-l1-1-0.dll") || \
+    BridgeMissing("_internal\api-ms-win-crt-utility-l1-1-0.dll") || \
+    BridgeMissing("_internal\base_library.zip") || \
+    BridgeMissing("_internal\libcrypto-3.dll") || \
+    BridgeMissing("_internal\libffi-8.dll") || \
+    BridgeMissing("_internal\libssl-3.dll") || \
+    BridgeMissing("_internal\pyexpat.pyd") || \
+    BridgeMissing("_internal\python314.dll")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("_internal\select.pyd") || \
+    BridgeMissing("_internal\ucrtbase.dll") || \
+    BridgeMissing("_internal\unicodedata.pyd") || \
+    BridgeMissing("_internal\VCRUNTIME140.dll") || \
+    BridgeMissing("_internal\VCRUNTIME140_1.dll") || \
+    BridgeMissing("_internal\_bz2.pyd") || \
+    BridgeMissing("_internal\_ctypes.pyd") || \
+    BridgeMissing("_internal\_decimal.pyd") || \
+    BridgeMissing("_internal\_hashlib.pyd") || \
+    BridgeMissing("_internal\_lzma.pyd") || \
+    BridgeMissing("_internal\_multiprocessing.pyd") || \
+    BridgeMissing("_internal\_queue.pyd")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("_internal\_socket.pyd") || \
+    BridgeMissing("_internal\_ssl.pyd") || \
+    BridgeMissing("_internal\_uuid.pyd") || \
+    BridgeMissing("_internal\_wmi.pyd") || \
+    BridgeMissing("_internal\_zstd.pyd")
+  #error Incomplete AgentBridge payload (_internal)
+#endif
+#if BridgeMissing("docs\AGENT_QUICKSTART_ZH.md")
+  #error Incomplete AgentBridge payload (docs)
+#endif
+#if BridgeMissing("errasynth\SKILL.md")
+  #error Incomplete AgentBridge payload (errasynth)
+#endif
+#define BridgeDir
+#define BridgeHandle
+#define BridgeMore
+#sub BridgeEntry
+  #define Leaf FindGetFileName(BridgeHandle)
+  #define Relative BridgeDir + Leaf
+  #if Leaf != "." && Leaf != ".."
+    #if DirExists(BridgeRoot + Relative)
+      #if Relative != "docs" && Relative != "errasynth" && Relative != "_internal"
+        #error Unexpected AgentBridge directory - update verification list
+      #endif
+    #else
+      #expr ++BridgeSeen
+    Path := Root + '{#Relative}';
+    if not BridgePathOK(Path, '{#GetSHA256OfFile(BridgeRoot + Relative)}', Verify) then Exit;
+    #endif
+  #endif
+#endsub
+#sub CheckBridgeFolder
+    Path := Root + '{#BridgeDir}';
+    if not BridgePathOK(RemoveBackslashUnlessRoot(Path), '', Verify) then Exit;
+  #for {BridgeHandle = BridgeMore = FindFirst(BridgeRoot + BridgeDir + "*", faAnyFile); BridgeMore; BridgeMore = FindNext(BridgeHandle)} BridgeEntry
+  #if BridgeHandle == 0
+    #error Cannot enumerate AgentBridge files
+  #endif
+  #expr FindClose(BridgeHandle)
+#endsub
+
+function CheckBridge(Verify: Boolean): String;
+var
+  Root, Path, Registered: String;
+begin
+  Root := ExpandConstant('{app}\AgentBridge\');
+  Path := Root;
+  try
+    try
+      #expr BridgeDir = ""
+      #expr CheckBridgeFolder
+      #expr BridgeDir = "_internal\"
+      #expr CheckBridgeFolder
+      #expr BridgeDir = "docs\"
+      #expr CheckBridgeFolder
+      #expr BridgeDir = "errasynth\"
+      #expr CheckBridgeFolder
+      #if BridgeSeen != 71
+        #error Unexpected AgentBridge file count
+      #endif
+      Path := Root;
+      if Verify then
+      begin
+        if not RegQueryStringValue(HKA, 'Software\ErraSynth', 'AgentBridge', Registered) then Exit;
+        if CompareText(Registered, RemoveBackslashUnlessRoot(Root)) <> 0 then Exit;
+      end;
+      Path := '';
+    except
+      Log(GetExceptionMessage);
+    end;
+  finally
+    if Path <> '' then Result := FmtMessage(CustomMessage('BridgeProblem'), [Path])
+    else Result := '';
+  end;
+end;
+
+function CanLaunch: Boolean;
+begin
+  Result := BridgeVerified;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if BridgeVerified then Result := 0 else Result := 25;
+end;
+
+
 
 function FileIsHeld(const Path: String): Boolean;
 var
@@ -712,18 +924,17 @@ begin
   NeedsRestart := False;
   Result := '';
 #ifdef NoVst2
-  if OverlapsLegacy(ExpandConstant('{app}')) or
-     (WizardIsComponentSelected('vst3') and OverlapsLegacy(Vst3Dir('') + '\{#AppName}.vst3')) then
-  begin
-    Result := CustomMessage('LegacyOverlap');
-    Exit;
-  end;
+  // Recheck after confirmation in case a target changed.
+  Result := DestinationConflict(ExpandConstant('{app}'));
+  if Result <> '' then Exit;
 #endif
   if not HasFormat then
   begin
     Result := CustomMessage('NeedFormat');
     Exit;
   end;
+  Result := CheckBridge(False);
+  if Result <> '' then Exit;
   Log('Installation paths: ' + Locations() + Vst3Advice());
   Held := HeldPluginFile();
   Log('PrepareToInstall: held=[' + Held + ']');
@@ -756,6 +967,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   SkillExit: Integer;
 begin
+  if CurStep = ssPostInstall then
+  begin
+    BridgeError := CheckBridge(True);
+    BridgeVerified := BridgeError = '';
+    if not BridgeVerified then Log(BridgeError);
+  end;
+  if not BridgeVerified then Exit;
 #ifdef SessionsDir
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('sessions') then
   begin
@@ -771,7 +989,7 @@ begin
       Log('Sessions import completed');
   end;
 #endif
-  if (CurStep = ssPostInstall) and WizardIsComponentSelected('bridge') and WizardIsTaskSelected('agentskill') then
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('agentskill') then
   begin
     if not ExecAsOriginalUser(ExpandConstant('{app}\AgentBridge\ErraSynthBridge.exe'),
          '--skill install', '', SW_HIDE, ewWaitUntilTerminated, SkillExit) or (SkillExit <> 0) then

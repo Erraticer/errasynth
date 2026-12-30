@@ -13,6 +13,8 @@ english.Standalone=Standalone app
 chinesesimplified.Standalone=独立版
 english.ModernPlugin=VST3 plug-in
 chinesesimplified.ModernPlugin=VST3 插件
+english.BrowseProduct=Select the existing {#AppName} folder or a parent folder. Setup adds the {#AppName} subfolder only to a parent folder.
+chinesesimplified.BrowseProduct=请选择现有的 {#AppName} 安装目录，或选择上级目录以自动添加 {#AppName} 子目录。
 #ifndef NoVst2
 english.LegacyPlugin=VST2 plug-in for older hosts and projects
 chinesesimplified.LegacyPlugin=VST2 插件（兼容旧宿主和工程）
@@ -35,8 +37,18 @@ chinesesimplified.StandardPath=常用安装位置
 #ifdef NoVst2
 english.NeedFormat=Select the standalone app or VST3.
 chinesesimplified.NeedFormat=请至少选择独立版或 VST3。
-english.LegacyOverlap=The destination overlaps a previous VST2 folder. Choose a separate folder.
-chinesesimplified.LegacyOverlap=目标与原有 VST2 目录重叠，请选择独立目录。
+english.UpdateInPlace=Setup updates the selected components at the locations below. No manual uninstall is needed.
+chinesesimplified.UpdateInPlace=将直接更新下列位置的已选组件，无需手动卸载。
+english.SharedRuntime=This component would replace files shared with a VST2 plug-in. Keep the old files. To update another format, select only that format if its location is safe.%n%1
+chinesesimplified.SharedRuntime=此组件会改写旧 VST2 插件共用的文件。请保留旧文件。如果另一格式没有冲突，可仅勾选该格式更新。%n%1
+english.OtherScope=This folder belongs to an installation for a different user scope. Use the original install scope to update it in place.%n%1
+chinesesimplified.OtherScope=此目录已有另一安装范围的版本。请按原来的“所有用户”或“仅当前用户”范围直接更新。%n%1
+english.OtherProduct=This folder belongs to the other ErraSynth product. Keep the two products separate.%n%1
+chinesesimplified.OtherProduct=此处已有另一款 ErraSynth 产品，请分开存放乐器和效果器。%n%1
+english.WrongTarget=Setup cannot use this path without conflicting with another file or folder.%n%1
+chinesesimplified.WrongTarget=目标与现有文件、目录或插件包位置冲突，无法写入。%n%1
+english.CannotVerify=Setup cannot check this location. Check access and try again.%n%1
+chinesesimplified.CannotVerify=无法核实目标位置，请检查访问权限后重试。%n%1
 english.LegacyNotice=This installer does not include VST2. Keep the old folder for existing projects. Earlier files may remain after uninstall.%nKeep its scan path. To uninstall, use the current entry in Windows Settings > Apps. Do not run old unins*.exe files in the installation folder. They may remove existing plug-ins.
 chinesesimplified.LegacyNotice=本安装包不含 VST2。请为旧工程保留原目录。卸载后旧版文件可能保留。%n请保留宿主扫描路径。卸载请从 Windows 设置中的“应用”选择当前版本。请勿运行安装目录遗留的 unins*.exe，以免误删插件。
 #endif
@@ -67,5 +79,5 @@ Name: "vst2"; Description: "{cm:LegacyPlugin}"; Types: full
 #endif
 
 #ifdef HasBridge
-Name: "bridge"; Description: "Agent Bridge"; Types: full
+Name: "bridge"; Description: "{cm:RequiredBridge}"; Types: full custom; Flags: fixed
 #endif
