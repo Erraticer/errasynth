@@ -153,6 +153,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("apply-preview", parents=[common], help="apply a reviewed setmany --dry-run --preset-edit on the same VST3 or standalone instrument")
     p.add_argument("preview_id", help="single-use previewId, valid up to five minutes")
+    p.add_argument("--allow-stopped-audio", action="store_true",
+                   help="VST3 only. Use only when the user explicitly wants an edit while processing is stopped. Recheck after audio resumes.")
 
     p = sub.add_parser("modules", parents=[common], help="installed Faust effects and user rack")
     p.add_argument("action", nargs="?", default="list", choices=["list", "load", "set", "move", "remove", "measure"])
@@ -463,9 +465,11 @@ def main(argv=None) -> int:
             if caps.get("strictBatch"):
                 guide["batch"] = "setmany --strict NAME=VALUE ..."
             if caps.get("presetEdit"):
-                guide["presetEdit"] = "Use setmany --preset-edit for sound design with processing stopped. Read back via get."
+                guide["presetEdit"] = "Use --preset-edit for sound design. Host automation can change values. Read back via get."
             if caps.get("applyParameterPreview"):
                 guide["preview"] = "Use setmany --dry-run --preset-edit, review changes, then apply-preview PREVIEW_ID on this instance."
+            if caps.get("previewAudioGuard"):
+                guide["previewAudioGuard"] = "PREVIEW_NEEDS_AUDIO made no change. Resume processing and ask again. Only use --allow-stopped-audio with explicit permission to edit while processing is stopped."
             if caps.get("parameterReadback"):
                 guide["readback"] = "Let host audio run. Use get --check-id CHECK_ID with the same port and instance ID before saving."
             if caps.get("moduleMeasure"):
@@ -584,7 +588,7 @@ def main(argv=None) -> int:
             emit(r, args.human, "%s = %s" % (r["name"], _fmt(r["value"])))
 
         elif args.command == "apply-preview":
-            r = client.apply_parameter_preview(args.preview_id)
+            r = client.apply_parameter_preview(args.preview_id, allow_stopped_audio=args.allow_stopped_audio)
             emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
 
         elif args.command == "setmany":

@@ -16,8 +16,11 @@
 
 #include "json/json.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -2384,6 +2387,21 @@ struct UndoSnapshot
     // Empty means "not read", exactly as an empty `skin` does: a reply without a
     // `style` object is an older build, and a plan built on it must claim nothing.
     Json skinStyle = Json::object();
+
+    // Session-only. A repeated host point can change ownership without
+    // changing the value. Only reviewed preset writes use this guard:
+    // ordinary edits may themselves elicit a performEdit echo.
+    std::map<std::string, unsigned> hostInputs;
+    std::set<std::string> reviewed;
+    unsigned inputFor (const std::string& key) const
+    {
+        const auto it = hostInputs.find (key);
+        return it == hostInputs.end() ? 0 : it->second;
+    }
+    bool hostTookOver (const std::string& key, const UndoSnapshot& previous, const UndoSnapshot& live) const
+    {
+        return reviewed.count (key) && previous.inputFor (key) != live.inputFor (key);
+    }
 };
 
 // Build a snapshot from the two replies that between them describe the state:
@@ -2789,13 +2807,33 @@ inline void rebaseTurn (UndoSnapshot& start, const UndoSnapshot& previous, const
     }
     for (auto it = live.params.begin(); it != live.params.end(); ++it)
         if ((matrix && isModulationParam (it.key())) || ! previous.params.count (it.key())
-            || previous.params.at (it.key()) != it.value())
+            || previous.params.at (it.key()) != it.value() || start.hostTookOver (it.key(), previous, live))
             start.params[it.key()] = it.value();
     if (previous.pattern != live.pattern) start.pattern = live.pattern;
     if (previous.skin != live.skin || previous.skinStyle != live.skinStyle)
     {
         start.skin = live.skin;
         start.skinStyle = live.skinStyle;
+    }
+}
+
+// A reviewed edit writes only scalar controls. Project its confirmed writes
+// onto the pre-call snapshot, then rebaseTurn can recognise input from the
+// player or DAW during the tool call, even when that call was refused.
+inline void projectPreviewWrites (UndoSnapshot& start, UndoSnapshot& expected, const Json& receipt)
+{
+    if (! receipt.is_object() || ! receipt.count ("ok") || receipt.at ("ok") != true
+        || ! receipt.count ("checkId") || ! receipt.at ("checkId").is_string()
+        || ! receipt.count ("applied") || ! receipt.at ("applied").is_object()) return;
+    const auto& values = receipt.at ("applied");
+    const auto skip = receipt.find ("unchanged");
+    if (skip != receipt.end() && ! skip->is_array()) return;
+    for (auto p = values.begin(); p != values.end(); ++p)
+    {
+        if (! expected.params.count (p.key()) || ! p.value().is_number()) continue;
+        if (skip != receipt.end() && std::find (skip->begin(), skip->end(), p.key()) != skip->end()) continue;
+        start.reviewed.insert (p.key());
+        expected.params[p.key()] = p.value();
     }
 }
 
@@ -2886,7 +2924,7 @@ inline TurnUndo planTurnUndo (const UndoSnapshot& before, const UndoSnapshot& af
             ++conflicts;
         else if (it.value() != after.params.at (name) && it.value() != now.params.at (name))
         {
-            if (now.params.at (name) == after.params.at (name))
+            if (now.params.at (name) == after.params.at (name) && ! before.hostTookOver (name, after, now))
                 target.params[name] = it.value();
             else
                 ++conflicts;

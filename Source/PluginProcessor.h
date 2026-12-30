@@ -849,6 +849,9 @@ public:
     // They never publish automation points to the VST3 host.
     bool supportsPresetEdit() const noexcept;
     bool hostEditPending (const std::string& name) const;
+    // Reads an atomic counter from the immutable parameter registry.
+    // Unlike presetStamp, it does not read message-thread state.
+    unsigned presetInputEpoch (const std::string& name) const;
     // Per-control generations cover a turn away and back, including a host
     // point which repeats the current value. A preset recall retires them too.
     struct PresetStamp
@@ -1668,7 +1671,6 @@ private:
     errasynth::NotePattern notePattern_;
     std::string committedPattern_ = notePattern_.toString();
     bool applyControlValue (const std::string& name, vital::mono_float value, bool notifyParameter);
-    unsigned presetInputEpoch (const std::string& name) const;
     bool writePresetControl (const std::string& name, float value, float& out);
     bool replayPresetEdit (const osundo::PresetStep& step, bool redo, std::vector<std::string>* preserved);
     std::uint32_t commitPatternEdit (bool presetRecall = false, bool soundChanged = false);

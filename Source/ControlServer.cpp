@@ -1447,8 +1447,8 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
 
     if (request.count ("checkId") && cmd != "get")
         return fail ("use get with checkId only", "BAD_ARGUMENT");
-    if (request.count ("previewId") && cmd != "applyParameterPreview")
-        return fail ("use applyParameterPreview with previewId only", "BAD_ARGUMENT");
+    if ((request.count ("previewId") || request.count ("allowStoppedAudio")) && cmd != "applyParameterPreview")
+        return fail ("use previewId and allowStoppedAudio only with applyParameterPreview", "BAD_ARGUMENT");
     // A misplaced preview option must never turn an intended read into a write.
     if (request.count ("dryRun") || request.count ("dry_run") || request.count ("audition")
         || (request.count ("presetEdit") && cmd != "previewParameters"))
@@ -1496,9 +1496,11 @@ juce::String ControlServer::runFamilies (const Json& request, const Json& envelo
     // processBlock. Avoid queueing stale edits behind a long measurement.
     const auto action = request.count ("action") && request["action"].is_string()
                           ? request["action"].get<std::string>() : std::string();
+    // applyParameterPreview reserves the same lock for each message-thread
+    // visit, releasing it while observing the host between the two visits.
     const bool patch = cmd == "modules" || cmd == "analyze" || cmd == "analyzeIsolated" || cmd == "render" || cmd == "export"
         || cmd == "set" || cmd == "setMany" || cmd == "setManyStrict" || cmd == "setPresetParameters"
-        || cmd == "previewParameters" || cmd == "applyParameterPreview" || cmd == "reset" || cmd == "mod"
+        || cmd == "previewParameters" || cmd == "reset" || cmd == "mod"
         || cmd == "undo" || cmd == "redo" || cmd == "save" || cmd == "saveSnapshot"
         || cmd == "import" || (cmd == "preset" && action == "load")
         || (cmd == "library" && action.find ("wavetable_") == 0);

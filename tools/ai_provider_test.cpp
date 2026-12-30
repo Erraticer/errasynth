@@ -1258,6 +1258,74 @@ static void testUndoSnapshots()
             "undo: but not a slot-numbered knob, which the rewire already handled");
     }
 
+    // A host input can arrive while a reviewed edit is waiting for audio.
+    {
+        osai::UndoSnapshot input;
+        input.params = Json { { "x", 99 }, { "y", 60 }, { "z", 42 } };
+        input.pattern = "before";
+        const auto run = [&] (osai::UndoSnapshot start, const osai::UndoSnapshot& settled, const Json& result)
+        {
+            auto projected = input;
+            osai::projectPreviewWrites (start, projected, result);
+            osai::rebaseTurn (start, projected, settled);
+            return osai::planTurnUndo (start, settled, settled);
+        };
+        auto host = input;
+        host.params["x"] = 40;
+        host.pattern = "manual";
+        host.skin["text"] = "#444444";
+        const Json held { { "ok", false }, { "code", "PREVIEW_NEEDS_AUDIO" }, { "applied", Json::object() } };
+        ok (run (input, host, held).plan.empty(), "held preview: no AI undo for external input");
+        auto earlier = input;
+        earlier.params["y"] = 54;
+        const auto prior = run (earlier, host, held);
+        ok (prior.plan.controls == 1 && prior.target.params["y"] == 54 && prior.target.params["x"] == 40,
+            "held preview: preserve earlier AI edits in the same turn");
+        const Json edited { { "ok", true }, { "checkId", "receipt" }, { "applied", {{ "y", 85 }, { "x", 40 }} },
+                            { "unchanged", { "x" } } };
+        host.params["y"] = 85;
+        host.params["z"] = 13;
+        const auto success = run (input, host, edited);
+        ok (success.plan.controls == 1 && success.plan.commands.size() == 1
+            && success.plan.commands.at (0).at ("values") == Json { { "y", 60 } }
+            && success.target.pattern == host.pattern && success.target.skin == host.skin,
+            "preview: undo only confirmed writes, excluding unchanged targets and manual work");
+        host.params["y"] = 82;
+        ok (run (input, host, edited).plan.empty(), "preview: keep manual movement after the write");
+        ok (run (input, host, Json { { "error", "no confirmed receipt" } }).plan.empty(),
+            "preview: an uncertain result cannot claim somebody else's controls");
+
+        auto start = input, first = input;
+        const Json x { { "ok", true }, { "checkId", "x" }, { "applied", {{ "x", 63 }} } };
+        osai::projectPreviewWrites (start, first, x);
+        auto second = first;
+        osai::projectPreviewWrites (start, second, edited);
+        ok (start.reviewed.size() == 2 && second.params.at ("x") == 63,
+            "preview: value already equal does not claim a fresh edit");
+        ok (osai::planTurnUndo (start, second, second).plan.controls == 2,
+            "preview: undo both when the host did not touch either");
+        auto returned = second;
+        returned.hostInputs["x"] = 2;
+        auto undo = osai::planTurnUndo (start, second, returned);
+        ok (undo.plan.controls == 1 && undo.target.params["x"] == 63 && undo.target.params["y"] == 60,
+            "preview: preserve a host round trip to the same value at click");
+        osai::rebaseTurn (start, second, returned);
+        ok (start.params["x"] == 63 && osai::planTurnUndo (start, returned, returned).plan.controls == 1,
+            "preview: preserve host input during another tool");
+        auto third = returned;
+        osai::projectPreviewWrites (start, third,
+            Json { { "ok", true }, { "checkId", "later" }, { "applied", {{ "x", 72 }} } });
+        undo = osai::planTurnUndo (start, third, third);
+        ok (undo.plan.controls == 2 && undo.target.params["x"] == 63,
+            "preview: subsequent approved edit restores the latest host baseline");
+        auto repeat = third;
+        ++repeat.hostInputs["x"];
+        ok (osai::planTurnUndo (start, third, repeat).plan.controls == 1,
+            "preview: a single repeated point also protects the lane");
+        ok (osai::planTurnUndo (input, third, repeat).plan.controls == 2,
+            "unreviewed edit: do not treat a possible performEdit echo as ownership");
+    }
+
     // Both ends of the turn and the current state at button press.
     {
         osai::UndoSnapshot start;

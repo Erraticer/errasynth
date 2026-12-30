@@ -253,16 +253,40 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
         if (! processor.supportsPresetEdit())
             return fail ("guarded preset edits require a VST3 or standalone instrument", "UNSUPPORTED");
         for (auto it = request.begin(); it != request.end(); ++it)
-            if (it.key() != "cmd" && it.key() != "previewId" && it.key() != "token"
+            if (it.key() != "cmd" && it.key() != "previewId" && it.key() != "token" && it.key() != "allowStoppedAudio"
                 && it.key() != "expectedInstanceId" && it.key() != "id")
-                return fail ("pass previewId only. Do not resend values.", "BAD_ARGUMENT");
+                return fail ("pass the original previewId. Do not resend values.", "BAD_ARGUMENT");
+        if (request.count ("allowStoppedAudio") && ! request["allowStoppedAudio"].is_boolean())
+            return fail ("allowStoppedAudio must be a boolean", "BAD_ARGUMENT");
+        const bool vst = processor.wrapperType == juce::AudioProcessor::wrapperType_VST3;
+        const bool stoppedEdit = request.value ("allowStoppedAudio", false);
+        if (stoppedEdit && ! vst)
+            return fail ("the stopped edit option is for VST3 instruments only", "UNSUPPORTED");
         if (! request.count ("previewId") || ! request["previewId"].is_string()
             || request["previewId"].get_ref<const std::string&>().size() != 32)
             return fail ("expected a previewId from previewParameters", "BAD_ARGUMENT");
 
         const auto id = request["previewId"].get<std::string>();
         Json out {{"ok", false}, {"applied", Json::object()}, {"presetEdit", true}};
-        if (! onMessageThread ([&] {
+
+        // A paused transport may still process audio. An old block count,
+        // even one newer than the preview, says nothing about delivery now.
+        // Observe the existing sample clock only during this apply request.
+        const bool canWait = ! juce::MessageManager::existsAndIsCurrentThread();
+        const auto clock = processor.audioClockResets();
+        const auto start = processor.audioSampleClock();
+        // Allow one 8192-frame buffer at 44.1 kHz plus scheduling margin.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 240.0;
+        const auto observable = [&] {
+            // All three reads are atomic. JUCE's suspended flag is not.
+            return processor.audioPrepared() && ! processor.isNonRealtime()
+                && processor.audioClockResets() == clock;
+        };
+        const auto progressed = [&] {
+            return processor.audioSampleClock() > start && observable();
+        };
+        bool observe = false;
+        const auto apply = [&] {
             const auto it = std::find_if (parameterPreviews.begin(), parameterPreviews.end(),
                 [&] (const auto& preview) { return preview->id == id; });
             if (it == parameterPreviews.end() || juce::Time::getMillisecondCounterHiRes() >= (*it)->expires)
@@ -274,18 +298,35 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
             }
 
             const auto plan = *it;
-            parameterPreviews.erase (it);
             if (processor.rejectPresetDuringWrite())
             {
+                parameterPreviews.erase (it);
                 out["code"] = "AUTOMATION_WRITING";
                 out["error"] = "Stop writing automation, then read back and make a new preview.";
                 return;
             }
             std::vector<std::string> conflicts;
-            const auto failure = processor.editPresetParameters (plan->changes, [&] {
+            const auto current = [&] {
                 conflicts = plan->conflicts (processor);
                 return conflicts.empty();
-            });
+            };
+            if (vst && ! stoppedEdit && ! progressed()
+                && std::any_of (plan->changes.begin(), plan->changes.end(),
+                               [] (const auto& c) { return c.before != c.target; })
+                && current())
+            {
+                if (! observe && canWait && observable())
+                    observe = true;
+                else
+                {
+                    out["code"] = "PREVIEW_NEEDS_AUDIO";
+                    out["error"] = "No new host audio observed. Nothing written. Resume audio processing and confirm "
+                                   "the same preview before it expires. Do not retry or bypass automatically.";
+                }
+                return; // No queued write, no new lifetime, no history entry.
+            }
+            parameterPreviews.erase (it);
+            const auto failure = conflicts.empty() ? processor.editPresetParameters (plan->changes, current) : std::string();
             if (! conflicts.empty())
             {
                 out["code"] = "STALE_PREVIEW";
@@ -306,6 +347,8 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 out["applied"][change.name] = change.actual;
                 if (change.actual != change.before)
                     check.expected.emplace (change.name, change.actual);
+                else
+                    out["unchanged"].push_back (change.name);
             }
             if (! check.expected.empty())
             {
@@ -318,7 +361,27 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 if (parameterChecks.size() >= 8) parameterChecks.erase (parameterChecks.begin());
                 parameterChecks.push_back (std::move (check));
             }
-        })) return fail ("preview application not confirmed. Read back before retrying.");
+        };
+        const auto attempt = [&]() -> juce::String {
+            const juce::ScopedTryLock reservation (patchCommandLock);
+            if (! reservation.isLocked())
+                return fail ("another patch edit or render is in progress; read back before retrying", "PATCH_BUSY");
+            if (! onMessageThread (apply))
+                return fail ("preview application not confirmed. Read back before retrying.");
+            return {};
+        };
+        if (auto error = attempt(); error.isNotEmpty()) return error;
+        if (observe)
+        {
+            // Only a request worker waits. No patch, message or callback lock
+            // is held. The second visit must re-find and validate the plan.
+            const auto cancelled = [&] { return threadShouldExit() || juce::Thread::currentThreadShouldExit(); };
+            while (! cancelled() && observable() && processor.audioSampleClock() <= start
+                   && juce::Time::getMillisecondCounterHiRes() < deadline)
+                juce::Thread::sleep (1);
+            if (cancelled()) return fail ("preview cancelled before application");
+            if (auto error = attempt(); error.isNotEmpty()) return error;
+        }
         return reply (out, envelope);
     }
 

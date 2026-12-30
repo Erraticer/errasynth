@@ -58,6 +58,8 @@ def check(folder):
             return reply
         if request["cmd"] == "applyParameterPreview":
             assert "values" not in request and request["previewId"] == "ab" * 16
+            if info["capabilities"].get("previewAudioGuard") and not request.get("allowStoppedAudio"):
+                return dict(ok=False, code="PREVIEW_NEEDS_AUDIO", error="Resume processing.", applied={})
         writes.append((port, info["instanceId"]))
         if request["cmd"] == "applyParameterPreview" and info["capabilities"].get("parameterReadback"):
             return dict(ok=True, applied={"osc_1_level": .42}, checkId="cd" * 16, checkExpiresInSeconds=300)
@@ -180,6 +182,20 @@ def check(folder):
         edited(lambda: rpc(apply, **plan["next"]["arguments"]), new)
         edited(lambda: command("apply-preview", pid, *choice["cliArgs"]), new)
         assert commands[-2:] == ["applyParameterPreview", "applyParameterPreview"]
+        refused(lambda: rpc(apply, instance=target, previewId=pid, allowStoppedAudio=True), "UNSUPPORTED")
+        live[b]["capabilities"]["previewAudioGuard"] = True
+        for bad in ("true", 1, None, {}, []):
+            refused(lambda: rpc(apply, instance=target, previewId=pid, allowStoppedAudio=bad), "BAD_ARGUMENT")
+        refused(lambda: rpc(instance=target, allowStoppedAudio=True), "BAD_ARGUMENT")
+        refused(lambda: rpc("set_parameter", instance=target, name="osc_1_level", value=.1,
+                            allowStoppedAudio=True), "BAD_ARGUMENT")
+        held = refused(lambda: rpc(apply, **plan["next"]["arguments"]), "PREVIEW_NEEDS_AUDIO")
+        assert held["applied"] == {} and "checkId" not in held
+        refused(lambda: rpc(apply, **plan["next"]["arguments"], allowStoppedAudio=False), "PREVIEW_NEEDS_AUDIO")
+        refused(lambda: command("apply-preview", pid, *choice["cliArgs"]), "PREVIEW_NEEDS_AUDIO")
+        edited(lambda: rpc(apply, **plan["next"]["arguments"], allowStoppedAudio=True), new)
+        edited(lambda: command("apply-preview", pid, "--allow-stopped-audio", *choice["cliArgs"]), new)
+        live[b]["capabilities"].pop("previewAudioGuard")
         check = "cd" * 16
         get = "get_parameter"
         refused(lambda: rpc(get, instance=target, checkId=check), "UNSUPPORTED")

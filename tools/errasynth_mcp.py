@@ -558,7 +558,7 @@ def _first_patch(client, hello):
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
                  "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "parameterPreview", "physicalUnits", "isolatedAnalysis", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
-    for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "parameterReadback", "rollPhrase"):
+    for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "previewAudioGuard", "parameterReadback", "rollPhrase"):
         if key in caps:
             patch["capabilities"][key] = caps[key]
     _read_patch(client, caps, patch)
@@ -584,6 +584,8 @@ def _first_patch(client, hello):
         steps.append("wave_frame get then preview. Use returned revision for set and read back.")
     if caps.get("applyParameterPreview"):
         steps.append("For edits to an existing sound, set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview on the same instance with previewId only. On conflict keep the user's edits and read back.")
+    if caps.get("previewAudioGuard"):
+        steps.append("On PREVIEW_NEEDS_AUDIO nothing was written or queued. Resume processing and ask before applying the same preview. Never auto-retry.")
     if caps.get("parameterReadback"):
         steps.append("If apply returns checkId, let host audio run and use the read-only readback call before saving. Report differences. Never restore them automatically.")
         if caps.get("rollPhrase"):
@@ -665,7 +667,7 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "applyParameterPreview", "parameterReadback", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "applyParameterPreview", "previewAudioGuard", "parameterReadback", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
                                            "waveAudition", "noteGrid", "phraseRender", "rollPhrase", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
                 "target": "port:%d" % item.port,
                 "editTarget": osx.edit_target(item.port, hello.get("instanceId"))}
@@ -800,6 +802,8 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["readback"] = "After applying, let host audio run, then get_parameter with checkId on the same editTarget. Before saving, review changed values with the user. No automatic retries."
     if caps.get("applyParameterPreview"):
         info["guide"]["preview"] = "For existing sounds use set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview with the same editTarget and previewId. If stale, preserve manual edits and read back."
+        if caps.get("previewAudioGuard"):
+            info["guide"]["previewAudioGuard"] = "PREVIEW_NEEDS_AUDIO made no change. Resume processing and ask again. Only use allowStoppedAudio with explicit permission to edit while processing is stopped."
         if caps.get("rollPhrase"):
             info["guide"]["editAudition"] = "Add audition with source project or demo to this preview for isolated A/B. Use wavDir for audio. Host automation is visible only after delivery, so process pending edits first."
     elif caps.get("parameterPreview"):
@@ -930,10 +934,11 @@ def tool_set_parameters(args: dict) -> str:
 
 
 def tool_apply_parameter_preview(args: dict) -> str:
-    if set(args) - {"previewId", "instance"}:
-        raise osx.ErraSynthError("Pass previewId only on the original instance.", "BAD_ARGUMENT")
+    if set(args) - {"previewId", "instance", "allowStoppedAudio"}:
+        raise osx.ErraSynthError("Use the original previewId. Do not resend values.", "BAD_ARGUMENT")
     client = get_client()
-    result = client.apply_parameter_preview(_require(args, "previewId"))
+    result = client.apply_parameter_preview(_require(args, "previewId"),
+                                            allow_stopped_audio=args.get("allowStoppedAudio", False))
     if result.get("checkId"):
         result["readbackHint"] = ("After audio runs and before saving, use readback on this instance. "
                                   "Report differences and keep the user's changes. Never auto-reapply.")
@@ -1841,8 +1846,8 @@ def _check_edit_fields(name, args):
     """Reject ambiguous edit targets before either frontend dispatches them."""
     if "dry_run" in args or (name != "set_parameters" and {"dryRun", "presetEdit", "audition"}.intersection(args)):
         raise osx.ErraSynthError("Use set_parameters with dryRun=true to preview.", "BAD_ARGUMENT")
-    if "previewId" in args and name != "apply_parameter_preview":
-        raise osx.ErraSynthError("Use apply_parameter_preview with previewId only.", "BAD_ARGUMENT")
+    if ("previewId" in args or "allowStoppedAudio" in args) and name != "apply_parameter_preview":
+        raise osx.ErraSynthError("Use previewId and allowStoppedAudio only with apply_parameter_preview.", "BAD_ARGUMENT")
     if "checkId" in args and name != "get_parameter":
         raise osx.ErraSynthError("Use checkId only with get_parameter. No controls written.", "BAD_ARGUMENT")
     if name == "save_preset" and "name" in args:
@@ -2004,11 +2009,12 @@ TOOLS = [
     },
     {
         "name": "apply_parameter_preview",
-        "description": "Apply a reviewed set_parameters preview (dryRun=true, presetEdit=true) once on the same instrument. If stale, keep user edits. Never retry as a direct write. If given a readback call, use it after audio resumes and before saving.",
+        "description": "Apply a reviewed preview once on the same instrument. PREVIEW_NEEDS_AUDIO writes nothing. Ask to resume processing. Never bypass or retry automatically. If stale, keep user edits. Use readback after audio runs and before saving.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "previewId": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Single-use ID. Last 8 previews per instance, 5 minutes."},
+                "allowStoppedAudio": {"type": "boolean", "default": False, "description": "Only with previewAudioGuard and explicit permission to edit with audio processing stopped. Later host input can change the result."},
             },
             "required": ["previewId"],
             "additionalProperties": False,

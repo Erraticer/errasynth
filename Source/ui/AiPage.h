@@ -4636,9 +4636,12 @@ private:
                              { "description", "For revising an existing patch use with dryRun=true. Review changes, then use apply_parameter_preview. Host automation may arrive after preview." } } } },
                   Json { "values" }),
             tool ("apply_parameter_preview", "Apply the exact reviewed set_many preview once without automation points. "
+                  "PREVIEW_NEEDS_AUDIO writes nothing. Ask to resume processing, never bypass or retry automatically. "
                   "If stale, keep the user's edits and read back. Never retry with a direct write. "
                   "If you offered an A/B for user review, wait for the user.",
-                  Json { { "previewId", pStr ("From a valid dryRun=true presetEdit=true preview, within 5 minutes") } },
+                  Json { { "previewId", pStr ("From a valid dryRun=true presetEdit=true preview, within 5 minutes") },
+                         { "allowStoppedAudio", { { "type", "boolean" }, { "default", false },
+                            { "description", "VST3 only, with explicit permission to edit while audio processing is stopped." } } } },
                   Json { "previewId" }),
             tool ("reset", "Return controls to their default.",
                   Json { { "name", pStr ("one parameter") }, { "prefix", pStr ("or a prefix") } }),
@@ -5034,6 +5037,12 @@ private:
             if (out.params.size() != list.at ("params").size()
                 || out.connections.size() != mod.at ("connections").size())
                 return false;
+            // A successful preview checks these counters up to commit.
+            // Read locally so generations never enter the model transcript.
+            if (processor_.wrapperType == juce::AudioProcessor::wrapperType_VST3)
+                for (auto p = out.params.begin(); p != out.params.end(); ++p)
+                    if (const auto input = processor_.presetInputEpoch (p.key()))
+                        out.hostInputs.emplace (p.key(), input);
 
             const Json curves = Json::parse (server_.dispatchLocal (
                 R"({"cmd":"mod","action":"curve","op":"list"})").toStdString());
@@ -5606,37 +5615,54 @@ private:
         // function, because two of the four exits are `return`s above this line.
     }
 
-    void prepareWrite()
+    void rebasePending (const osai::UndoSnapshot& live)
     {
-        if (! havePending_) beginUndoStep();
+        // A hand edit to a loader control also protects the PCM.
+        if (pendingAssets_.sampleLoaded)
+            for (const char* key : osai::TurnAssets::sampleKeys)
+                if (lastTool_.params.count (key) && live.params.count (key)
+                    && (lastTool_.params.at (key) != live.params.at (key)
+                        || pending_.hostTookOver (key, lastTool_, live)))
+                {
+                    pendingAssets_.record ({}, "sample", {}, {});
+                    break;
+                }
+        osai::rebaseTurn (pending_, lastTool_, live);
+    }
+
+    void prepareWrite (bool reviewed = false)
+    {
+        if (! havePending_)
+        {
+            beginUndoStep();
+            if (reviewed) lastTool_ = pending_;
+        }
         else if (! lastTool_.params.empty() && ! pending_.params.empty())
         {
             osai::UndoSnapshot live;
             if (! takeSnapshot (live)) pending_ = {};
             else
             {
-                // A hand edit to one of the loader controls also protects the
-                // PCM, including when another tool follows before the click.
-                if (pendingAssets_.sampleLoaded)
-                    for (const char* key : osai::TurnAssets::sampleKeys)
-                        if (lastTool_.params.count (key) && live.params.count (key)
-                            && lastTool_.params.at (key) != live.params.at (key))
-                        {
-                            pendingAssets_.record ({}, "sample", {}, {});
-                            break;
-                        }
-                osai::rebaseTurn (pending_, lastTool_, live);
+                rebasePending (live);
+                if (reviewed) lastTool_ = std::move (live);
             }
         }
-        // Invalidate the previous receipt before starting another write.
-        lastTool_ = {};
+        // Only a reviewed parameter edit has a precise write receipt.
+        if (! reviewed) lastTool_ = {};
     }
 
-    void completeWrite()
+    void completeWrite (const Json* reviewed = nullptr)
     {
         osai::UndoSnapshot settled;
         if (! pending_.params.empty() && takeSnapshot (settled))
+        {
+            if (reviewed != nullptr)
+            {
+                osai::projectPreviewWrites (pending_, lastTool_, *reviewed);
+                rebasePending (settled);
+            }
             lastTool_ = std::move (settled);
+        }
         else
             pending_ = {};
     }
@@ -5696,7 +5722,8 @@ private:
                 && args.count ("dryRun") && args.at ("dryRun") == true;
             const bool writes = ! blocked && name != "wave_compare" && ! readCurve && ! previewBatch
                                 && name != "generate_sample" && osai::toolMutates (name);
-            if (writes) prepareWrite();
+            const bool reviewed = name == "apply_parameter_preview";
+            if (writes) prepareWrite (reviewed);
 
             pushToolStart (juce::String (name), name == "wave_compare" ? juce::String() : juce::String (args.dump()));
 
@@ -5714,7 +5741,7 @@ private:
 
             if (writes && ! pending_.params.empty())
             {
-                completeWrite();
+                completeWrite (reviewed ? &result : nullptr);
                 if (name != "library_wavetable_load" && name != "mod_curve" && name != "lfo_shape"
                     && osai::toolLeavesTrace (name)
                     && result.is_object() && result.value ("ok", false))
@@ -5787,6 +5814,11 @@ private:
 
     juce::String describeResult (const std::string& tool, const Json& result) const
     {
+        if (tool == "apply_parameter_preview" && hasKey (result, "code"))
+        {
+            if (result["code"] == "PREVIEW_NEEDS_AUDIO") return "未写入 · 请恢复音频处理后再确认";
+            if (result["code"] == "STALE_PREVIEW") return "未写入 · 参数已变，请重新预览";
+        }
         if (tool == "wave_compare" && result.is_object() && result.value ("queued", false))
             return "已提出两版波表";
         if (hasKey (result, "error"))
@@ -5854,7 +5886,10 @@ private:
                 return "未写入 · 请检查参数";
             if (result.value ("dryRun", false))
                 return "仅预览 · " + juce::String ((int) result.at ("changes").size()) + " 项参数";
-            return "已写入 " + juce::String ((int) result["applied"].size()) + " 项参数";
+            const int count = (int) result["applied"].size()
+                            - (hasKey (result, "unchanged") ? (int) result["unchanged"].size() : 0);
+            if (tool == "apply_parameter_preview" && count == 0) return "参数未变";
+            return "已写入 " + juce::String (count) + " 项参数";
         }
         if (hasKey (result, "applied"))
         {
@@ -5942,8 +5977,8 @@ private:
     {
         if (args.count ("checkId") && name != "get")
             throw std::runtime_error ("Use get with checkId only.");
-        if (args.count ("previewId") && name != "apply_parameter_preview")
-            throw std::runtime_error ("Use apply_parameter_preview with previewId only.");
+        if ((args.count ("previewId") || args.count ("allowStoppedAudio")) && name != "apply_parameter_preview")
+            throw std::runtime_error ("Use previewId and allowStoppedAudio only with apply_parameter_preview.");
         if (args.count ("dry_run") || args.count ("audition")
             || (name != "set_many" && (args.count ("dryRun") || args.count ("presetEdit"))))
             throw std::runtime_error ("Use set_many with dryRun=true to preview, or measure for a phrase.");
@@ -6043,9 +6078,10 @@ private:
         }
         else if (name == "apply_parameter_preview")
         {
-            if (! args.is_object() || args.size() != 1 || ! opt ("previewId"))
-                throw std::runtime_error ("Pass previewId only.");
+            if (! args.is_object() || args.size() != 1 + args.count ("allowStoppedAudio") || ! opt ("previewId"))
+                throw std::runtime_error ("Use the original previewId. Do not resend values.");
             req = { { "cmd", "applyParameterPreview" }, { "previewId", args.at ("previewId") } };
+            if (args.count ("allowStoppedAudio")) req["allowStoppedAudio"] = args.at ("allowStoppedAudio");
         }
         else if (name == "reset")
         {

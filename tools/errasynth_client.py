@@ -851,6 +851,8 @@ class Client:
             error = ErraSynthError(message, reply.get("code") or classify(message))
             if error.code == "STALE_PREVIEW" and isinstance(reply.get("conflicts"), list):
                 error.details = {"conflicts": reply["conflicts"], "applied": {}}
+            if error.code == "PREVIEW_NEEDS_AUDIO" and reply.get("applied") == {}:
+                error.details = {"applied": {}}
             raise error
         return reply
 
@@ -1020,13 +1022,20 @@ class Client:
             raise error
         return result
 
-    def apply_parameter_preview(self, preview_id: str) -> dict:
+    def apply_parameter_preview(self, preview_id: str, *, allow_stopped_audio: bool = False) -> dict:
         """Apply only the reviewed values held by this VST3 or standalone instrument."""
         if (not isinstance(preview_id, str) or len(preview_id) != 32
                 or any(c not in "0123456789abcdef" for c in preview_id)):
             raise ErraSynthError("Use the previewId from a valid preset edit preview.", "BAD_ARGUMENT")
-        if self.hello().get("capabilities", {}).get("applyParameterPreview") is not True:
+        if not isinstance(allow_stopped_audio, bool):
+            raise ErraSynthError("allowStoppedAudio must be a boolean.", "BAD_ARGUMENT")
+        capabilities = self.hello().get("capabilities", {})
+        if capabilities.get("applyParameterPreview") is not True:
             raise ErraSynthError("Guarded preview unavailable. No controls written.", "UNSUPPORTED")
+        if allow_stopped_audio:
+            if capabilities.get("previewAudioGuard") is not True:
+                raise ErraSynthError("Stopped edit option unavailable on this instance. No controls written.", "UNSUPPORTED")
+            return self.call(cmd="applyParameterPreview", previewId=preview_id, allowStoppedAudio=True)
         return self.call(cmd="applyParameterPreview", previewId=preview_id)
 
     def check_parameter_edit(self, check_id: str) -> dict:

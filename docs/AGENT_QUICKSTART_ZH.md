@@ -127,6 +127,8 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 - `demo` 用预设乐句，`project` 用 ErraSynth 内置钢琴窗。给 `audition` 加上指向已有目录的绝对路径 `wavDir` 可导出本地对照音频，默认只返回测量结果。去掉整个 `audition` 就只预览参数。
 - 试听适用于 1 到 8 个发生变化的连续参数。一次演奏含休止和 CC1，最多 128 个音符，含尾音最多 30 秒。独立渲染不含宿主轨道、宿主效果器或用户模块。检查 `performanceSource` 中被忽略的事件，勿把读数当成听感结论。
 - 预览后核对 `valid`、`changes`、`errors`。如果用户只想试听，到这里结束。获准应用后按 `next.tool` 和 `next.arguments` 调用原实例，只传目标和 `previewId`。每个实例保留最近 8 份预览，每份有效 5 分钟，只能应用一次。
+- VST3 乐器声明 `previewAudioGuard` 时，应用改动前会观察这台实例在本次请求期间是否继续处理音频。暂停走带时，宿主仍可能在处理音频。收到 `PREVIEW_NEEDS_AUDIO` 表示本次没有写入，也没有排队。恢复音频处理后，请用户核对并重新确认，原预览的有效期不会延长。不要自动重试或改走普通写入。
+- 只有用户明确要求在音频停止处理时仍然应用，才可在同一调用加 `allowStoppedAudio: true`（命令行用 `--allow-stopped-audio`）。仍会核对原实例、有效期、手动修改和自动化写入。恢复处理后宿主可能送来新值，保存前务必复查。结果中的 `unchanged` 列出原值已相同的参数，不会重复写入。
 - 遇到 `STALE_PREVIEW` 或 `PREVIEW_UNAVAILABLE`，保留用户新调整的部分，读回后重新预览。超时也先读回。不要直接重发旧数值。内置 Agent 用 `set_many` 的 `dryRun` 和 `presetEdit` 取得编号，另用 `measure` 的 `phrase.source` 选择乐句。
 
 ### 应用后，保存前

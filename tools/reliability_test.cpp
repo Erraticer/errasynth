@@ -110,8 +110,26 @@ int main()
         CHECK (read (x) == 40 && read (y) == oldY);
         CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
         apply["previewId"] = send (preview).at ("previewId");
+        const auto beforeDepth = p->undoDepth(), beforePosition = p->undoPosition();
+        const auto beforeEpoch = p->previewEditEpoch();
+        CHECK (send ({{"cmd", "set"}, {"name", x}, {"value", 42}, {"allowStoppedAudio", true}}).at ("code") == "BAD_ARGUMENT");
+        auto invalid = apply;
+        invalid["allowStoppedAudio"] = "true";
+        CHECK (send (invalid).at ("code") == "BAD_ARGUMENT");
+        const auto hold = send (apply);
+        CHECK (hold.at ("code") == "PREVIEW_NEEDS_AUDIO" && ! hold.at ("ok")
+               && hold.at ("applied").empty() && ! hold.count ("checkId"));
+        apply["allowStoppedAudio"] = false;
+        CHECK (send (apply) == hold && read (x) == 40 && read (y) == oldY);
+        CHECK (beforeDepth == p->undoDepth() && beforePosition == p->undoPosition() && beforeEpoch == p->previewEditEpoch());
+        const auto same = send ({{"cmd", "previewParameters"}, {"presetEdit", true}, {"values", {{x, 40}}}});
+        const auto noop = send ({{"cmd", "applyParameterPreview"}, {"previewId", same.at ("previewId")}});
+        CHECK (noop.at ("ok") && ! noop.count ("checkId") && noop.at ("unchanged") == Json::array ({x}));
+        CHECK (beforeDepth == p->undoDepth() && beforePosition == p->undoPosition());
+        apply["allowStoppedAudio"] = true;
         const auto receipt = send (apply);
         CHECK (receipt.at ("ok") == true && read (x) == 63 && read (y) == 85);
+        std::puts ("PASS preview audio: nonblocking UI, no writes or history while held, same plan on explicit stopped edit");
         CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
         CHECK (stale.count ("checkId") == 0 && receipt.at ("checkExpiresInSeconds") == 300);
         const Json verify {{"cmd", "get"}, {"checkId", receipt.at ("checkId")}};

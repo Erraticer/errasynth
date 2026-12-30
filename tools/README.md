@@ -345,6 +345,19 @@ instance. The server applies the reviewed values by ID, once. The last
 eight previews on each instance expire individually after five minutes.
 The equivalent CLI is `setmany --dry-run --preset-edit` followed by
 `apply-preview PREVIEW_ID` with the same port and instance ID.
+
+On a VST3 instrument advertising `previewAudioGuard`, a change requires a
+new audio block on that instance during the request. A paused transport
+can still process audio. `PREVIEW_NEEDS_AUDIO` means nothing was written
+or queued. Resume processing and ask for confirmation before applying
+the same preview. Its expiry does not move. Never retry or fall back to
+an ordinary write automatically. Only if the user explicitly requests
+editing while processing is stopped, add `allowStoppedAudio: true` to
+that call (CLI `--allow-stopped-audio`). Instance, expiry, conflict and
+automation write checks still apply. Check the values after processing
+resumes. The optional `unchanged` list identifies targets already at
+the requested value that required no write.
+
 On `STALE_PREVIEW` or `PREVIEW_UNAVAILABLE`, read back and make a new
 proposal that preserves intervening edits. A timeout needs readback too.
 Unrelated controls remain editable. A preview does not lock the DAW or

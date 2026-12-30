@@ -85,6 +85,8 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["capabilities"]["presetEdit"] = processor.supportsPresetEdit();
         b["capabilities"]["applyParameterPreview"] = processor.supportsPresetEdit();
         if (processor.supportsPresetEdit()) b["capabilities"]["parameterReadback"] = true;
+        if (processor.wrapperType == juce::AudioProcessor::wrapperType_VST3)
+            b["capabilities"]["previewAudioGuard"] = true;
         b["capabilities"]["waveAudition"] = true;
         b["capabilities"]["noteGrid"] = true;
         b["capabilities"]["phraseRender"] = true;
@@ -119,7 +121,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
             Json{{"cmd", "previewParameters"}, {"args", "values{}, [presetEdit]"}, {"does", "strict dry run. With presetEdit on VST3 or standalone instruments, valid previews include a single-use previewId."}},
-            Json{{"cmd", "applyParameterPreview"}, {"args", "previewId"}, {"does", "apply that exact preset edit once on this instance. A changed target or required sync mode cancels the batch."}},
+            Json{{"cmd", "applyParameterPreview"}, {"args", "previewId[, allowStoppedAudio]"}, {"does", "Apply the reviewed edit once. VST3 checks for new audio blocks. PREVIEW_NEEDS_AUDIO retains the preview without writing. Only allow a stopped edit if explicitly requested."}},
             Json{{"cmd", "setManyStrict"}, {"args", "values{}"}, {"does", "validate all names and ranges before writing a single undo group"}},
             Json{{"cmd", "setPresetParameters"}, {"args", "values{}"}, {"does", "strict instrument edit without automation points. Check presetEdit and read back through the bridge."}},
             Json{{"cmd", "setMany"}, {"args", "values{} | pairs[][name,value]"}, {"does", "write many"}},
