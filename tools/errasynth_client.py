@@ -5,12 +5,13 @@ No third-party dependencies - stdlib only, so an agent can just run it.
 The synth listens on 127.0.0.1 and speaks one JSON object per line. Each running
 instance drops a discovery file in
 
-    %APPDATA%/ErraSynth/instances/<pid>.json           (Windows - note: Roaming,
+    %APPDATA%/ErraSynth/instances                      (Windows - note: Roaming,
     ~/Library/ErraSynth/instances                       not Local, because that is
     $XDG_CONFIG_HOME/ErraSynth/instances                what JUCE calls
                                                         userApplicationDataDirectory)
 
-containing its pid, port and token, so we never have to guess or scan. Several
+containing its pid, port and token. Hosted instances use one file per instance
+even when sharing a PID. The client never has to guess or scan. Several
 locations are checked, so moving that folder would not break discovery. The
 token is what the port demands before it answers anything (see ControlServer.h);
 this module reads it out of the card for you, which is why no call site here
@@ -28,12 +29,15 @@ import base64
 import array
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 DEFAULT_PORT = 9765
 CONNECT_TIMEOUT = 2.0
@@ -70,8 +74,8 @@ PROBE_TIMEOUT = 0.25
 # connects, so they go out together instead.
 MAX_DISCOVERY_THREADS = 16
 
-# A card whose port answers nothing may still belong to an instance that is
-# merely starting up, so pruning waits this long before believing it is gone.
+# Even an explicitly refused connection may belong to a starting instance.
+# Age alone never establishes that a registration is obsolete.
 STARTUP_GRACE_SECONDS = 60.0
 
 
@@ -161,6 +165,27 @@ def _home() -> str:
     return os.path.expanduser("~")
 
 
+def _roaming_root() -> str:
+    return os.environ.get("APPDATA") or os.path.join(_home(), "AppData", "Roaming")
+
+
+def registration_root_mismatch() -> bool:
+    """Compare the current process's shell folder and environment, never search other profiles."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        shell = ctypes.create_unicode_buffer(32768)
+        # Same CSIDL_APPDATA lookup as JUCE, without creating a directory.
+        if ctypes.windll.shell32.SHGetSpecialFolderPathW(None, shell, 26, False) and shell.value:
+            def key(value):
+                return os.path.normcase(os.path.normpath(value))
+            return key(shell.value) != key(_roaming_root())
+    except (AttributeError, ImportError, OSError, ValueError):
+        pass  # Optional diagnostic. A failed lookup cannot establish a mismatch.
+    return False
+
+
 def instance_dirs() -> list[str]:
     """Every place an instance card could be, most likely first.
 
@@ -168,7 +193,7 @@ def instance_dirs() -> list[str]:
     fallbacks in case that ever changes.
     """
     if sys.platform == "win32":
-        roaming = os.environ.get("APPDATA") or os.path.join(_home(), "AppData", "Roaming")
+        roaming = _roaming_root()
         local = os.environ.get("LOCALAPPDATA") or os.path.join(_home(), "AppData", "Local")
         roots = [os.path.join(roaming, "ErraSynth"),
                  os.path.join(local, "ErraSynth")]
@@ -191,6 +216,22 @@ def instance_dir() -> str:
 #: probe scripts in this folder). A Client does its own lookup and its own
 #: refresh, because it may outlive an instance restart.
 _TOKEN_CACHE: dict[int, str] = {}
+
+
+# The introductory patch is a sequence of optional reads. Share one deadline
+# across that sequence, never across MCP workers or later, deliberate calls.
+_read_deadline = ContextVar("errasynth_read_deadline", default=None)
+
+
+@contextmanager
+def initial_read_window(seconds: float):
+    deadline = time.monotonic() + seconds
+    prior = _read_deadline.get()
+    marker = _read_deadline.set(deadline if prior is None else min(prior, deadline))
+    try:
+        yield
+    finally:
+        _read_deadline.reset(marker)
 
 
 def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
@@ -221,14 +262,29 @@ def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
         request = dict(request, token=token)
 
     payload = (json.dumps(request) + "\n").encode("utf-8")
+    deadline = _read_deadline.get()
+    started = time.monotonic()
+    def remaining(limit):
+        if deadline is None:
+            return limit
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ErraSynthError("Initial read window elapsed", "TIMEOUT")
+        return min(left, limit)
+
+    phase = "connection"
     try:
         with socket.create_connection(
                 ("127.0.0.1", port),
-                timeout=CONNECT_TIMEOUT if connect_timeout is None else connect_timeout) as sock:
-            sock.settimeout(timeout)
+                timeout=remaining(CONNECT_TIMEOUT if connect_timeout is None else connect_timeout)) as sock:
+            phase = "request"
+            sock.settimeout(remaining(timeout))
             sock.sendall(payload)
+            phase = "reply"
             buf = b""
             while b"\n" not in buf:
+                if deadline is not None:
+                    sock.settimeout(remaining(timeout))
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
@@ -238,9 +294,11 @@ def _talk(port: int, request: dict, timeout: float = CONNECT_TIMEOUT,
         raise ErraSynthError("port %d is not accepting connections (%s)" % (port, e),
                              "UNREACHABLE") from e
     except (socket.timeout, TimeoutError) as e:
-        raise ErraSynthError(
-            "port %d did not answer within %ss - the instance may be busy or frozen"
-            % (port, timeout), "TIMEOUT") from e
+        error = ErraSynthError(
+            "port %d timed out during %s after %.2fs"
+            % (port, phase, time.monotonic() - started), "TIMEOUT")
+        error.phase = phase
+        raise error from e
     except OSError as e:
         raise ErraSynthError("cannot reach port %d: %s" % (port, e), "UNREACHABLE") from e
 
@@ -271,46 +329,86 @@ class Instance:
         return "pid %s  port %s  preset %s" % (self.pid, self.port, self.info.get("preset", "?"))
 
 
-def _probe(port: int, token: str = "", *, verify=False) -> dict | None:
+def _probe_failure(exc) -> str:
+    if isinstance(exc.__cause__, ConnectionRefusedError):
+        return "connectionRefused"
+    if isinstance(exc, ErraSynthError):
+        if exc.code == "TIMEOUT":
+            return {"connection": "connectTimeout", "request": "sendTimeout",
+                    "reply": "replyTimeout"}.get(getattr(exc, "phase", None), "timeout")
+        if exc.code == "PROTOCOL":
+            return "invalidReply"
+        if exc.code == "UNREACHABLE":
+            return "unreachable"
+    return "probeFailed"
+
+
+def _probe(port: int, token: str = "", *, verify=False, failures=None) -> dict | None:
     """One `hello` against one port; None when nothing live answers.
 
-    Two answers mean "not somewhere to send a call", and only one of them means
-    "gone": a port that refuses the token is an instance this account may not
-    drive, and a port that does not answer is an instance that exited. Both are
-    None.
+    A missed probe cannot establish that the instance exited. Each worker may
+    record one fixed category, never a card, exception message or reply field.
 
-    TOO_MANY_CLIENTS is the third case and gets returned: the synth is alive and
-    it is ours, it just has no free slot this instant. Reporting it as gone would
-    tell an agent there is no synth when there is one - and the fix (close a
-    connection) is on the caller's side, so it needs to see the instance to know
-    that.
+    TOO_MANY_CLIENTS remains visible as busy.
     """
     request = {"cmd": "hello"}
     if token:
         request["token"] = token
     try:
-        reply = _talk(port, request, timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT)
+        # An empty registration may belong to a legacy build. During discovery
+        # use this snapshot even then, without a cache lookup or a second scan.
+        reply = _talk(port, request, timeout=PROBE_TIMEOUT, connect_timeout=PROBE_TIMEOUT,
+                      token=token if failures is not None else None)
     except Exception as exc:
+        if failures is not None:
+            failures.append(_probe_failure(exc))
         if verify and not isinstance(exc.__cause__, ConnectionRefusedError):
             return {"unverified": True}
         return None
+    if failures is not None and (
+            not isinstance(reply, dict) or ("ok" not in reply and "code" not in reply)
+            or type(reply.get("ok", False)) is not bool or type(reply.get("pid", 0)) is not int
+            or not isinstance(reply.get("capabilities", {}), dict)
+            or not isinstance(reply.get("instanceId"), (str, type(None)))):
+        failures.append("invalidReply")
+        return {"unverified": True} if verify else None
     if reply.get("ok"):
         return reply
     if reply.get("code") == "TOO_MANY_CLIENTS":
         return reply
+    if failures is not None:
+        code = reply.get("code")
+        failures.append("unauthorized" if code == "UNAUTHORIZED" else
+                        "staleInstance" if code == "STALE_INSTANCE" else "rejected")
     return {"unverified": True} if verify else None
 
 
-def _remove_quietly(path: str) -> int:
-    """Delete one file; 1 when it went away, 0 when it was already gone."""
+def _remove_stale_card(candidate) -> int:
+    """Recheck an old registration after probing. Keep changed or unrelated files."""
+    port, (path, pid, stamp, token) = candidate
     try:
+        name = os.path.basename(path)
+        if (pid <= 0 or not 1 <= port <= 65535 or time.time() - stamp <= STARTUP_GRACE_SECONDS
+                or (name != f"{pid}.json" and not name.startswith(f"{pid}-{port}-"))
+                or os.path.islink(path) or os.path.getmtime(path) != stamp):
+            return 0
+        with open(path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        # Legacy registrations can lack the app field. Require a matching
+        # credential in that case. Never remove arbitrary JSON by port alone.
+        if (not isinstance(meta, dict) or meta.get("app", "ErraSynth") != "ErraSynth"
+                or ("app" not in meta and not token)
+                or type(meta.get("pid")) is not int or type(meta.get("port")) is not int
+                or meta.get("pid") != pid or meta.get("port") != port
+                or meta.get("token", "") != token or os.path.getmtime(path) != stamp):
+            return 0
         os.remove(path)
         return 1
-    except OSError:
+    except (OSError, ValueError):
         return 0
 
 
-def _port_cards(*, verify=False) -> dict[int, list[tuple[str, int, float, str]]]:
+def _port_cards(*, verify=False, diagnostics=None) -> dict[int, list[tuple[str, int, float, str]]]:
     """Every port any card mentions -> [(card path, pid on card, mtime, token)].
 
     A card that cannot be parsed is skipped rather than fatal: instances are
@@ -323,26 +421,34 @@ def _port_cards(*, verify=False) -> dict[int, list[tuple[str, int, float, str]]]
     """
     by_port: dict[int, list[tuple[str, int, float, str]]] = {}
     for d in instance_dirs():
-        if not os.path.isdir(d):
+        if diagnostics is None and not os.path.isdir(d):
             continue
         try:
             names = sorted(os.listdir(d))
-        except OSError:
+        except OSError as exc:
+            if diagnostics is not None and not isinstance(exc, FileNotFoundError):
+                diagnostics["unreadableDirs"] += 1
             if verify:
                 raise selection_error("AMBIGUOUS_INSTANCE", "Cannot read all instance cards. Select a port.")
             continue
         for name in names:
             if not name.endswith(".json"):
                 continue
+            if diagnostics is not None:
+                diagnostics["cardsSeen"] += 1
             path = os.path.join(d, name)
             try:
                 mtime = os.path.getmtime(path)
                 with open(path, "r", encoding="utf-8") as fh:
                     meta = json.load(fh)
                 port = int(meta["port"])
+                if diagnostics is not None and (type(meta["port"]) not in (int, str) or not 1 <= port <= 65535):
+                    raise ValueError("Invalid discovery port")
                 card_pid = int(meta.get("pid", 0))
                 token = str(meta.get("token") or "")
-            except Exception:
+            except Exception as exc:
+                if diagnostics is not None:
+                    diagnostics["unreadableCards" if isinstance(exc, OSError) else "invalidCards"] += 1
                 if verify:
                     raise selection_error("AMBIGUOUS_INSTANCE", "Incomplete instance card. Retry or select a port.")
                 continue
@@ -356,19 +462,52 @@ def _matching_cards(cards, pid):
     return [card for card in cards if card[1] == pid] if pid else cards
 
 
+def _current_card(cards):
+    # After a clock correction a leftover on a recycled port can appear to be
+    # newer than a freshly published card. Prefer a plausible timestamp. This
+    # never probes more candidates, and hello still has to verify the identity.
+    if len(cards) == 1:
+        return cards[0]
+    ceiling = time.time() + 2.0
+    latest = max(cards, key=lambda card: (card[2] <= ceiling, card[2]))
+    if sys.platform != "win32" or latest[1] <= 0:
+        return latest
+    # Two hosted identities sharing this PID and port represent successive
+    # lifetimes. A heartbeat or clock change can advance the OLD modification
+    # time past the new one. Windows creation time remains stable on a touch.
+    def hosted(card):
+        return (card[1] == latest[1]
+                and re.fullmatch(rf"{card[1]}-\d+-[0-9a-f]{{32}}(?:-[0-9a-f]{{32}})?\.json",
+                                 os.path.basename(card[0])))
+    if not hosted(latest):
+        return latest
+    peers = [card for card in cards if hosted(card)]
+    if len(peers) < 2:
+        return latest
+    try:
+        def created(card):
+            stats = os.stat(card[0], follow_symlinks=False)
+            birth = getattr(stats, "st_birthtime_ns", stats.st_ctime_ns)
+            return (birth <= ceiling * 1e9, birth, card[2] <= ceiling, card[2])
+        return max(peers, key=created)
+    except OSError:
+        return latest  # A concurrent unload removed a file.
+
+
 def token_for_port(port: int, pid: int | None = None) -> str:
     """Resolve the current local registration, scoped to hello's PID when known."""
     cards = _matching_cards(_port_cards().get(port, []), pid)
     if not cards:
         return ""
-    return max(cards, key=lambda c: c[2])[3]
+    return _current_card(cards)[3]
 
 
-def discover(clean_stale: bool = False, *, verify=False) -> list[Instance]:
+def discover(clean_stale: bool = False, *, verify=False, diagnostics=None) -> list[Instance]:
     """Instances in descending PID order. Never treat that order as selection.
 
-    A card left behind by an instance that was killed rather than closed is
-    skipped (and deleted when clean_stale is set).
+    Pass a fresh Counter as diagnostics to summarize a read-only discovery.
+    Each worker records its own result. The caller combines them after join.
+    Explicit clean_stale removes only old, unchanged cards on connection refusal.
 
     Cards are grouped by port before anything is probed, so N cards pointing at
     one port cost one probe instead of N - the allocator starts every instance
@@ -377,15 +516,17 @@ def discover(clean_stale: bool = False, *, verify=False) -> list[Instance]:
     looping over them one at a time is what turned a folder with a few hundred
     cards into a 15-second stall on the first call.
     """
-    by_port = _port_cards(verify=verify)
+    by_port = _port_cards(verify=verify, diagnostics=diagnostics)
     if not by_port:
         return []
 
     ports = list(by_port)
+    failures = {p: [] for p in ports} if diagnostics is not None or clean_stale else None
 
     def probe_port(p: int) -> dict | None:
-        # the newest card naming a port is the one that describes it
-        token = max(by_port[p], key=lambda c: c[2])[3]
+        token = _current_card(by_port[p])[3]
+        if failures is not None:
+            return _probe(p, token, verify=verify, failures=failures[p])
         return _probe(p, token, verify=True) if verify else _probe(p, token)
 
     if len(ports) == 1:
@@ -395,22 +536,22 @@ def discover(clean_stale: bool = False, *, verify=False) -> list[Instance]:
                 max_workers=min(len(ports), MAX_DISCOVERY_THREADS)) as pool:
             replies = list(zip(ports, pool.map(probe_port, ports)))
 
+    if diagnostics is not None:
+        diagnostics["probes"] = len(ports)
+        for reasons in failures.values():
+            diagnostics.update(reasons)
+
     found: list[Instance] = []
     for port, info in replies:
         if info is None:
-            # the instance is gone but left its card behind; drop every card
-            # naming it, not just the first, or the folder never shrinks
-            if clean_stale:
-                for path, _card_pid, _mtime, _token in by_port[port]:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+            if clean_stale and failures[port] == ["connectionRefused"]:
+                for card in by_port[port]:
+                    _remove_stale_card((port, card))
             continue
 
         # trust the pid the instance reports over the one on the card: a stale
         # card can point at a port a newer instance has since taken over
-        card_pid = max(by_port[port], key=lambda c: c[2])[1]
+        card_pid = _current_card(by_port[port])[1]
         found.append(Instance(int(info.get("pid", card_pid)), port, info))
 
     found.sort(key=lambda i: i.pid, reverse=True)
@@ -504,10 +645,9 @@ def card_count() -> int:
 
 
 def prune_cards() -> dict[str, int]:
-    """Delete cards that cannot describe a live instance.
+    """Explicit maintenance for old cards on refused or confirmed reused ports.
 
-    A live port may have multiple registrations after an unclean exit.
-    Keep the confirmed owner's records. Without a PID preserve ambiguous cards.
+    Keep ambiguous replies, fresh registrations and the confirmed owner's cards.
 
     Returns {"removed": n, "kept": n}.
     """
@@ -517,8 +657,10 @@ def prune_cards() -> dict[str, int]:
 
     ports = list(by_port)
 
-    def probe_port(p: int) -> dict | None:
-        return _probe(p, max(by_port[p], key=lambda c: c[2])[3])
+    def probe_port(p: int):
+        failures = []
+        info = _probe(p, _current_card(by_port[p])[3], failures=failures)
+        return info, failures == ["connectionRefused"]
 
     if len(ports) == 1:
         replies = [(ports[0], probe_port(ports[0]))]
@@ -528,25 +670,15 @@ def prune_cards() -> dict[str, int]:
             replies = list(zip(ports, pool.map(probe_port, ports)))
 
     removed = 0
-    kept = 0
-    now = time.time()
-    doomed: list[str] = []
-    for port, info in replies:
-        cards = sorted(by_port[port], key=lambda c: c[2], reverse=True)
-        if info is not None:
+    doomed = []
+    for port, (info, refused) in replies:
+        cards = by_port[port]
+        if refused:
+            doomed.extend((port, card) for card in cards)
+        elif info and info.get("ok") is True:
             pid = info.get("pid")
-            owners = _matching_cards(cards, pid)
-            if pid and owners:
-                doomed.extend(c[0] for c in cards if c[1] != pid)
-            kept += len(owners or cards)
-        else:
-            # nothing answers, so these cards describe instances that are gone -
-            # except a card written moments ago, which is what an instance still
-            # starting up looks like
-            stale = [c[0] for c in cards if now - c[2] > STARTUP_GRACE_SECONDS]
-            doomed.extend(stale)
-            if len(stale) < len(cards):
-                kept += 1
+            if pid and _matching_cards(cards, pid):
+                doomed.extend((port, card) for card in cards if card[1] != pid)
 
     if doomed:
         # Deleting a few thousand small files one at a time took two minutes
@@ -555,12 +687,12 @@ def prune_cards() -> dict[str, int]:
         # parallel, which brings the same sweep down to a couple of seconds.
         with ThreadPoolExecutor(
                 max_workers=min(len(doomed), MAX_DISCOVERY_THREADS)) as pool:
-            removed = sum(pool.map(_remove_quietly, doomed))
-    return {"removed": removed, "kept": kept}
+            removed = sum(pool.map(_remove_stale_card, doomed))
+    return {"removed": removed, "kept": sum(map(len, by_port.values())) - removed}
 
 
 def stale_cards() -> list[str]:
-    """Discovery files whose instance no longer answers - left by a hard kill."""
+    """Unconfirmed cards for the CLI count. A missed probe does not prove exit."""
     live_ports = {i.port for i in discover()}
     stale: list[str] = []
     for d in instance_dirs():
@@ -645,36 +777,13 @@ def newest_card(limit: int = 6) -> Instance | None:
     the instance that was just closed is usually still the newest card, so a
     couple of tries past it is normally enough.
     """
-    cards: list[tuple[float, int, str]] = []
-    for d in instance_dirs():
-        if not os.path.isdir(d):
-            continue
-        try:
-            names = os.listdir(d)
-        except OSError:
-            continue
-        for name in names:
-            if not name.endswith(".json"):
-                continue
-            path = os.path.join(d, name)
-            try:
-                mtime = os.path.getmtime(path)
-                with open(path, "r", encoding="utf-8") as fh:
-                    meta = json.load(fh)
-                port = int(meta["port"])
-                token = str(meta.get("token") or "")
-            except Exception:
-                continue
-            cards.append((mtime, port, token))
-
-    cards.sort(reverse=True)
-    tried: set[int] = set()
-    for _mtime, port, token in cards:
-        if port in tried:
-            continue
-        if len(tried) >= limit:
-            break
-        tried.add(port)
+    cards = []
+    for port, group in _port_cards().items():
+        _, _, mtime, token = _current_card(group)
+        cards.append((mtime, port, token))
+    ceiling = time.time() + 2.0
+    cards.sort(key=lambda card: (card[0] <= ceiling, card[0]), reverse=True)
+    for _mtime, port, token in cards[:max(0, limit)]:
         info = _probe(port, token)
         if info is not None:
             return Instance(int(info.get("pid", 0)), port, info)

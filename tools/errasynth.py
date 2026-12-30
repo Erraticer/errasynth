@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("instances", parents=[common], help="list running instances")
-    p.add_argument("--clean", action="store_true", help="also delete discovery files of dead instances")
+    p.add_argument("--clean", action="store_true", help="remove old, unchanged registrations after a connection refusal")
 
     sub.add_parser("info", parents=[common], help="identity, port, preset, control count")
     sub.add_parser("preset", parents=[common], help="current preset name")
@@ -428,7 +428,7 @@ def main(argv=None) -> int:
                     i.pid, i.port, i.info.get("pluginKind", ""), i.info.get("version", ""),
                     i.info.get("preset", "?"), i.info.get("instanceId") or "read-only"))
             if stale:
-                print("  (%d leftover card(s) from killed instances - rerun with --clean to remove)"
+                print("  (%d unconfirmed card(s). --clean only removes old registrations after a connection refusal.)"
                       % len(stale))
             return 0
         payload = [{"pid": i.pid, "port": i.port, **i.info} for i in live]

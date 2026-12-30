@@ -36,11 +36,112 @@ def session(*args, effect=False):
     stream = io.StringIO()
     with patch.object(bridge.osx, "Client") as client, contextlib.redirect_stdout(stream):
         client.return_value.hello.return_value = {
-            "instanceId": "test", "capabilities": {"oscillators": not effect}}
+            "instanceId": "test", "pluginKind": "effect" if effect else "instrument",
+            "capabilities": {"oscillators": not effect}}
         code = contextvars.Context().run(bridge.run_session, ["12345", "test", *args])
     if code:
         raise AssertionError(stream.getvalue())
     return json.loads(stream.getvalue())
+
+
+class LocalConnection(unittest.TestCase):
+    def test_pinned_help_reports_type_without_patch_reads(self):
+        with patch.object(bridge, "_read_patch", side_effect=AssertionError("unexpected read")):
+            for kind in ("instrument", "effect"):
+                result = session("--help", effect=kind == "effect")
+                self.assertTrue(result["connected"])
+                self.assertEqual(result["pluginKind"], kind)
+                self.assertEqual(result["target"], "port:12345")
+                self.assertIn("get_status", result["tools"])
+
+    def test_incomplete_summary_preserves_verified_identity(self):
+        for kind in ("instrument", "effect"):
+            stream = io.StringIO()
+            with patch.object(bridge.osx, "Client") as cls, contextlib.redirect_stdout(stream):
+                client = cls.return_value
+                client.port = 12345
+                client.hello.return_value = {"instanceId": "test", "pluginKind": kind,
+                                             "capabilities": {"oscillators": kind == "instrument"}}
+                client.mod_list.return_value = []
+                for read in (client.oscillator_status, client.pattern_get, client.readout):
+                    read.side_effect = bridge.osx.ErraSynthError("busy", "TIMEOUT")
+                rc = contextvars.Context().run(bridge.run_session, ["12345", "test"])
+            result = json.loads(stream.getvalue())
+            self.assertEqual(rc, 0)
+            self.assertTrue(result["connected"])
+            self.assertEqual(result["state"], "partial")
+            self.assertEqual(result["patch"]["pluginKind"], kind)
+            self.assertIn("get_status", result["next"])
+            missing = ["effectChain"] if kind == "effect" else ["oscillators", "patternNotes"]
+            self.assertEqual(result["patch"]["unavailable"], dict.fromkeys(missing, "TIMEOUT"))
+
+    def test_failed_identity_never_returns_help(self):
+        for code in ("TIMEOUT", "UNREACHABLE", "UNAUTHORIZED", "STALE_INSTANCE"):
+            stream = io.StringIO()
+            with patch.object(bridge.osx, "Client") as cls, contextlib.redirect_stdout(stream):
+                if code == "STALE_INSTANCE":
+                    cls.return_value.hello.return_value = {"instanceId": "changed"}
+                else:
+                    failure = bridge.osx.ErraSynthError("failed at private-path", code)
+                    if code == "TIMEOUT":
+                        failure.phase = "connection"
+                    cls.return_value.hello.side_effect = failure
+                rc = contextvars.Context().run(bridge.run_session, ["12345", "test", "--help"])
+            result = json.loads(stream.getvalue())
+            self.assertEqual((rc, result["code"]), (2, code))
+            self.assertNotIn("tools", result)
+            self.assertNotIn("MCP", result["next"])
+            self.assertIn("Stop" if code == "STALE_INSTANCE" else "TEST CONNECTION", result["next"])
+            if code == "TIMEOUT":
+                self.assertEqual(result["phase"], "connection")
+            if code == "UNAUTHORIZED":
+                self.assertNotIn("private-path", result["error"])
+
+    def test_offline_option_never_replaces_a_session(self):
+        for worker in (None, "fixture-worker"):
+            stream = io.StringIO()
+            with patch.object(bridge.osx, "Client") as cls, contextlib.redirect_stdout(stream), \
+                    patch.object(bridge.draft, "worker_path", return_value=worker):
+                cls.return_value.hello.side_effect = bridge.osx.ErraSynthError("unreachable", "UNREACHABLE")
+                rc = contextvars.Context().run(bridge.run_session, ["12345", "test"])
+            missing = json.loads(stream.getvalue())
+            self.assertEqual(rc, 2)
+            self.assertEqual("--draft --help" in missing["next"], bool(worker))
+            cls.assert_called_once_with(12345)
+
+    def test_summary_deadline_is_shared_and_scoped(self):
+        es = bridge.osx
+        now = [5.]
+        def request():
+            return es._talk(12345, {"cmd": "hello"}, timeout=20, token="")
+        with patch.object(es.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(es.socket, "create_connection") as connect:
+            sock = connect.return_value.__enter__.return_value
+            sock.recv.return_value = b'{"ok": true}\n'
+            with es.initial_read_window(2.):
+                self.assertTrue(request()["ok"])
+                now[0] += 1.75
+                with es.initial_read_window(10.):
+                    self.assertTrue(request()["ok"])
+                    self.assertEqual(connect.call_args.kwargs["timeout"], .25)
+                    sock.settimeout.assert_called_with(.25)
+                now[0] += .25
+                with self.assertRaises(es.ErraSynthError) as error:
+                    request()
+                self.assertEqual(error.exception.code, "TIMEOUT")
+                self.assertEqual(connect.call_count, 2)
+                contextvars.Context().run(request)
+                sock.settimeout.assert_called_with(20)
+            request()
+            sock.settimeout.assert_called_with(20)
+
+    def test_connect_error_reports_elapsed_time_instead_of_read_limit(self):
+        es = bridge.osx
+        with patch.object(es.time, "monotonic", side_effect=[10., 12.]), \
+                patch.object(es.socket, "create_connection", side_effect=TimeoutError):
+            with self.assertRaisesRegex(es.ErraSynthError, "connection after 2.00s") as error:
+                es._talk(12345, {"cmd": "hello"}, timeout=20, token="")
+        self.assertEqual(error.exception.code, "TIMEOUT")
 
 
 class DesignGuides(unittest.TestCase):

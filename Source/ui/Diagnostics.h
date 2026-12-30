@@ -687,7 +687,7 @@ namespace diagnostics
           << "  " << where << juce::newLine
           << "      上面这些日志和 settings.json 的所在，也就是本包 logs/ 的来源。" << juce::newLine
           << "  " << where << "\\instances\\" << juce::newLine
-          << "      每个正在运行的实例一张 <pid>.json 卡片（端口、预设名、控制数）。" << juce::newLine
+          << "      每个实例的本机登记文件，含连接凭据。请勿上传或发给他人。" << juce::newLine
           << "  " << where << "\\hang_captures\\" << juce::newLine
           << "      tools/watch_hang.py 抓的挂起现场：WaitChain、每线程 CPU 两次采样、" << juce::newLine
           << "      minidump。体积大，所以没有自动收进包。" << juce::newLine
@@ -707,8 +707,7 @@ namespace diagnostics
           << "    没有自动收进来。开发者明确要的时候再单独给。" << juce::newLine
           << "  · 日志只收了每类最新的一小批。SUMMARY.txt 里写了文件夹里实际还有多少，" << juce::newLine
           << "    两者对不上是正常的。" << juce::newLine
-          << "  · 每个运行的实例还会写一张 instances/<pid>.json 卡片。它默认不收，因为" << juce::newLine
-          << "    它说的是这台机器怎么配的，而不是哪儿坏了。" << juce::newLine << juce::newLine
+          << "  · 默认不收集 instances/ 登记文件。连接问题请只反馈测试结果和错误码。" << juce::newLine << juce::newLine
 
           << "怎么读 shutdown_trace 的 dt" << juce::newLine
           << "---------------------------" << juce::newLine

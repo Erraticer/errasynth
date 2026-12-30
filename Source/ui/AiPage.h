@@ -3450,7 +3450,7 @@ public:
     void openAgent()
     {
         waves_.stopListening();
-        if (! external_)
+        if (! external_ || external_->bridgeLocationChanged())
         {
             external_ = std::make_unique<AgentPanel> (&server_);
             addChildComponent (*external_);

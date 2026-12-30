@@ -5,13 +5,19 @@ description: Use ErraSynth for sounds, presets, wavetables, modulation and custo
 
 Use the local ErraSynth control interface before operating the GUI for sound design. Respect explicit requests for mouse-only work. A request to design a sound does not authorize installing tools or changing global settings.
 
+If includesUserRack=false, rawLevels excludes the user rack. Check excludedUserModules and measure the host output separately before reporting final headroom.
+
+For a copied session, append --help to check identity and tools without reading the patch. On partial, wait for the host UI and check the same target with get_status before editing. On no_instance or a connection timeout, ask for the local TEST CONNECTION result and a fresh COPY PROMPT from that instance. Keep the supplied executable path. Do not switch ports, install MCP, or replay writes to resolve a timeout.
+
+Report no_instance diagnostics as counts only. A missing registration differs from a connectTimeout or replyTimeout. For a NEW sound only, if the user accepts a file for import, check --draft --help on the same Bridge even if discovery failed. Keep any existing project untouched.
+
 <!-- installed-bridge -->
 
 - For custom Faust effects, first read ModuleKit/faust/AGENT.md in the user's kit or beside the installed AgentBridge folder. In a source checkout use faust/AGENT.md. Work in a writable copy of the whole kit. With faust/offline/ run npm ci --offline --ignore-scripts --no-audit --no-fund in faust. Lightweight kits need cached dependencies or network access. Edit only the source returned by module.mjs new in work/. Building requires no live synth. Return the validated module path for MODULES → LOAD .WASM. With moduleRack support, list installed Faust effects via modules before editing. Ask before installing files or loading a trusted key. Pin the target port and instanceId for MCP writes. Use current moduleId and exact native parameter address, re-list after undo or reload. Never infer audible success from rack state or isolated analysis. For moduleMeasure use modules action=measure with moduleId and input=tone (step gain and harmonics), noise (band changes) or note (instrument only). Optional wavDir returns raw and RMS-matched pairs when signal permits. This isolates one module at base values, without live modulation. Defer listening to the user when audio is unavailable. The Bridge does not compile or copy module files.
 
 - Check pluginKind. For effect, inspect effectChain with readout name=effect_chain_order and compare the same host audio. Select instrument for oscillator edits. A shared DAW PID cannot identify a plugin. Reuse the selected port and instanceId.
 
-- If the user pasted an ErraSynth session prompt, use its specified target and verify its instanceId. Stop on a stale ID.
+- For a fresh session prompt copied from the user's plug-in, prefer that local Bridge path over the saved installation hint. Verify the specified port and instanceId before editing. Stop on a stale ID. If the saved executable moved, ask for a new COPY PROMPT from the intended plug-in. Never substitute another open track or guess a drive letter.
 - For edits to an open DAW track, keep using the verified instance. Loading a VST3 with a Python host such as Pedalboard creates a separate instance. Use a second host for independent rendering or comparison only when it fits the request. Preserve live edits before exporting a copy.
 - If the user specifies an ErraSynth installation or development folder, prefer its AgentBridge/ErraSynthBridge.exe for that build. Check --version and --discover. Match an explicitly requested PID only when unique. For a shared PID confirm the instance by port.
 - If MCP tools are connected, start with list_instances. Otherwise run the installed Bridge with --discover, a read-only operation. Use the installed path above as a literal filename after decoding the JSON string. For an exported copy, look up the AgentBridge directory under HKCU or HKLM Software\ErraSynth and append ErraSynthBridge.exe. Avoid guessing the port or using an arbitrary copy from PATH.

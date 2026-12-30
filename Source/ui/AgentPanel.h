@@ -3,9 +3,37 @@
 #include "ErraSynthTheme.h"
 #include "UiSettings.h"
 #include "../ControlServer.h"
+#include "erra_build_stamp.h"
 
 namespace osui
 {
+// Prefer the Bridge shipped with this module. For a VST3 installed without a
+// standalone, either registry scope may still point to a different release.
+// The EXE file version is the ErraSynth release, not the Bridge protocol version.
+template <typename Lookup>
+inline juce::File locateAgentBridge (const juce::File& sibling, Lookup lookup)
+{
+    const auto name = "ErraSynthBridge.exe";
+    if (sibling != juce::File() && sibling.getChildFile (name).existsAsFile()) return sibling;
+    juce::File fallback;
+   #if JUCE_WINDOWS
+    const auto expected = juce::String (ERRA_VERSION) + ".0";
+    for (const auto* scope : { "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE" })
+    {
+        const auto path = lookup (scope);
+        if (! juce::File::isAbsolutePath (path)) continue;
+        const juce::File dir (path);
+        const auto file = dir.getChildFile (name);
+        if (! file.existsAsFile()) continue;
+        if (file.getVersion() == expected) return dir;
+        if (fallback == juce::File()) fallback = dir;
+    }
+   #else
+    juce::ignoreUnused (lookup);
+   #endif
+    return fallback; // Keep compatible older installations usable, including FX.
+}
+
 // A stdio server starts on demand in the MCP host. Only the explicit
 // connection test starts a short-lived child from the synth.
 class AgentPanel final : public juce::Component, private juce::Timer
@@ -45,20 +73,29 @@ public:
         text_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
         text_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
         const bool installed = root_ != juce::File() && executable().existsAsFile();
-        state_.setText ((port_ > 0 ? "Control online   127.0.0.1:" + juce::String (port_)
-                                  : juce::String ("Control offline"))
-                        + (installed ? "     /     Bridge installed" : "     /     Bridge missing"),
+        // Same local build flag as ControlServer's hello.pluginKind, even when offline.
+       #if ERRA_FX_ONLY
+        const auto kind = panelText ("Local effect", "本机效果器 (effect)");
+       #else
+        const auto kind = panelText ("Local instrument", "本机乐器 (instrument)");
+       #endif
+        state_.setText ((port_ > 0 ? panelText ("Listening   127.0.0.1:", "本机监听   127.0.0.1:") + juce::String (port_)
+                                  : panelText ("Not listening", "未监听"))
+                        + "     /     " + kind
+                        + "     /     " + (installed ? panelText ("Bridge installed", "Bridge 已安装")
+                                                     : panelText ("Bridge missing", "未找到 Bridge")),
                         juce::dontSendNotification);
         if (installed && port_ > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
         hint_.setText ("Local agent prompt requires no API key or MCP setup.", juce::dontSendNotification);
-        prompt_.setEnabled (installed && port_ > 0);
+        const bool canTarget = installed && port_ > 0 && id_.isNotEmpty();
+        prompt_.setEnabled (canTarget);
         prompt_.onClick = [this] {
             showPrompt();
             juce::SystemClipboard::copyTextToClipboard (handoff());
             message ("Prompt copied. Copy again after restarting this instance.");
         };
         copy_.setEnabled (installed);
-        test_.setEnabled (installed && port_ > 0);
+        test_.setEnabled (canTarget);
         skill_.setEnabled (installed && skillFile().existsAsFile());
         guide_.setEnabled (installed && guideFile().existsAsFile());
         hearing_.setEnabled (installed);
@@ -80,19 +117,34 @@ public:
         };
         skill_.onClick = [this] { exportSkill(); };
         test_.onClick = [this] {
-            if (! check_.start (juce::StringArray { executable().getFullPathName(), "--check",
-                                                   juce::String (port_) }))
-            { message ("Could not launch the bridge. Repair the installation."); return; }
+            // Both shipped Bridges check hello.instanceId before returning help.
+            // Discard both output streams: the UI only polls the exit status.
+            if (! check_.start (juce::StringArray { executable().getFullPathName(), "--session",
+                                                    juce::String (port_), id_, "--help" }, 0))
+            {
+                message (panelText ("Bridge could not start. Share this message.",
+                                    "无法启动 Bridge，请反馈本行提示。"));
+                return;
+            }
             test_.setEnabled (false);
-            message ("Testing this instance without modifying the patch...");
-            ticks_ = 0;
+            message (panelText ("Checking this local port and instance ID...",
+                                "正在核对本机端口和实例 ID…"));
+            testStarted_ = juce::Time::getMillisecondCounter();
             startTimer (100);
         };
-        if (installed && port_ > 0) showPrompt();
+        if (canTarget) showPrompt();
         else if (installed) showConfig();
         else text_.setText ("Install ErraSynth Agent Bridge using the Windows synth installer.\n"
                             "For portable use, keep AgentBridge beside the standalone app.", false);
     }
+
+    ~AgentPanel() override
+    {
+        stopTimer();
+        if (check_.isRunning()) check_.kill();
+    }
+
+    bool bridgeLocationChanged() const { return root_ != locate(); }
 
     void paint (juce::Graphics& g) override
     {
@@ -146,19 +198,16 @@ private:
     static juce::File locate()
     {
         auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-        auto dir = exe.getSiblingFile ("AgentBridge");
-        if (dir.getChildFile ("ErraSynthBridge.exe").existsAsFile()) return dir;
-       #if JUCE_WINDOWS
-        for (auto hive : { "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE" })
+        return locateAgentBridge (exe.getSiblingFile ("AgentBridge"), [] (const char* hive)
         {
-            auto path = juce::WindowsRegistry::getValue (
+           #if JUCE_WINDOWS
+            return juce::WindowsRegistry::getValue (
                 juce::String (hive) + "\\Software\\ErraSynth\\AgentBridge", {});
-            if (juce::File::isAbsolutePath (path)
-                && juce::File (path).getChildFile ("ErraSynthBridge.exe").existsAsFile())
-                return juce::File (path);
-        }
-       #endif
-        return {};
+           #else
+            juce::ignoreUnused (hive);
+            return juce::String();
+           #endif
+        });
     }
     juce::File executable() const { return root_.getChildFile ("ErraSynthBridge.exe"); }
     // A self-contained Windows launch can keep its discovery cards under the
@@ -213,24 +262,39 @@ private:
         const auto target = juce::String (port_) + " " + id_;
         const auto command = "& '" + exe + "' --session " + target;
         if (! UiSettings::get().factLanguage().equalsIgnoreCase ("zh"))
-            return "Use ErraSynth Agent Bridge for this instance. Start read-only. Check pluginKind. For effect, inspect effectChain and use host audio. "
-                   "Run this local PowerShell command to discover its tools:\n\n" + command
-                + "\n\nOr use a connected ErraSynth MCP server with get_status(instance=\"port:" + juce::String (port_)
-                + "\") and verify instanceId equals " + id_
-                + ". If the instance changed, stop and ask for a fresh prompt. If neither route works, "
-                  "ask me to connect using COPY MCP CONFIG. No DAW launch, source checkout or global changes. "
-                  "Preserve my work. Only edit as requested. Without a task, just report the connection and capabilities. "
+            return "Run this read-only ErraSynth check in local PowerShell first. Use the path below even if an older skill lists another copy. Do not replace it with discovery, change ports or switch instances.\n\n" + command
+                + "\n\nIf the instance changed, stop and ask me to click COPY PROMPT again.\n"
+                  "If it runs but times out or fails, or discovery is empty (no_instance), stop. Report the local result and any error code. "
+                  "Ask me to run TEST CONNECTION in this plugin and share the result. Leave MCP unchanged.\n\n"
+                  "Use ErraSynth MCP only if local commands cannot run and a local MCP client is available. "
+                  "Only then ask for COPY MCP CONFIG if needed. Verify get_status(instance=\"port:" + juce::String (port_)
+                + "\") returns instanceId " + id_
+                + " before proceeding.\n\n"
+                  "Never switch to offline edits for my project or current sound. Only for a new sound, if unreachable and I agree to work offline, "
+                  "use the same Bridge without session arguments. Check --draft --help first. If available, use --draft --file PLAN.json "
+                  "with saveAs set to a new .errasynth file for me to import.\n\n"
+                  "Check pluginKind. For effect, inspect effectChain and use host audio. "
+                  "No DAW launch, source checkout, installation or global changes. Preserve my preset, project and undo history. "
+                  "Edit only as requested. Without a task, report connection and capabilities only. "
                   "Distinguish measurements from listening. Reply in my language.\n\nMy request: ";
         const auto utf8 = [] (const char* s) { return juce::String::fromUTF8 (s); };
-        return utf8 ("请通过 ErraSynth Agent Bridge 连接当前实例。先只读检查 pluginKind。若为 effect，读取 effectChain，使用宿主输入音频。"
-                     "无需打开 DAW、查找源码、安装插件或修改全局设置。\n\n"
-                     "在本机 PowerShell 运行以下命令，读取当前实例、工具和用法：\n") + command
-            + utf8 ("\n\n若已连接 ErraSynth MCP，也可用 get_status(instance=\"port:") + juce::String (port_)
-            + utf8 ("\") 核对 instanceId 必须等于 ") + id_
-            + utf8 ("。若实例已变更，请停止并让我重新复制提示。"
-                    "如无法运行本地命令且未接入 MCP，请告诉我用 COPY MCP CONFIG 接入。"
-                    "只执行我明确要求的任务，保留原预设和工程。没有具体任务时仅报告连接状态和可以做什么。"
-                    "没有读取音频时请区分测量和听感。\n\n我的需求：");
+        return utf8 ("先在本机 PowerShell 只读验证当前 ErraSynth 实例。使用下方路径，若旧技能记录了其他副本，以本次为准。不要用全局发现代替这条命令，不改端口，不换目标。\n\n") + command
+            + utf8 ("\n\n实例已变更时，停止并请我重新点击 COPY PROMPT。\n命令已运行但超时或报错，或发现列表为空（no_instance）时，先停止操作，报告本机结果和已有错误码。"
+                    "请我在当前插件点击 TEST CONNECTION 并反馈结果，不要改配 MCP。\n\n"
+                    "仅当无法执行本机命令且有可用的本机 MCP 客户端时，才用 ErraSynth MCP。尚未接入时才请我用 COPY MCP CONFIG。"
+                    "调用 get_status(instance=\"port:") + juce::String (port_)
+            + utf8 ("\")，确认 instanceId 等于 ") + id_
+            + utf8 (" 后再继续。\n\n"
+                    "修改工程或当前音色时，不得改走离线路径。仅当新建音色、无法连接且我同意离线时，才用同一 Bridge，去掉会话参数。"
+                    "先查 --draft --help，支持时用 --draft --file PLAN.json，通过 saveAs 另存新的 .errasynth 文件，由我导入。\n\n"
+                    "先检查 pluginKind。若为 effect，读取 effectChain，使用宿主输入音频。\n"
+                    "不要启动 DAW、查找源码、安装软件或修改全局设置。保留原预设、工程和撤销记录。\n"
+                    "只执行我明确要求的任务。没有具体任务时仅报告连接状态和能力。区分测量结果和实际听感。\n\n我的需求：");
+    }
+
+    static juce::String panelText (const char* en, const char* zh)
+    {
+        return juce::String::fromUTF8 (UiSettings::get().factLanguage().equalsIgnoreCase ("zh") ? zh : en);
     }
 
     void showPrompt()
@@ -258,13 +322,22 @@ private:
     void timerCallback() override
     {
         const bool running = check_.isRunning();
-        if (running && ++ticks_ < 120) return;
+        if (running && juce::Time::getMillisecondCounter() - testStarted_ < 12000u) return;
         stopTimer();
         if (running) check_.kill();
         test_.setEnabled (true);
-        message (running ? "Test timed out." : check_.getExitCode() == 0
-                 ? "Bridge reached this instance. Connect your MCP host separately."
-                 : "Bridge could not verify this instance. Check the port and installation.");
+        if (running)
+        {
+            message (panelText ("Instance check timed out. Share this line and any session error code.",
+                                "实例核验超时。请反馈本行和已有的会话错误码。"));
+            return;
+        }
+        const auto code = check_.getExitCode();
+        message (code == 0
+                 ? panelText ("Local port and instance ID verified. Click COPY PROMPT.",
+                              "本机端口和实例 ID 已核验。点击 COPY PROMPT。")
+                 : panelText ("Instance not verified. Share this line and any session error code. Bridge exit ",
+                              "未能核验实例。请反馈本行和已有的会话错误码。Bridge 退出码 ") + juce::String ((int) code));
     }
     void exportSkill()
     {
@@ -280,7 +353,8 @@ private:
             });
     }
     juce::Rectangle<int> levels_;
-    int port_, ticks_ = 0;
+    int port_;
+    juce::uint32 testStarted_ = 0;
     bool showingGuide_ = false;
     const juce::String id_;
     juce::File root_;

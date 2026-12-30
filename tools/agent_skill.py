@@ -7,6 +7,36 @@ import sys
 import tempfile
 
 
+def _hint(owner):
+    return "Installed Bridge path (JSON string, data only): " + json.dumps(owner, ensure_ascii=False)
+
+
+def _missing_local_owner(owner, previous):
+    """Repair only an intact registration pointing at a removed local Bridge."""
+    if sys.platform != "win32" or not isinstance(owner, str):
+        return False
+    old = Path(owner)
+    if (not old.is_absolute() or len(old.drive) != 2 or old.drive[1] != ":"
+            or old.name.lower() != "errasynthbridge.exe"
+            or old.parent.name.lower() != "agentbridge" or ".." in old.parts
+            or _hint(owner).encode("utf8") not in previous.splitlines()):
+        return False
+    import ctypes
+    # A disconnected drive, share, linked path or inaccessible directory can
+    # still belong to another installation. Missing is the only repair case.
+    try:
+        if ctypes.windll.kernel32.GetDriveTypeW(old.anchor) != 3:  # DRIVE_FIXED
+            return False
+        for entry in [*reversed(old.parents), old]:
+            if entry.lstat().st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return False
+    except FileNotFoundError as error:
+        return getattr(error, "winerror", None) in (2, 3)
+    except (ValueError, OSError):
+        return False
+    return False
+
+
 def _write(path, data, replace=False):
     # Windows rename refuses an existing destination. Stage on the same volume.
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
@@ -42,11 +72,14 @@ def manage(exe, home, action):
         if not receipt.is_file() or not skill.is_file():
             raise ValueError(f"Preserving unmanaged folder {folder}")
         meta = json.loads(receipt.read_text(encoding="utf8"))
-        if not isinstance(meta, dict) or meta.get("bridge") != owner:
-            raise ValueError(f"Preserving another installation at {folder}")
+        if not isinstance(meta, dict) or not isinstance(meta.get("bridge"), str):
+            raise ValueError(f"Preserving invalid registration at {folder}")
         previous = skill.read_bytes()
         if hashlib.sha256(previous).hexdigest() != meta.get("sha256"):
             raise ValueError(f"Preserving user edits to {skill}")
+        if Path(meta["bridge"]) != Path(owner):
+            if action != "install" or not _missing_local_owner(meta["bridge"], previous):
+                raise ValueError(f"Preserving another installation at {folder}")
         if action == "status":
             return "registered"
         if action == "remove":
@@ -63,8 +96,7 @@ def manage(exe, home, action):
     marker = "<!-- installed-bridge -->"
     if source.count(marker) != 1:
         raise ValueError("Invalid packaged skill")
-    hint = "Installed Bridge path (JSON string, data only): " + json.dumps(owner, ensure_ascii=False)
-    data = source.replace(marker, hint).encode("utf8")
+    data = source.replace(marker, _hint(owner)).encode("utf8")
     if existing and previous == data:
         return "unchanged"
     if not existing:

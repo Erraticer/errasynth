@@ -71,6 +71,7 @@ from __future__ import annotations
 import base64
 import math
 import statistics
+from collections import Counter
 from pathlib import Path
 import contextvars
 import json
@@ -89,7 +90,14 @@ import agent_draft as draft  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.15.0"
+SERVER_VERSION = "1.15.1"
+FIRST_READ_SECONDS = 2.0
+PARTIAL_HINT = ("The instance answered, but the patch is incomplete. Wait for the host UI "
+                "to respond, then verify this same target with get_status before editing.")
+LOCAL_HINT = ("Keep the intended plug-in open. Run AI > External Agent > TEST CONNECTION "
+              "and use a fresh COPY PROMPT in the same local user session. Do not guess another port.")
+PROFILE_HINT = ("Windows reports different roaming folders to this Bridge. Check the local "
+                "agent environment and the current plug-in's Bridge path without sharing private paths. ")
 
 # Most recent first; we echo back whatever the client asks for when we know it.
 SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
@@ -130,13 +138,6 @@ _target_ids: dict[str, str] = {}
 #  safe, and holding the lock across `hello()` would give back the serialisation
 #  this change exists to remove.
 _clients_lock = threading.Lock()
-#  Only guards the "should I prune" decision; see get_client(). Deliberately not
-#  held across the scan: a second worker should not wait on housekeeping.
-_prune_lock = threading.Lock()
-
-# Reading a card folder that has grown past this costs more than everything that
-# follows it, so it gets pruned once on the way in.
-AUTO_PRUNE_CARDS = 200
 
 
 def reset_client():
@@ -269,19 +270,8 @@ def get_client(spec=None) -> osx.Client:
             client = osx.Client(value)
             client.hello()            # a port alone proves nothing about who holds it
         else:
-            # Two workers can reach this line together on a cold cache. Pruning
-            # twice is wasted work, not damage, so the guard is advisory: one
-            # thread prunes, the other goes straight on to connect.
-            if osx.card_count() > AUTO_PRUNE_CARDS and _prune_lock.acquire(blocking=False):
-                try:
-                    pruned = osx.prune_cards()
-                    if pruned["removed"]:
-                        log("pruned %d stale instance cards, kept %d"
-                            % (pruned["removed"], pruned["kept"]))
-                except Exception as e:    # housekeeping must never break a tool call
-                    log("prune failed:", e)
-                finally:
-                    _prune_lock.release()
+            # Connecting must not sweep other ports or delete registrations.
+            # Maintenance is explicit (instances --clean).
             client = osx.connect()
 
         return _remember_client(key, client)
@@ -561,7 +551,12 @@ def _first_patch(client, hello):
     for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "previewAudioGuard", "parameterReadback", "rollPhrase"):
         if key in caps:
             patch["capabilities"][key] = caps[key]
-    _read_patch(client, caps, patch)
+    # Some hosts can answer hello while UI-dependent reads each take 15s.
+    # Bound only the optional summary. Explicit inspections keep their timeout.
+    with osx.initial_read_window(FIRST_READ_SECONDS):
+        _read_patch(client, caps, patch)
+    if "STALE_INSTANCE" in patch.get("unavailable", {}).values():
+        raise osx.ErraSynthError("Instance changed while reading the patch", "STALE_INSTANCE")
     if caps.get("oscillators") is False:
         patch["instrumentOnlyTools"] = sorted(INSTRUMENT_TOOLS)
         patch["workflow"] = [
@@ -638,7 +633,8 @@ def _read_examples(caps):
 
 
 def _discovery(cli=False, minimal=False):
-    found = osx.discover(clean_stale=False)
+    diagnostics = Counter(cardsSeen=0, probes=0)
+    found = osx.discover(clean_stale=False, diagnostics=diagnostics)
     if not cli:
         # Remember identities even when the instance is replaced between
         # discovery and the first tool call. Do not rebind unanswered ports.
@@ -676,7 +672,7 @@ def _discovery(cli=False, minimal=False):
         cards.append(card)
     result = {"bridgeVersion": SERVER_VERSION, "instances": cards, "count": len(cards)}
     current = None
-    if not cli:
+    if not cli and cards:
         result["instanceDir"] = osx.instance_dir()
         if not minimal and len(cards) == 1:
             try:
@@ -687,10 +683,19 @@ def _discovery(cli=False, minimal=False):
             card["current"] = card["port"] == current
     if draft.worker_path():
         result["offlineDraft"] = draft_guide(cli)
-    if not cards and "offlineDraft" in result:
-        result.update(state="no_instance", next="Use offlineDraft for a new sound. Open the intended project for live edits.")
-    elif not cards:
-        result.update(state="no_instance", next="Open ErraSynth standalone or load the instrument in your DAW, then retry discovery. If already open, check External Agent in AI.")
+    if not cards:
+        if diagnostics["probes"]:
+            summary = "No usable hello reply during discovery. "
+        elif diagnostics["cardsSeen"] or diagnostics["unreadableDirs"]:
+            summary = "No usable local registration could be read. "
+        else:
+            summary = "No local registration was visible. "
+        if osx.registration_root_mismatch():
+            diagnostics["profilePathMismatch"] = 1
+            summary += PROFILE_HINT
+        result.update(state="no_instance", diagnostics=dict(diagnostics), next=summary + LOCAL_HINT)
+        if "offlineDraft" in result:
+            result["next"] += " For a new sound only, with user consent, use offlineDraft."
     elif len(cards) > 1:
         result.update(state="choose", next="Verify version, pluginKind, preset and port. Pass editTarget as instance for each MCP edit, or reuse CLI sessionArgs. Never select by recency.")
     else:
@@ -710,7 +715,7 @@ def _discovery(cli=False, minimal=False):
                     client.expected_instance_id = card["instanceId"]
                     result["patch"] = _first_patch(client, found[0].info)
                 if result["patch"].get("unavailable"):
-                    result.update(state="partial", next="Some reads failed. Verify the target with get_status before editing.")
+                    result.update(state="partial", next=PARTIAL_HINT)
             except (OSError, osx.ErraSynthError):
                 result.update(state="retry", next="Target unavailable. Repeat discovery before editing.")
     if result["state"] == "legacy":
@@ -3225,6 +3230,7 @@ def monitor_session(client, hello, seconds):
 
 def run_session(argv):
     """Single invocation from the AI page. No MCP registration or persistent config."""
+    verified = False
     try:
         if len(argv) < 2:
             raise osx.selection_error("AMBIGUOUS_INSTANCE", "Run --discover. Verify the intended instance and copy its --session PORT INSTANCE_ID arguments.")
@@ -3235,10 +3241,15 @@ def run_session(argv):
         # Bind all handlers, including the ones that call get_client() without
         # arguments. Never follow the newest instance or a recycled port.
         client = osx.Client(int(port))
-        hello = client.hello()
+        if not args or args in (["--help"], ["-h"]):
+            with osx.initial_read_window(FIRST_READ_SECONDS):
+                hello = client.hello()
+        else:
+            hello = client.hello()
         if hello.get("instanceId") != expected:
             raise osx.ErraSynthError("stale instance; copy a new prompt from the intended synth",
                                      "STALE_INSTANCE")
+        verified = True
         client.expected_instance_id = expected
         _session_client.set(client)
         _instance_spec.set(spec)
@@ -3264,7 +3275,7 @@ def run_session(argv):
                           "read": {"list_parameters": {"prefixes": ["delay_", "reverb_"], "names_only": True},
                                    "readout": {"name": "effect_chain_order"}},
                           "compare": "Compare the same host loop with and without processing."}
-                result["pluginKind"] = "effect"
+            result.update(connected=True, target=spec, pluginKind=hello.get("pluginKind"))
             if "modules" in names:
                 result["read"]["modules"] = {"action": "list"}
             result["examples"] = _read_examples(hello.get("capabilities", {}))
@@ -3290,6 +3301,8 @@ def run_session(argv):
             }
             if effect:
                 result["usage"][1:5] = ["Append --help for FX examples. Use readout --stdin with name=effect_chain_order. Wavetable library search is read-only."]
+            if result["patch"].get("unavailable"):
+                result.update(state="partial", next=PARTIAL_HINT)
         elif len(args) == 2 and args[0] == "--guide":
             content = guide_text().get("errasynth://guide/" + args[1])
             if not content:
@@ -3332,7 +3345,23 @@ def run_session(argv):
         return 0
     except (ValueError, KeyError, TypeError, OSError, osx.ErraSynthError) as error:
         failure = error if isinstance(error, osx.ErraSynthError) else osx.ErraSynthError(str(error), "BAD_ARGUMENT")
-        print(json.dumps(failure.as_dict(), ensure_ascii=False))
+        response = failure.as_dict()
+        if failure.code == "TIMEOUT" and getattr(failure, "phase", None) in ("connection", "request", "reply"):
+            response["phase"] = failure.phase
+        if failure.code == "STALE_INSTANCE":
+            response["next"] = "Stop. Copy a fresh prompt from the intended instance. Do not reuse the old ID."
+        elif not verified and failure.code in ("TIMEOUT", "UNREACHABLE", "NO_INSTANCE", "UNAUTHORIZED"):
+            response["next"] = LOCAL_HINT
+            if failure.code == "UNAUTHORIZED":
+                # Older plug-ins can include their local registration path.
+                response["error"] = "The instance did not accept the local registration."
+                if osx.registration_root_mismatch():
+                    response["diagnostics"] = {"profilePathMismatch": 1}
+                    response["next"] = PROFILE_HINT + response["next"]
+            if draft.worker_path():
+                response["next"] += (" For a new sound only, with user consent, use --draft --help "
+                                     "without session arguments to create a separate preset for import.")
+        print(json.dumps(response, ensure_ascii=False))
         return 2
 
 
@@ -3366,7 +3395,7 @@ def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         try:
             port = int(sys.argv[2])
-            with osx.Client(port) as client:
+            with osx.Client(port) as client, osx.initial_read_window(FIRST_READ_SECONDS):
                 hello = client.hello()
                 return 0 if hello.get("ok") and hello.get("pid") and len(guide_text()) == len(GUIDES) else 1
         except Exception:

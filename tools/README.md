@@ -17,6 +17,16 @@ mode uses the sound tools without live recording. For a test, stage the
 AgentBridge folder next to ErraAgentProbe.exe and run
 python tools/agent_handoff_test.py PATH_TO_PROBE.
 
+For a local check, use TEST CONNECTION in the intended plug-in. Append
+`--help` to its freshly copied `--session PORT ID` command for identity and
+tools only. To list local instances, replace the session arguments with
+`--discover` and keep the executable path from that installation.
+Discovery and bare session summaries share a two-second budget across
+optional patch reads. On `partial`, inspect `patch.unavailable`, let the
+host UI respond and check the same target with `get_status` before editing.
+Explicit tool calls keep their normal timeouts. A missing local instance
+is not a request to register an MCP server.
+
 For a persistent MCP connection open the same panel or SETTINGS > AI AGENT.
 Test the connection, then
 merge the copied errasynth entry into your local stdio MCP host and reconnect.
@@ -65,13 +75,15 @@ Several instances can run at once. The first takes port 9765, the next 9766, and
 on for 25 ports; each writes a card to
 
 ```
-%APPDATA%\ErraSynth\instances\<pid>.json          Windows (Roaming, not Local)
+%APPDATA%\ErraSynth\instances                     Windows (Roaming)
 ~/Library/ErraSynth/instances                      macOS
 $XDG_CONFIG_HOME/ErraSynth/instances               Linux
 ```
 
 so clients never have to scan. Set `ERRA_SYNTH_PORT=9800` in the environment to move
-the base port.
+the base port. Hosted plug-ins use `<pid>-<port>-<instanceId>.json` so
+closing one track cannot remove another track's registration. Standalone
+and older builds can still use `<pid>.json`. Use the client for discovery.
 
 If all 25 are taken the instance simply has no control port: it plays normally, no
 card appears, and a client that looks for it finds nothing. That used to be
@@ -481,16 +493,10 @@ A failing call comes back with `isError: true`, the code as a prefix
 
 ## Two rules the port enforces on its own
 
-**Every socket needs the instance's token.** The port is bound to 127.0.0.1, but
-loopback is per machine, not per account: on a shared or remote-desktop box any
-other logged-in user can connect to it and drive the synth — spend the
-generation credits, overwrite presets, play notes into a session being recorded.
-So each instance draws a 128-bit token at startup and publishes it in its
-discovery card (`%APPDATA%/ErraSynth/instances/<pid>.json`), which lives in the
-account's own profile. A request carrying `"token"` on the first call of a
-connection is let in; everything else gets `[UNAUTHORIZED]` and the path to the
-card, and a connection that gets it wrong three times is closed. The token is
-per process, so one that leaked into a log is worthless after a restart.
+**Every socket needs the instance's token.** Each instance binds to 127.0.0.1
+and writes its own discovery card in the account's profile. A missing or invalid
+token produces `[UNAUTHORIZED]`. The server closes the connection after three
+failures. Keep discovery files private. Report only the test result and code.
 
 You never type it. `errasynth_client.py` reads the card, sends the token, and
 re-reads it once if an instance restarted on the same port. The AI page does not

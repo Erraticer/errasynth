@@ -23,6 +23,30 @@
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+   #if JUCE_WINDOWS
+    if (argc == 2 && juce::String (argv[1]) == "--bridge-location")
+    {
+        // Test-owned directories only. Never read or modify the real registry.
+        const auto base = juce::File::getCurrentWorkingDirectory();
+        const auto installed = base.getChildFile ("matching");
+        const auto other = base.getChildFile ("other");
+        const auto missing = base.getChildFile ("missing");
+        const juce::File empty;
+        auto pick = [] (const juce::File& sibling, const juce::File& user, const juce::File& machine)
+        {
+            return osui::locateAgentBridge (sibling, [&] (const char* scope)
+            {
+                return (juce::String (scope) == "HKEY_CURRENT_USER" ? user : machine).getFullPathName();
+            });
+        };
+        if (pick (empty, other, installed) != installed || pick (empty, installed, other) != installed
+            || pick (empty, missing, installed) != installed || pick (empty, missing, missing) != empty
+            || pick (other, missing, installed) != other || pick (empty, other, missing) != other)
+            return 2;
+        std::puts ("PASS matched Bridge across installation scopes and kept portable isolation");
+        return 0;
+    }
+   #endif
     auto p = std::make_unique<ErraSynthAudioProcessor>();
     if (argc == 3 && juce::String (argv[1]) == "--snapshot-start")
     {
@@ -3302,7 +3326,8 @@ int main (int argc, char** argv)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
             for (auto* child : panel.getChildren())
                 if (auto* label = dynamic_cast<juce::Label*> (child))
-                    connected |= label->getText().startsWith ("Bridge reached");
+                    connected |= label->getText().startsWith ("Local port and instance ID verified.")
+                              || label->getText().startsWith (juce::String::fromUTF8 ("本机端口和实例 ID 已核验。"));
         }
         auto img = panel.createComponentSnapshot (panel.getLocalBounds());
         juce::FileOutputStream stream (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));

@@ -1,5 +1,19 @@
 # ErraSynth 外部 Agent 快速接入
 
+在本机检查连接无需配置 MCP。在目标插件的 AI → External Agent 点击 TEST CONNECTION，再点 COPY PROMPT。Windows 用户可在本机 PowerShell 中只运行提示里以 `&` 开头的命令。
+
+从 Windows 0.4.29 乐器安装器起，仅选 VST3 也会随包安装并更新 Agent Bridge。独立程序和个人 Skill 注册仍可选。FX 安装器不单独提供 Bridge。插件和 Bridge 可以装在不同盘。
+
+升级后先保存工程并重启宿主。用目标插件刚复制的路径，保留引号，把 `--session` 及后面的参数换成 `--version`，查看实际运行的 Bridge 版本。旧聊天、旧 Skill 或 MCP 客户端可能仍指向其他目录。只有使用 MCP 且路径已经变化时才需要更新相应配置并重启连接。请勿发送完整命令、配置或个人路径。
+
+- 在整行命令后加 ` --help` 可快速核对端口与实例 ID。成功会列出工具，无需读取完整音色。`pluginKind` 是插件自动报告的类型，`instrument` 是乐器，`effect` 是效果器。
+- 要列出当前用户的所有实例，保留引号里的程序路径，把 `--session` 和后面的参数换成 `--discover`。安装路径和端口都可能变化。
+- `partial` 表示已收到实例响应，但部分信息未读出。等宿主界面恢复后用 `get_status` 核对原实例再编辑。`no_instance` 或超时请先核对本机账号和插件是否仍打开。遇到 `STALE_INSTANCE` 请重新复制提示，不要手改端口或 ID。
+
+Bridge 1.15.1 起，`no_instance` 时可查看 `diagnostics`。若 `cardsSeen=0`，当前环境没有看见登记文件。若 `profilePathMismatch=1`，Bridge 看到的 Windows 漫游目录和环境变量不一致，请核对是否在运行宿主的本机用户环境执行。若 `unreadableDirs` 或 `unreadableCards` 有计数，说明读取受限。若有 `connectTimeout`，连接未及时建立。若有 `replyTimeout`，已建立连接，但未及时收到回复。这些计数可能包含旧实例。只需反馈错误码和计数，请勿分享登记文件。
+
+要创建全新音色且用户同意离线制作时，可以在同一 Bridge 使用 `--draft --help` 查看支持情况。修改当前工程时，请保留原目标并等待连接恢复。
+
 先检查 `pluginKind`。编辑波表请选择 `instrument`。如果是 `effect`，用 `readout` 读取 `effect_chain_order`，检查 `effectChain` 中的顺序、启用项与全局旁通，在宿主中用同一段输入对比。多个实例共用一个宿主 PID 时，请确认目标端口并复用对应的 `sessionArgs`。
 
 原生预设跨产品导入时，先确认目标。FX 预设请用 ErraSynth FX 打开，乐器会拒绝用它替换完整音色。FX 读取乐器预设时仅加载兼容设置，检查 `notes` 和 `dropped`。另存为新的 FX 文件，保留原乐器预设。FX 文件不包含原乐器的振荡器、波表和采样。
@@ -500,6 +514,8 @@ parameters 可含 1–8 个振荡器、滤波器、包络、LFO、宏或内置�
 4. sections 逐秒列出整体混音的线性 peak 与 rms。tailPeak 是最后松键后的峰值，endPeak 是末 50 ms 的峰值。若仍明显有声，加长尾音并重新做两版。保留原始电平用于检查动态。隔离渲染包含内置效果，排除用户模块机架和宿主效果。
 
 若返回 rawLevels，按 reference（参考 A）、candidate（对比的 B）或 render（单次）查看匹配前的全段采样峰值 samplePeakDbFS，峰值为零时为 null。overFullScale 仅在峰值超过 0 dBFS 时为真，不能据此断言已削波。若距满刻度不足 2 dB，suggestedCutDb 给出达到 targetPeakDbFS 的建议降幅，向上取整到 0.1 dB，未自动应用。
+
+当 `includesUserRack=false` 时，隔离渲染没有经过用户模块机架。`excludedUserModules` 列出跳过的模块数。请在宿主中复查机架后的实际峰值，勿用 rawLevels 判断最终输出是否过载。
 
 每次 1–128 个音符。note 为 0–127，velocity 为 1–127 的整数。start 非负，length 为正。units 默认 seconds，使用 beats 时以四分音符为一拍。速度默认跟随快照，可指定 20–300 BPM。支持和弦、不同音高重叠和同音衔接，拒绝同音交叠。尾音默认 1 秒，可设 0–15 秒。总长 0.05–30 秒，最多 576 万帧，支持 16–384 kHz 单声道或立体声。相位随机的音色建议重复测量。
 

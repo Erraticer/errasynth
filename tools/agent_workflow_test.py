@@ -429,6 +429,24 @@ def check_batch_surfaces(client, rpc, command):
 
 def check_phrase(c, status, call, reject):
     assert status["capabilities"]["phraseRender"]
+
+    def raw_peak(result, key):
+        levels = result["rawLevels"]
+        peak = result["fullPeak"]
+        assert levels["targetPeakDbFS"] == -2
+        raw = levels[key]
+        assert raw["overFullScale"] is (peak > 1)
+        if peak == 0:
+            assert raw["samplePeakDbFS"] is None and "suggestedCutDb" not in raw
+        else:
+            db = 20 * math.log10(peak)
+            assert math.isclose(raw["samplePeakDbFS"], db, abs_tol=1e-5)
+            if db > -2:
+                assert db + 2 - 1e-5 <= raw["suggestedCutDb"] < db + 2.10001
+            else:
+                assert "suggestedCutDb" not in raw
+        return raw
+
     notes = [dict(note=n, start=0, length=1, velocity=100) for n in (48, 52, 55)]
     notes.append(dict(note=48, start=1, length=.5, velocity=85))
     p = dict(units="beats", bpm=120, notes=notes, tailSeconds=.5)
@@ -437,6 +455,7 @@ def check_phrase(c, status, call, reject):
     pattern = call("pattern", action="get")["data"]
     with tempfile.TemporaryDirectory() as temp:
         a = call("analyze_preset", phrase=p, keepReference=True, wavDir=temp)
+        reference_peak = raw_peak(a, "reference")
         assert a["frames"] == round(1.25 * a["sampleRate"]) and a["tailFrames"] == a["sampleRate"] // 2
         assert a["bpm"] == 120 and a["lufs"] is not None and a["fullPeak"] > 0
         assert sum(x["frames"] for x in a["sections"]) == a["frames"]
@@ -455,6 +474,8 @@ def check_phrase(c, status, call, reject):
                comparePhrase=ref, wavDir=temp)
         assert len(list(Path(temp).glob("*.wav"))) == 1
         b = call("analyze_preset", phrase=p, comparePhrase=ref, wavDir=temp)
+        assert b["rawLevels"]["reference"] == reference_peak
+        raw_peak(b, "candidate")
         assert b["comparison"]["referenceLufs"] == a["lufs"]
         assert abs(b["comparison"]["matchedDeltaLU"]) <= .2
         assert b["comparison"]["gainDbA"] <= 0 and b["comparison"]["gainDbB"] <= 0
@@ -462,10 +483,15 @@ def check_phrase(c, status, call, reject):
             assert Path(file).stat().st_size >= a["frames"] * 4
         short = dict(notes=[dict(notes[0], length=.15)], tailSeconds=0)
         tiny = call("analyze_preset", phrase=short, keepReference=True)
+        short_peak = raw_peak(tiny, "reference")
         assert tiny["lufs"] is None and tiny["matchUnavailable"]
         reject("analyze_preset", phrase=p, comparePhrase=ref)
         unsuitable = call("analyze_preset", phrase=short, comparePhrase=tiny["referenceId"])
         assert "comparison" not in unsuitable and unsuitable["matchUnavailable"]
+        assert unsuitable["rawLevels"]["reference"] == short_peak
+        raw_peak(unsuitable, "candidate")
+        raw_peak(call("analyze_preset", phrase=short), "render")
+    print("PASS pre-match peak levels via MCP, including short phrases without a loudness match")
     assert c.undo("info") == history and c.get_many(list(controls)) == controls
     assert call("pattern", action="get")["data"] == pattern
     print("PASS isolated phrase chords, retrigger, beat timing, tail, mismatches, short clips, A/B files and intact history")

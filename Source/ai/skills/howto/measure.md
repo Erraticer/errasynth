@@ -9,20 +9,21 @@ version: 2
 
 # measure - check a specific change
 
-Measure specific predictions. Only the player can judge preference in the mix.
+Test predictions. Let the player judge the mix.
 
 ## Continuous performance
 
 Use `measure` with `{"phrase":{"source":"project","tailSeconds":0.5}}` for
 the internal roll with swing and CC1, or source `demo` for the preset.
-Check performanceSource for ignored events. Excludes DAW and user rack.
+Check performanceSource for ignored events.
 Or supply phrase.notes (MIDI note, velocity 1..127, start, length), seconds
 or beats, optional bpm and tailSeconds. Use keepReference=true on A, then
 comparePhrase=referenceId on B with the same phrase. routeTrial tests one
 depth without a reference. deltaLU measures level. Check sections and endPeak.
 
-Use rawLevels for pre-match sample peaks. overFullScale alone cannot prove
-clipping. suggestedCutDb is an optional reduction for 2 dB of headroom.
+rawLevels shows pre-match sample peaks. overFullScale cannot prove clipping.
+suggestedCutDb targets 2 dB headroom. Isolated renders skip DAW and user rack.
+Check excludedUserModules and verify final levels in the host.
 
 For linked changes use patchTrial. Add offerPatch=true for A/B review in AI.
 Wait for the user. Never apply it yourself.

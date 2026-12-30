@@ -750,7 +750,7 @@ ControlServer::~ControlServer()
     expireOfflineEngine (true);
     ERRA_TRACE ("  ~control server connections joined");
 
-    if (discoveryFile.existsAsFile())
+    if (ownsDiscoveryCard())
         discoveryFile.deleteFile();
     ERRA_TRACE ("  ~control server exit");
 }
@@ -761,8 +761,9 @@ juce::File ControlServer::instanceDir()
     // An unresolved profile must never turn a private registration into a
     // root-relative file. Leave the synth usable without external control.
     if (profile == juce::File() || profile == profile.getParentDirectory()) return {};
-    const auto base = profile.getChildFile ("ErraSynth").getChildFile ("instances");
-    return base.createDirectory().wasOk() ? base : juce::File();
+    // A valid profile may be temporarily unwritable. Retry directory creation
+    // with the card, without changing the profile or the listener's identity.
+    return profile.getChildFile ("ErraSynth").getChildFile ("instances");
 }
 
 int ControlServer::basePortFromEnvironment()
@@ -782,7 +783,7 @@ bool ControlServer::start()
     if (directory == juce::File()) return false;
     const int base = basePortFromEnvironment();
 
-    for (int i = 0; i < kPortAttempts; ++i)
+    for (int i = 0; i < kPortAttempts && base + i <= 65535; ++i)
     {
         const int candidate = base + i;
         if (listener.createListener (candidate, "127.0.0.1"))
@@ -802,10 +803,11 @@ bool ControlServer::start()
         //  ports"; the second is a five-second fix and the first is a bug report.
         const juce::File note = directory.getParentDirectory()
                                     .getChildFile ("control_port_exhausted.log");
+        note.getParentDirectory().createDirectory();
         note.appendText (juce::Time::getCurrentTime().toISO8601 (true)
                          + "  pid " + juce::String (currentProcessId())
                          + "  tried " + juce::String (base) + "-"
-                         + juce::String (base + kPortAttempts - 1)
+                         + juce::String (juce::jmin (65535, base + kPortAttempts - 1))
                          + ", all in use\n");
         ERRA_TRACE ("control server: no free port in range, gave up");
         return false;
@@ -818,20 +820,45 @@ bool ControlServer::start()
     //  guessable-token attack would have to reach the port first.
     token = juce::Uuid().toString();
 
-    // Preserve the legacy single-instance path. A sibling in the same host
-    // must not replace that card or remove it when the sibling closes.
+    // Multiple modules in a DAW do not share C++ statics. Even the first
+    // hosted instance needs its own lifetime-specific name. Keep the legacy
+    // first card for the standalone, private draft worker and headless probes.
     {
         static juce::CriticalSection registration;
         const juce::ScopedLock lock (registration);
-        discoveryFile = directory.getChildFile (juce::String (currentProcessId()) + ".json");
-        if (discoveryFile.existsAsFile())
-            discoveryFile = directory.getChildFile (juce::String (currentProcessId()) + "-"
-                                                       + juce::String (port) + "-" + instanceId() + ".json");
+        const auto pid = juce::String (currentProcessId());
+        discoveryFile = directory.getChildFile (pid + ".json");
+        const auto wrapper = processor.wrapperType;
+        if ((wrapper != juce::AudioProcessor::wrapperType_Standalone
+             && wrapper != juce::AudioProcessor::wrapperType_Undefined)
+            || discoveryFile.exists())
+            discoveryFile = directory.getChildFile (pid + "-" + juce::String (port)
+                                                     + "-" + instanceId() + ".json");
         writeDiscoveryCard();
     }
 
-    startThread();
-    return true;
+    if (startThread())
+        return true;
+
+    listener.close();
+    if (ownsDiscoveryCard())
+        discoveryFile.deleteFile();
+    discoveryFile = {};
+    port = 0;
+    return false;
+}
+
+bool ControlServer::ownsDiscoveryCard() const
+{
+    if (discoveryFile == juce::File() || ! discoveryFile.existsAsFile() || discoveryFile.isSymbolicLink()
+        || discoveryFile.getSize() > 4096)
+        return false;
+
+    const auto info = Json::parse (discoveryFile.loadFileAsString().toStdString(), nullptr, false);
+    return info.is_object() && info.count ("app") && info["app"] == "ErraSynth"
+           && info.count ("pid") && info["pid"] == currentProcessId()
+           && info.count ("port") && info["port"] == port
+           && info.count ("token") && info["token"] == token.toStdString();
 }
 
 void ControlServer::writeDiscoveryCard()
@@ -840,107 +867,103 @@ void ControlServer::writeDiscoveryCard()
     info["app"] = "ErraSynth";
     info["pid"] = currentProcessId();
     info["port"] = port;
-    //  The card is the credential's envelope: the folder is inside the account's
-    //  own profile, so "can read this file" and "runs as this user" are the same
-    //  question. Clients learn the token here and send it with their first
-    //  request; nothing else on the machine is told.
     info["token"] = token.toStdString();
-    discoveryFile.replaceWithText (juce::String (info.dump (2)));
-    lastCardTouch = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    // Publish only a complete file. A *.json temporary is visible to discovery.
+    const auto dir = discoveryFile.getParentDirectory();
+    const auto publish = [&]
+    {
+        if (dir.createDirectory().failed() || discoveryFile.exists())
+            return false;
+        juce::TemporaryFile temp (discoveryFile, dir.getChildFile (juce::Uuid().toString() + ".tmp"));
+        return temp.getFile().appendText (juce::String (info.dump (2)))
+               && temp.overwriteTargetFileWithTemporary() && ownsDiscoveryCard();
+    };
+    const bool published = publish();
+    const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    nextCardTouch = now + (published ? kCardHeartbeatSeconds : 1);
 }
 
 void ControlServer::heartbeatCard (double now)
 {
-    if (discoveryFile == juce::File())
-        return;
-    if (now - lastCardTouch < (double) kCardHeartbeatSeconds)
+    if (discoveryFile == juce::File() || now < nextCardTouch)
         return;
 
-    //  Missing means another instance's sweep took it while this one was quiet -
-    //  asleep, stopped in a debugger, thrashing. Write it back rather than only
-    //  re-stamping a file that is not there; that is what makes the sweep safe
-    //  to run without knowing which pids are real.
-    if (discoveryFile.existsAsFile())
+    if (discoveryFile.exists() || discoveryFile.isSymbolicLink())
     {
-        //  Metadata only: no temp file, no window in which a client can read a
-        //  half-written card, and nothing for the antivirus filter to inspect.
-        discoveryFile.setLastModificationTime (juce::Time::getCurrentTime());
-        lastCardTouch = now;
+        if (ownsDiscoveryCard())
+        {
+            const bool touched = discoveryFile.setLastModificationTime (juce::Time::getCurrentTime());
+            nextCardTouch = now + (touched ? kCardHeartbeatSeconds : 1);
+            return;
+        }
+
+        // Allow transient file locks to clear without producing duplicate cards.
+        if (discoveryFile.existsAsFile() && ! discoveryFile.isSymbolicLink()
+            && ! juce::FileInputStream (discoveryFile).openedOk())
+        {
+            nextCardTouch = now + 1.0;
+            return;
+        }
+
+        // A sibling may have taken the legacy path, or a third party may have
+        // truncated even our unique card. Keep the old entry intact. Re-publish
+        // the same live identity under an unused name, never the blocked one.
+        const auto stem = juce::String (currentProcessId()) + "-" + juce::String (port)
+                        + "-" + instanceId();
+        const auto regular = discoveryFile.getSiblingFile (stem + ".json");
+        discoveryFile = regular.exists() || regular.isSymbolicLink()
+                          ? regular.getSiblingFile (stem + "-" + juce::Uuid().toString() + ".json")
+                          : regular;
     }
-    else
-    {
-        writeDiscoveryCard();
-    }
+
+    writeDiscoveryCard();
 }
 
-// Does anything still listen there? A refused connect on loopback returns in
-// microseconds, so this is cheap enough to ask per candidate card.
-static bool portAnswers (int p)
-{
-    juce::StreamingSocket probe;
-    const bool live = probe.connect ("127.0.0.1", p, 200);
-    if (live)
-        probe.close();
-    return live;
-}
-
+// The accept loop cannot wait for other ports. Old builds may have a live
+// listener without a heartbeat. Only a port we have actually bound rules out
+// another owner. Leave unreadable, ambiguous and unrelated records alone.
 int ControlServer::pruneStaleCards()
 {
     const auto self = discoveryFile;
-    const auto now = juce::Time::getCurrentTime();
-    const auto cutoff = now - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 25.0;
+    if (! self.getParentDirectory().isDirectory()) return 0;
+    const auto cutoff = juce::Time::getCurrentTime()
+                      - juce::RelativeTime::seconds ((double) kCardStaleSeconds);
+    const auto yieldToClient = [&]
+    {
+        return threadShouldExit() || juce::Time::getMillisecondCounterHiRes() >= deadline
+               || listener.waitUntilReady (true, 0) != 0;
+    };
 
     int removed = 0, examined = 0;
     for (const auto& entry : juce::RangedDirectoryIterator (self.getParentDirectory(), false, "*.json",
                                                             juce::File::findFiles))
     {
-        if (removed >= kCardSweepMax || examined >= kCardExamMax)
-            break;                    // see the constants: the rest waits a launch
+        if (removed >= kCardSweepMax || examined >= kCardExamMax || yieldToClient())
+            break;
 
         const auto card = entry.getFile();
-        //  Never our own: a process whose card was just written is not stale,
-        //  but the check costs nothing and keeps this safe to call twice.
-        if (card == self)
-            continue;
-        if (card.getLastModificationTime() >= cutoff)
-            continue;                 // still being touched: its owner is alive
-
+        if (card == self || card.isSymbolicLink()) continue;
+        const auto stamp = card.getLastModificationTime();
+        if (stamp >= cutoff) continue;
         ++examined;
+        if (card.getSize() > 4096) continue;
 
-        //  Age alone cannot decide this. Any instance running a build older than
-        //  the heartbeat - every DAW instance that was already open when this
-        //  version was installed - writes its card once and never again, so an
-        //  age test would delete the card of a perfectly live plugin (measured:
-        //  it did, on the first launch, taking FL Studio's instance off the map
-        //  while its port was still answering). The port is the fact; the age
-        //  window only keeps this from probing every card in a large folder on
-        //  every launch.
-        int cardPort = 0;
-        const auto parsed = Json::parse (card.loadFileAsString().toStdString(), nullptr, false);
-        if (! parsed.is_discarded())
-            cardPort = parsed.value ("port", 0);
-
-        //  A card claiming the port this very instance is listening on cannot
-        //  describe anyone else: one port has one listener, and that is us. It
-        //  used to be refreshed by the probe below - a card saying 9765 probed
-        //  9765, got our own answer, and was kept alive forever. That is how the
-        //  2500-card pile on port 9765 would have survived its own sweep.
-        if (cardPort > 0 && cardPort == port)
-        {
-            if (card.deleteFile())
-                ++removed;
+        const auto info = Json::parse (card.loadFileAsString().toStdString(), nullptr, false);
+        if (! info.is_object() || ! info.count ("app") || info["app"] != "ErraSynth"
+            || ! info.count ("port") || ! info["port"].is_number_integer() || info["port"] != port
+            || ! info.count ("pid") || ! info["pid"].is_number_integer() || info["pid"] <= 0
+            || info["pid"] == currentProcessId()
+            || ! info.count ("token") || ! info["token"].is_string() || info["token"] == "")
             continue;
-        }
-
-        if (cardPort > 0 && portAnswers (cardPort))
-        {
-            // A listener only proves the port is occupied. Its owner may
-            // have changed. Only the owner may refresh its registration,
-            // otherwise an obsolete record can hide the current instance.
+        const juce::String owner (info["pid"].dump());
+        const auto leaf = card.getFileName();
+        if (leaf != owner + ".json" && ! leaf.startsWith (owner + "-" + juce::String (port) + "-"))
             continue;
-        }
 
-        if (card.deleteFile())
+        if (yieldToClient()) break;
+        if (card.getLastModificationTime() == stamp && card.deleteFile())
             ++removed;
     }
 
@@ -962,13 +985,10 @@ int ControlServer::pruneStaleCards()
 //  ControlServer.h for what is shared and why it is safe.
 void ControlServer::run()
 {
-    //  Off the constructor's thread on purpose: on a folder that has been
-    //  collecting cards since the first release this deletes thousands of files,
-    //  and each one costs a filter-driver round trip. The control thread is the
-    //  one place a stall is harmless.
-    // Traces its own counts; the return value is for tests and callers that care.
-    pruneStaleCards();
-
+    // Make startup handshakes the first work on this thread. Maintenance is
+    // optional and runs once, after startup, only when the listener is idle.
+    const auto sweepAfter = juce::Time::getMillisecondCounterHiRes() * 0.001 + 2.0;
+    bool swept = false;
     while (! threadShouldExit())
     {
         acceptNewClients();
@@ -977,6 +997,14 @@ void ControlServer::run()
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
         heartbeatCard (now);
         expireOfflineEngine (false);
+
+        if (! swept && now >= sweepAfter && connections.empty()
+            && listener.waitUntilReady (true, 0) == 0)
+        {
+            swept = true;
+            pruneStaleCards();
+            continue;
+        }
 
         wait ((int) (kTickSeconds * 1000.0));
     }
@@ -1353,9 +1381,8 @@ juce::String ControlServer::authenticate (const Json& request, Client& client)
     if (++client.authFailures >= kAuthFailuresBeforeClose)
         client.closeAfterReply = true;
 
-    return fail ("this port needs its token: send \"token\" with any request "
-                 "(the value is in " + discoveryFile.getFullPathName()
-                 + ", or use tools/errasynth_client.py, which reads it for you)",
+    return fail ("Local registration unavailable or changed. Use the Bridge from "
+                 "the same profile and verify this instance again.",
                  "UNAUTHORIZED");
 }
 
