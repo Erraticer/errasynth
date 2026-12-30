@@ -16,8 +16,8 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=sessions28">
-<script defer src="assets/studio.js?v=sessions28"></script>
+<link rel="stylesheet" href="assets/studio.css?v=library28">
+<script defer src="assets/studio.js?v=library28"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
 <script defer src="assets/solo/catalog.js?v=e16754be73f1-cd1892e13ea8"></script>
 <script defer src="assets/solo/solo.js?v=sessions4"></script>
@@ -26,9 +26,10 @@
 <style>html[lang="en"] #windows-presets a[lang="zh-Hans"],html[lang="zh-Hans"] #windows-presets a[lang="en"]{display:none}</style>
 </head>
 <body id="top">
-<header><div class="wrap bar">
+<header><div class="wrap bar home-bar">
   <a class="brand" href="#top"><img src="assets/logo.png" alt="">ErraSynth</a>
   <nav>
+    <a id="library-link" href="#sessions" data-zh="音色库">Presets</a>
     <a href="#pages" data-zh="功能">Features</a>
     <a href="#fx">ErraSynth FX</a>
     <a href="#source" data-zh="源码">Source</a>
@@ -156,7 +157,7 @@
 <section id="listen" class="solo wrap" aria-labelledby="solo-heading" hidden>
   <div class="solo-head">
     <h2 id="solo-heading" data-zh="原厂预设试听">Factory presets</h2>
-    <p id="solo-intro"><span data-zh="原厂预设持续增加中。这里有 1,616 个音色，含 420 个常规音色和 1,196 个预览音色。">The collection keeps growing. Listen to 1,616 factory sounds, including 420 regular presets and 1,196 previews.</span> <a href="#sessions" data-zh="下载音色库">Get the library</a></p>
+    <p id="solo-intro"><span data-zh="1,616 个预设，含 1,196 个预览版，持续更新。">1,616 presets and counting, including 1,196 previews.</span> <a href="#sessions" data-zh="下载音色库">Get the library</a></p>
     <button id="solo-random" type="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c6 0 7 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.3-1.5 4.7-3.6m4.6-4.8C15.7 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>
       <span data-zh="随机听">Shuffle</span>
@@ -201,6 +202,29 @@
         <select id="solo-page" aria-label="Page / 翻页" aria-controls="solo-items"></select>
         <button id="solo-forward" type="button" aria-controls="solo-items" data-zh="下一页">Next</button>
       </div>
+    </div>
+  </div>
+</section>
+<section id="sessions" class="library" aria-labelledby="sessions-title">
+  <div class="wrap bank">
+    <div class="bank-copy">
+      <div class="eyebrow">Windows · macOS · Linux</div>
+      <h2 id="sessions-title">Sessions <span data-zh="原厂音色库">preset library</span></h2>
+      <p class="bank-count" data-zh="1,616 个预设，含 420 个常规音色和 1,196 个预览音色。">1,616 presets, including 420 regular sounds and 1,196 previews.</p>
+      <p class="bank-how" data-zh="解压后将 ErraSynth Sessions 文件夹复制到 Presets，再刷新音色库。">Unzip, copy the ErraSynth Sessions folder into Presets, then refresh the library.</p>
+      <p id="sessions-note" data-zh="已有完整音色库无需重下。macOS 和 Linux 尚未完成整库真机试听。">Already have the full set? Skip this download. We haven’t tested every preset on macOS or Linux.</p>
+    </div>
+    <div class="bank-actions">
+      <a id="sessions-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip" aria-describedby="sessions-title sessions-note">
+        <span data-zh="下载音色库">Download presets</span><span>ZIP · 153.3 MiB</span>
+      </a>
+      <div class="bank-tools">
+        <a class="localized" lang="zh-Hans" href="/zh/guide/#sessions">导入说明</a>
+        <a class="localized" lang="en" href="/guide/#sessions">Import guide</a>
+        <a id="sessions-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt" data-zh="SHA-256 校验表">SHA-256 sums</a>
+        <button id="sessions-share" type="button" hidden aria-live="polite" data-zh="复制链接">Copy link</button>
+      </div>
+      <output id="sessions-address" hidden></output>
     </div>
   </div>
 </section>
@@ -335,6 +359,7 @@
     </div>
     <div class="safety" id="windows-presets">
       <span data-zh="乐器安装器默认勾选 Sessions，可取消。乐器 ZIP 已含音色库。FX 不含音色库。">Sessions is optional in the synth installer and included in the synth ZIP. FX omits the library.</span>
+      <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a>
       <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
     </div>
     <div class="packages">
@@ -400,7 +425,7 @@
       <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS.txt">SHA256SUMS.txt</a>
       <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.28" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
     </div>
-    <details id="inside" data-sessions-slot><summary data-zh="首次试听与安装校验">First note and file checks</summary>
+    <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
       <p>Windows 10 / 11 x64 · Standalone / VST3</p>
       <ol>
         <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
@@ -451,7 +476,7 @@
         <div class="eyebrow"><i></i>macOS · 0.4.15 · Beta 1</div>
         <h3 id="mac-title">ErraSynth + ErraSynth FX</h3>
         <p data-zh="合成器和效果器均含独立版、VST3 和 AU。仅支持 Apple Silicon（M 系列），不支持 Intel Mac。">Both the synth and effects processor include standalone apps, VST3 and AU plug-ins. Apple Silicon (M series) only. Intel Macs are unsupported.</p>
-        <p class="sessions-tip" data-zh="可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">This beta loads Sessions presets but cannot play embedded demos. Saving drops demo MIDI and tags, so keep the originals.</p>
+        <p class="sessions-tip"><span data-zh="可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">This beta loads Sessions presets but cannot play embedded demos. Saving drops demo MIDI and tags, so keep the originals.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
         <div id="mac-risk">
           <strong data-zh="下载前请注意">Before you download</strong>
           <p data-zh="仅有临时签名，未经 Apple 公证，macOS 可能拦截。实际 DAW 兼容性尚未充分验证。请先备份，只在空白工程中试用，勿用于重要工程。">This experimental build has an ad hoc signature and is not notarized by Apple. macOS may block it. DAW compatibility has not been fully tested. Back up your work first. Use a blank project only, never an important session.</p>
@@ -459,7 +484,7 @@
         <a class="primary" id="mac-download" aria-describedby="mac-risk" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/ErraSynth-0.4.15-macOS-arm64-beta.1.zip" data-zh="下载 Mac 实验版 · 102.1 MB ↓">Experimental Mac ZIP · 102.1 MB ↓</a>
         <a class="mac-guide" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/README-macOS.md" data-zh="安装与测试说明 ↗">Setup and testing guide ↗</a>
       </div>
-      <details id="mac-checks" data-sessions-slot><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
+      <details id="mac-checks"><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
         <p data-zh="核对 SHA-256 后解压，在 internal 文件夹中打开 ErraSynth.app，选择音频输出，按住屏幕琴键试听。ErraSynth FX.app 需要音频输入。">Verify the SHA-256 and unzip. Open ErraSynth.app in the internal folder, select an audio output and hold down an on-screen key. ErraSynth FX.app needs audio input.</p>
         <p data-zh="本版不含独立版 Agent Bridge 安装器和音频转 MIDI 功能。">This beta does not include the standalone Agent Bridge installer or audio-to-MIDI transcription.</p>
         <p>ErraSynth-0.4.15-macOS-arm64-beta.1.zip<br>SHA-256<br><code>02fb83b346fca6d3d010e099b3a7018f94407413763faaf8e3cdde38687d48b9</code></p>
@@ -477,7 +502,7 @@
         <div class="eyebrow" data-zh="Linux 实验版 · 0.4.23 · Pilot 1">Linux · 0.4.23 · Pilot 1</div>
         <h3 id="linux-title">Ubuntu 24.04 <span>x86_64</span></h3>
         <p data-zh="含独立版和 VST3 乐器，不含 FX、VST2 或音频转 MIDI。">Standalone and VST3 instrument. No FX, VST2 or audio-to-MIDI transcription.</p>
-        <p class="sessions-tip" data-zh="可播放内嵌 DEMO。添加 Sessions 后，在 PRESETS → Options 选 Refresh library。">This pilot supports embedded demos. After adding Sessions, choose PRESETS → Options → Refresh library.</p>
+        <p class="sessions-tip"><span data-zh="可播放内嵌 DEMO。添加 Sessions 后，在 PRESETS → Options 选 Refresh library。">This pilot supports embedded demos. After adding Sessions, choose PRESETS → Options → Refresh library.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
         <p id="linux-risk" data-zh="未签名，无安装器或自动更新。请用新目录和空白工程试用。">Unsigned. No installer or auto-update. Use a fresh folder and a blank project.</p>
         <div class="linux-actions">
           <a class="primary" id="linux-download" aria-describedby="linux-risk linux-files" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz" data-zh="下载乐器实验版 · 42.5 MiB ↓">Download synth pilot · 42.5 MiB ↓</a>
@@ -496,7 +521,7 @@
         <a href="https://github.com/Erraticer/errasynth/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1 ↗">Share feedback on GitHub Issue #1 ↗</a>
       </aside>
     </div>
-    <details id="linux-checks" data-sessions-slot>
+    <details id="linux-checks">
       <summary data-zh="校验乐器包与首次试听">Verify the archive and play your first note</summary>
       <p data-zh="将乐器包和 SHA256SUMS 放在同一个新目录，在此打开终端。下面的命令只核对乐器包。看到 OK 再解压。">Save the instrument and SHA256SUMS in the same new folder. Open a terminal there. This command checks only the instrument. Extract it only if you see OK.</p>
       <pre><code id="linux-verify">grep -F '  ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz' SHA256SUMS | sha256sum -c -</code></pre>
@@ -516,17 +541,6 @@
       </div>
     </details>
   </section>
-  <aside id="sessions" aria-labelledby="sessions-title">
-    <div class="bank-copy">
-      <h3 id="sessions-title" data-zh="Sessions 原厂音色库">Sessions preset library</h3>
-      <p data-zh="Windows、macOS、Linux 共用 1,616 个预设，含 420 个常规音色和 1,196 个预览音色。">One library for Windows, macOS and Linux. 1,616 presets, including 420 regular sounds and 1,196 previews.</p>
-      <p><span data-zh="已有完整库无需重下。Mac 和 Linux 尚未真机试听整库。">Already have the full library? Skip this download. Full playback testing on Mac and Linux is pending.</span> <a class="localized" lang="zh-Hans" href="/zh/guide/#sessions">导入方法</a><a class="localized" lang="en" href="/guide/#sessions">How to import</a></p>
-    </div>
-    <div class="bank-actions">
-      <a id="sessions-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip" aria-describedby="sessions-title" data-zh="音色库 ZIP · 153.3 MiB">Preset ZIP · 153.3 MiB</a>
-      <a id="sessions-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt" aria-label="Sessions SHA-256">SHA-256</a>
-    </div>
-  </aside>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>
     <b class="num">1098376974</b>

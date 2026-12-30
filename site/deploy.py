@@ -194,7 +194,7 @@ def stage(root, factory_media=None):
         actual = re.findall(r'<details class="zip-package".*?</details>', html, re.S)
         if actual != [block for block in pair.values() if block]:
             return fail("Stale Windows ZIP links. Rebuild the home page.")
-        # The same Sessions ZIP is linked above all three application panels.
+        # Sessions is independent of the selected application and preview player.
         if facts.get("sessions_tag") or 'id="sessions-download"' in html:
             import release_pages
             try:

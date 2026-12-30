@@ -51,6 +51,7 @@ if (chineseHome) language = 'zh'
 translate(language)
 for (const btn of langs) btn.onclick = () => {
   translate(btn.dataset.lang)
+  if (address) address.hidden = true
   try { localStorage.setItem('errasynth.lang', btn.dataset.lang) } catch {}
 }
 
@@ -145,11 +146,7 @@ try {
   const saved = localStorage.getItem('errasynth.platform')
   if (downloads.some(panel => panel.id === saved)) preference = saved
 } catch {}
-const sessions = document.getElementById('sessions')
 function selectPlatform(name) {
-  // One library, after the chosen app. Without JS it follows all three platforms.
-  const slot = document.getElementById(name).querySelector('[data-sessions-slot]')
-  if (sessions && slot && slot.previousElementSibling !== sessions) slot.before(sessions)
   choices.forEach((choice, i) => {
     const selected = downloads[i].id === name
     choice.setAttribute('aria-selected', selected)
@@ -203,6 +200,33 @@ function reveal() {
 window.addEventListener('hashchange', reveal)
 window.addEventListener('pageshow', reveal)
 reveal()
+// A shared link opens the same library regardless of platform or download channel.
+const share = document.getElementById('sessions-share')
+const address = document.getElementById('sessions-address')
+if (share && address) {
+  let timer
+  const reset = () => { share.textContent = root.lang === 'zh-Hans' ? share.dataset.zh : share.dataset.en }
+  share.hidden = false
+  share.onclick = async () => {
+    const lang = root.lang
+    const path = lang === 'zh-Hans' ? '/zh/#sessions' : '/#sessions'
+    const url = new URL(path, document.querySelector('link[rel=canonical]').href).href
+    clearTimeout(timer)
+    reset()
+    address.hidden = true
+    try {
+      await navigator.clipboard.writeText(url)
+      if (root.lang !== lang) return
+      share.textContent = lang === 'zh-Hans' ? '已复制' : 'Copied'
+      timer = setTimeout(reset, 1600)
+    } catch {
+      if (root.lang !== lang) return
+      address.textContent = url
+      address.hidden = false
+      getSelection().selectAllChildren(address)
+    }
+  }
+}
 for (const copy of document.querySelectorAll('[data-copy]')) {
   const group = copy.parentElement
   const status = group.querySelector('.copied')
