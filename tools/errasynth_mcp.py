@@ -558,7 +558,7 @@ def _first_patch(client, hello):
                  "saveSnapshot", "wavetableStatus", "wavetableSearch", "waveRank",
                  "waveFrame", "waveFrameEndpoint", "frameBlend", "harmonics", "waveAudition", "lfoShape", "lfoShapes", "strictBatch", "parameterPreview", "physicalUnits", "isolatedAnalysis", "noteGrid", "phraseRender", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "callbackMeter", "moduleRack", "moduleMeasure")}}
     patch["pluginKind"] = hello.get("pluginKind")
-    for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "rollPhrase"):
+    for key in ("oscillators", "effectChain", "presetEdit", "applyParameterPreview", "parameterReadback", "rollPhrase"):
         if key in caps:
             patch["capabilities"][key] = caps[key]
     _read_patch(client, caps, patch)
@@ -584,6 +584,8 @@ def _first_patch(client, hello):
         steps.append("wave_frame get then preview. Use returned revision for set and read back.")
     if caps.get("applyParameterPreview"):
         steps.append("For edits to an existing sound, set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview on the same instance with previewId only. On conflict keep the user's edits and read back.")
+    if caps.get("parameterReadback"):
+        steps.append("If apply returns checkId, let host audio run and use the read-only readback call before saving. Report differences. Never restore them automatically.")
         if caps.get("rollPhrase"):
             steps.append('For A/B on the instrument piano roll add audition={"source":"project"} or {"source":"demo"} to this preview. Optional wavDir writes audio. No host timeline or user rack.')
     elif caps.get("parameterPreview"):
@@ -663,7 +665,7 @@ def _discovery(cli=False, minimal=False):
         card = {"pluginKind": hello.get("pluginKind"), "port": item.port, "pid": item.pid, "preset": hello.get("preset", ""),
                 "version": hello.get("version", ""), "instanceId": hello.get("instanceId"),
                 "capabilities": {k: bool(hello.get("capabilities", {}).get(k))
-                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "applyParameterPreview", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
+                                 for k in ("strictBatch", "parameterPreview", "presetEdit", "applyParameterPreview", "parameterReadback", "physicalUnits", "callbackMeter", "moduleRack", "moduleMeasure", "waveRank", "waveFrame", "waveFrameEndpoint", "frameBlend",
                                            "waveAudition", "noteGrid", "phraseRender", "rollPhrase", "routeTrial", "patchTrial", "offerPatch", "waveRecipe", "saveSnapshot")},
                 "target": "port:%d" % item.port,
                 "editTarget": osx.edit_target(item.port, hello.get("instanceId"))}
@@ -794,6 +796,8 @@ def tool_get_status(args: dict) -> str:
         info["guide"]["batch"] = "Use set_parameters strict=true to preflight all controls and group undo."
     if caps.get("presetEdit"):
         info["guide"]["presetEdit"] = "Use set_parameters presetEdit=true throughout sound design. Read via get_parameter. Host automation can override."
+    if caps.get("parameterReadback"):
+        info["guide"]["readback"] = "After applying, let host audio run, then get_parameter with checkId on the same editTarget. Before saving, review changed values with the user. No automatic retries."
     if caps.get("applyParameterPreview"):
         info["guide"]["preview"] = "For existing sounds use set_parameters dryRun=true presetEdit=true. Review changes, then apply_parameter_preview with the same editTarget and previewId. If stale, preserve manual edits and read back."
         if caps.get("rollPhrase"):
@@ -871,6 +875,10 @@ def tool_list_parameters(args: dict) -> str:
 
 def tool_get_parameter(args: dict) -> str:
     client = get_client()
+    if "checkId" in args:
+        if set(args) - {"checkId", "instance"}:
+            raise osx.ErraSynthError("Pass checkId alone on the original instance.", "BAD_ARGUMENT")
+        return _as_text(client.check_parameter_edit(args["checkId"]))
     names = args.get("names")
     if names:
         return _as_text(client.get_many(names))
@@ -924,7 +932,17 @@ def tool_set_parameters(args: dict) -> str:
 def tool_apply_parameter_preview(args: dict) -> str:
     if set(args) - {"previewId", "instance"}:
         raise osx.ErraSynthError("Pass previewId only on the original instance.", "BAD_ARGUMENT")
-    return _as_text(get_client().apply_parameter_preview(_require(args, "previewId")))
+    client = get_client()
+    result = client.apply_parameter_preview(_require(args, "previewId"))
+    if result.get("checkId"):
+        result["readbackHint"] = ("After audio runs and before saving, use readback on this instance. "
+                                  "Report differences and keep the user's changes. Never auto-reapply.")
+        result["readback"] = {
+            "tool": "get_parameter",
+            "arguments": {"instance": osx.edit_target(client.port, client.expected_instance_id),
+                          "checkId": result["checkId"]},
+        }
+    return _as_text(result)
 
 
 def tool_reset_parameters(args: dict) -> str:
@@ -1825,6 +1843,8 @@ def _check_edit_fields(name, args):
         raise osx.ErraSynthError("Use set_parameters with dryRun=true to preview.", "BAD_ARGUMENT")
     if "previewId" in args and name != "apply_parameter_preview":
         raise osx.ErraSynthError("Use apply_parameter_preview with previewId only.", "BAD_ARGUMENT")
+    if "checkId" in args and name != "get_parameter":
+        raise osx.ErraSynthError("Use checkId only with get_parameter. No controls written.", "BAD_ARGUMENT")
     if name == "save_preset" and "name" in args:
         raise osx.ErraSynthError("Use path with the preset filename. Omit name.", "BAD_ARGUMENT")
     if name == "set_modulation" and "index" in args:
@@ -1923,13 +1943,15 @@ TOOLS = [
     {
         "name": "get_parameter",
         "description": "Read one parameter's full description, or several values at once by passing "
-                       "'names'.",
+                       "'names'. To verify an applied preview, pass only checkId on its original instance after host audio runs. A match is a snapshot.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": PARAM_NAME,
                 "names": {"type": "array", "items": {"type": "string"},
                           "description": "read several at once"},
+                "checkId": {"type": "string", "pattern": "^[0-9a-f]{32}$",
+                            "description": "Read-only check from apply_parameter_preview. Omit name and names."},
             },
             "additionalProperties": False,
         },
@@ -1982,7 +2004,7 @@ TOOLS = [
     },
     {
         "name": "apply_parameter_preview",
-        "description": "Apply a reviewed set_parameters preview (dryRun=true, presetEdit=true) once on the same instrument. No values to resend. If stale, keep user edits and read back before re-planning. Never retry as a direct write.",
+        "description": "Apply a reviewed set_parameters preview (dryRun=true, presetEdit=true) once on the same instrument. If stale, keep user edits. Never retry as a direct write. If given a readback call, use it after audio resumes and before saving.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2877,6 +2899,7 @@ def _session_tool(name, effect):
         "list_parameters": "Inspect FX parameters and ranges. Try prefixes=[delay_,reverb_].",
         "wavetable": "Read-only library search. FX has no oscillators. Use action=search.",
         "get_status": "Inspect the FX chain, bypass, host target and modulation routes.",
+        "get_parameter": "Read one FX parameter by name or several via names.",
         "readout": "Read raw and driven values. For effect_chain_order inspect effectChain.order, enabled and bypassed.",
     }
     schema = tool["inputSchema"]
@@ -2893,6 +2916,7 @@ def _session_tool(name, effect):
     elif name == "connect_modulation":
         props["destination"] = dict(props["destination"], description="FX parameter such as delay_dry_wet")
     elif name == "get_parameter":
+        props.pop("checkId", None)
         props["name"] = dict(props["name"], description="FX parameter such as delay_dry_wet")
     elif name == "readout":
         props.pop("windowMs", None)
@@ -3074,6 +3098,8 @@ def handle(message: dict):
             scope = _edit_scope.set(None)
             try:
                 _check_edit_fields(name, arguments)
+                if name == "get_parameter" and "checkId" in arguments and not expected:
+                    raise osx.ErraSynthError("Use checkId on the original editTarget.", "BAD_ARGUMENT")
                 # Existing rack callers already supply the ID separately.
                 if name == "modules" and arguments.get("action", "list") != "list":
                     rack_id = arguments.get("instanceId")

@@ -41,10 +41,16 @@ def check(folder):
         if request["cmd"] == "hello":
             probes.append(port)
             return dict(info)
-        assert request["cmd"] in ("set", "setManyStrict", "modules", "setPresetParameters",
+        assert request["cmd"] in ("get", "set", "setManyStrict", "modules", "setPresetParameters",
                                   "previewParameters", "applyParameterPreview"), request
         assert request.get("expectedInstanceId") == info["instanceId"] and info["instanceId"]
         commands.append(request["cmd"])
+        if request["cmd"] == "get":
+            assert info["capabilities"].get("parameterReadback")
+            assert set(request) == {"cmd", "checkId", "expectedInstanceId"}
+            if request["checkId"] != "cd" * 16:
+                return dict(ok=False, code="CHECK_UNAVAILABLE", error="unknown check")
+            return dict(ok=True, state="changed", differences={"osc_1_level": {"expected": .42, "current": .61}})
         if request["cmd"] == "previewParameters":
             reply = dict(ok=True, valid=True, applied={}, changes={}, presetEdit=request.get("presetEdit", False))
             if reply["presetEdit"] and info["capabilities"].get("applyParameterPreview"):
@@ -53,6 +59,8 @@ def check(folder):
         if request["cmd"] == "applyParameterPreview":
             assert "values" not in request and request["previewId"] == "ab" * 16
         writes.append((port, info["instanceId"]))
+        if request["cmd"] == "applyParameterPreview" and info["capabilities"].get("parameterReadback"):
+            return dict(ok=True, applied={"osc_1_level": .42}, checkId="cd" * 16, checkExpiresInSeconds=300)
         return dict(ok=True, name=request.get("name"), applied=request.get("values"), value=request.get("value"))
 
     def rpc(name="set_parameters", /, **extra):
@@ -172,6 +180,32 @@ def check(folder):
         edited(lambda: rpc(apply, **plan["next"]["arguments"]), new)
         edited(lambda: command("apply-preview", pid, *choice["cliArgs"]), new)
         assert commands[-2:] == ["applyParameterPreview", "applyParameterPreview"]
+        check = "cd" * 16
+        get = "get_parameter"
+        refused(lambda: rpc(get, instance=target, checkId=check), "UNSUPPORTED")
+        refused(lambda: command("get", "--check-id", check, *choice["cliArgs"]), "UNSUPPORTED")
+        live[b]["capabilities"]["parameterReadback"] = True
+        result = rpc(apply, **plan["next"]["arguments"])
+        assert result["readback"] == {"tool": get, "arguments": {"instance": target, "checkId": check}}
+        n = len(writes)
+        answer = rpc(get, **result["readback"]["arguments"])
+        assert answer["state"] == "changed" and answer["differences"]["osc_1_level"]["current"] == .61
+        assert command("get", "--check-id", check, *choice["cliArgs"]) == (0, answer)
+        assert commands[-2:] == ["get", "get"] and len(writes) == n
+        refused(lambda: rpc(get, instance=target, checkId=pid), "CHECK_UNAVAILABLE")
+        refused(lambda: rpc(get, instance="port:47002@A", checkId=check), "STALE_INSTANCE")
+        refused(lambda: rpc(get, instance=port, checkId=check), "BAD_ARGUMENT")
+        refused(lambda: rpc(get, checkId=check), "BAD_ARGUMENT")
+        refused(lambda: rpc(get, instance=target, checkId=check, names=[]), "BAD_ARGUMENT")
+        refused(lambda: rpc(get, instance=target, checkId="123"), "BAD_ARGUMENT")
+        refused(lambda: rpc(instance=target, checkId=check), "BAD_ARGUMENT")
+        refused(lambda: rpc(apply, instance=target, checkId=check, previewId=pid), "BAD_ARGUMENT")
+        refused(lambda: command("get", "--check-id", check), "BAD_ARGUMENT")
+        refused(lambda: command("get", "osc_1_level", "--check-id", check, *choice["cliArgs"]), "BAD_ARGUMENT")
+        assert "checkId" not in mcp._session_tool(get, True)["inputSchema"]["properties"]
+        assert "checkId" in mcp._session_tool(get, False)["inputSchema"]["properties"]
+        live[b]["capabilities"].pop("parameterReadback")
+        print("PASS read-only checks on the original instrument and older Bridge collaboration")
         live[b]["capabilities"].pop("applyParameterPreview")
         print("PASS guarded preview targeting, no payload override or unsupported fallback")
         edited(lambda: rpc(instance=target, presetEdit=True), new)

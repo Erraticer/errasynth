@@ -4611,8 +4611,12 @@ private:
                           "centres, the reverb shelves) is measured in semitones but also "
                           "reports `hz` - use that rather than converting by hand.",
                   Json { { "prefix", pStr ("e.g. osc_1_, filter, reverb; empty = all") } }),
-            tool ("get", "Read one or more current values.",
-                  Json { { "names", pArr ("parameter names") } }, Json { "names" }),
+            processor_.supportsPresetEdit()
+                ? tool ("get", "Read names OR pass checkId alone after applying a preview. Check again after audio resumes "
+                               "and before saving. matches_now cannot guarantee later host input. Never auto-reapply.",
+                        Json { { "names", pArr ("parameter names") }, { "checkId", pStr ("From apply_parameter_preview, 5 min") } })
+                : tool ("get", "Read one or more current values.",
+                        Json { { "names", pArr ("parameter names") } }, Json { "names" }),
             tool ("set", "Write one control. Give value (a number inside the range from "
                          "list) or label (an enum name); the engine clamps either way. The "
                          "reply echoes what landed, and for a frequency control (cutoff, "
@@ -5799,6 +5803,14 @@ private:
         // value to print: "ok" would be a card that says nothing about the
         // thing it was asked to report. Bounded, because a read of forty names
         // would otherwise be the whole panel.
+        if (tool == "get" && hasKey (result, "state") && hasKey (result, "differences"))
+        {
+            const auto state = result.value ("state", std::string());
+            if (state == "changed") return "复核 · " + juce::String ((int) result["differences"].size()) + " 项不同";
+            if (state == "pending") return "复核 · 等待宿主处理";
+            if (state == "awaiting_audio") return "复核 · 恢复音频后再查";
+            if (state == "matches_now") return "复核 · 当前一致";
+        }
         if (hasKey (result, "values") && result["values"].is_object())
         {
             juce::String s;
@@ -5928,6 +5940,8 @@ private:
 
     juce::String executeTool (const std::string& name, const Json& args)
     {
+        if (args.count ("checkId") && name != "get")
+            throw std::runtime_error ("Use get with checkId only.");
         if (args.count ("previewId") && name != "apply_parameter_preview")
             throw std::runtime_error ("Use apply_parameter_preview with previewId only.");
         if (args.count ("dry_run") || args.count ("audition")
@@ -5993,7 +6007,16 @@ private:
         }
         else if (name == "get")
         {
-            req = { { "cmd", "get" }, { "names", args["names"] } };
+            if (args.count ("checkId"))
+            {
+                if (args.size() != 1 || ! processor_.supportsPresetEdit())
+                    throw std::runtime_error ("Pass checkId alone on the original instrument.");
+                req = { { "cmd", "get" }, { "checkId", args.at ("checkId") } };
+            }
+            else if (args.count ("names") && args.at ("names").is_array())
+                req = { { "cmd", "get" }, { "names", args.at ("names") } };
+            else
+                throw std::runtime_error ("Pass parameter names or a checkId.");
         }
         else if (name == "set")
         {

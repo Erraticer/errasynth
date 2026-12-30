@@ -1029,6 +1029,15 @@ class Client:
             raise ErraSynthError("Guarded preview unavailable. No controls written.", "UNSUPPORTED")
         return self.call(cmd="applyParameterPreview", previewId=preview_id)
 
+    def check_parameter_edit(self, check_id: str) -> dict:
+        """Re-read one applied preview on its original instrument. Never apply or retry a write."""
+        if (not isinstance(check_id, str) or len(check_id) != 32
+                or any(c not in "0123456789abcdef" for c in check_id)):
+            raise ErraSynthError("Use the checkId returned by the applied edit.", "BAD_ARGUMENT")
+        if self.hello().get("capabilities", {}).get("parameterReadback") is not True:
+            raise ErraSynthError("Edit check unavailable. Read the same instrument's parameters by name.", "UNSUPPORTED")
+        return self.call(cmd="get", checkId=check_id)
+
     def reset(self, name: str | None = None, prefix: str | None = None) -> int:
         req = {"cmd": "reset"}
         if name:

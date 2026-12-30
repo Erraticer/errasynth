@@ -277,8 +277,24 @@ juce::String ControlServer::handleWrite (const Json& request, const Json& envelo
                 return;
             }
             out["ok"] = true;
+            ParameterCheck check;
             for (const auto& change : plan->changes)
+            {
                 out["applied"][change.name] = change.actual;
+                if (change.actual != change.before)
+                    check.expected.emplace (change.name, change.actual);
+            }
+            if (! check.expected.empty())
+            {
+                check.reset = processor.audioClockResets();
+                check.samples = processor.audioSampleClock();
+                out["checkId"] = check.id;
+                out["checkExpiresInSeconds"] = ParameterCheck::lifetimeSeconds;
+                out["readbackHint"] = "Use get with checkId alone after audio resumes and before saving. "
+                                      "Check current values only. Later host input can still change them.";
+                if (parameterChecks.size() >= 8) parameterChecks.erase (parameterChecks.begin());
+                parameterChecks.push_back (std::move (check));
+            }
         })) return fail ("preview application not confirmed. Read back before retrying.");
         return reply (out, envelope);
     }

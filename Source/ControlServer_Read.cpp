@@ -81,6 +81,57 @@ juce::String ControlServer::handleRead (const Json& request, const Json& envelop
     }
 
     // ---- reads ----
+    if (cmd == "get" && request.count ("checkId"))
+    {
+        for (auto it = request.begin(); it != request.end(); ++it)
+            if (it.key() != "cmd" && it.key() != "checkId" && it.key() != "token"
+                && it.key() != "expectedInstanceId" && it.key() != "id")
+                return fail ("pass checkId alone", "BAD_ARGUMENT");
+        const auto& field = request.at ("checkId");
+        if (! field.is_string() || field.get_ref<const std::string&>().size() != 32
+            || field.get_ref<const std::string&>().find_first_not_of ("0123456789abcdef") != std::string::npos)
+            return fail ("expected a checkId from applyParameterPreview", "BAD_ARGUMENT");
+
+        Json out;
+        if (! onMessageThread ([&] {
+            const auto it = std::find_if (parameterChecks.begin(), parameterChecks.end(),
+                [&] (const auto& c) { return c.id == field.get_ref<const std::string&>(); });
+            if (it == parameterChecks.end() || juce::Time::getMillisecondCounterHiRes() >= it->expires)
+                return;
+
+            // A block may start before our read. This clock cannot acknowledge
+            // delivery of a host point, nor predict input in any later block.
+            const auto samples = processor.audioSampleClock();
+            const auto reset = processor.audioClockResets();
+            const bool restarted = reset != it->reset || samples < it->samples;
+            const bool awaiting = processor.wrapperType == juce::AudioProcessor::wrapperType_VST3
+                                  && (restarted || samples == 0 || samples == it->samples);
+            if (restarted)
+            {
+                // Re-anchor only the observation, leaving the receipt and its expiry intact.
+                it->reset = reset;
+                it->samples = samples;
+            }
+            Json differences = Json::object(), pending = Json::array();
+            const auto& controls = controlsOf (processor);
+            for (const auto& entry : it->expected)
+            {
+                const auto control = controls.find (entry.first);
+                if (control == controls.end() || ! control->second) return;
+                const float current = control->second->value();
+                if (current != entry.second)
+                    differences[entry.first] = { {"expected", entry.second}, {"current", current} };
+                if (processor.hostEditPending (entry.first)) pending.push_back (entry.first);
+            }
+            out["state"] = ! differences.empty() ? "changed" : ! pending.empty() ? "pending"
+                         : awaiting ? "awaiting_audio" : "matches_now";
+            out["differences"] = std::move (differences);
+            out["pending"] = std::move (pending);
+        })) return fail ("readback did not complete", "CHECK_UNAVAILABLE");
+        if (out.is_null()) return fail ("check unavailable on this instance", "CHECK_UNAVAILABLE");
+        return reply (out, envelope);
+    }
+
     if (cmd == "get")
     {
         Json values = Json::object();

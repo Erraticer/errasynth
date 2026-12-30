@@ -1369,6 +1369,7 @@ public:
     //  oversampled, but both the count and the period are in engine samples, so
     //  the factor cancels in the modulo. That is also why this needs no new
     //  engine readout and no change under /d/vital.
+    unsigned audioClockResets() const noexcept { return audioClockResets_.load(); }
     std::uint64_t audioSampleClock() const { return audioSampleClock_.load (std::memory_order_relaxed); }
 
     // A preset library root: a name the menu shows and the folder it scans.  The
@@ -1755,6 +1756,7 @@ private:
     // The delay picture's clock. See audioSampleClock(). Reset in prepareToPlay,
     // which is also where the engine rebuilds its ring buffers.
     std::atomic<std::uint64_t> audioSampleClock_ { 0 };
+    std::atomic<unsigned> audioClockResets_ { 0 };
 
     ValueBridge* bypassParameter = nullptr;
     std::map<std::string, ValueBridge*> bridgeLookup;

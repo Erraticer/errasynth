@@ -129,6 +129,15 @@ MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`
 - 预览后核对 `valid`、`changes`、`errors`。如果用户只想试听，到这里结束。获准应用后按 `next.tool` 和 `next.arguments` 调用原实例，只传目标和 `previewId`。每个实例保留最近 8 份预览，每份有效 5 分钟，只能应用一次。
 - 遇到 `STALE_PREVIEW` 或 `PREVIEW_UNAVAILABLE`，保留用户新调整的部分，读回后重新预览。超时也先读回。不要直接重发旧数值。内置 Agent 用 `set_many` 的 `dryRun` 和 `presetEdit` 取得编号，另用 `measure` 的 `phrase.source` 选择乐句。
 
+### 应用后，保存前
+
+应用成功只表示插件当时写入了这些值。宿主可能稍后才送达输入。若目标支持 `parameterReadback` 且本次返回了 `checkId`，请让宿主处理一段音频，再用回执里的 `readback.tool` 和 `readback.arguments` 只读核对。也可在原实例上调用 `get_parameter`，只传原 `editTarget` 和 `checkId`。内置 Agent 对应 `get`。复核不会再次写入，编号五分钟内可重复使用。
+
+- `matches_now` 表示这次读取的数值相符。之后的手调和自动化仍可改变它。
+- `awaiting_audio` 或 `pending` 表示需要再确认。恢复实际音频处理后再查，单纯等几秒不一定有用。
+- `changed` 时，向用户列出 `differences` 里的写入值和当前值。先暂停自动保存，不猜测变化来源，不自动改回。只对用户仍想调整的参数重新预演。
+- 若复核过期、实例已被替换或旧版没有该功能，先确认原实例，再按 `applied` 中的参数名逐项读回。不要把 `checkId` 当作应用用的 `previewId`。
+
 刚在界面上调过轮子或用普通方式改过参数，请先让宿主处理一段音频。看到 `Pending host edit` 时，这批修改没有写入。撤销或重做返回 `HOST_EDIT_PENDING` 时也请恢复音频处理，用 `get_parameter` 核对后主动重试。等待几秒不会处理宿主积压的输入。宿主通用参数列表可能仍显示旧值，迟到的自动化点仍会生效。
 
 撤销或重做这一批只会动本批实际修改的参数。宿主随后接管的参数会保留，即使它发回相同的数值。`changed` 表示历史位置已移动，`preserved` 列出跳过的参数。比如只改滤波器 1，宿主随后改了滤波器 2，撤销本批会保留滤波器 2。另存音色前先读回确认。

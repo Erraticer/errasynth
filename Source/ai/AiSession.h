@@ -683,6 +683,27 @@ private:
                 messages.push_back (messages_[i]);
         }
 
+        // A check belongs to this running processor. Retain the conversation,
+        // but strip transient readback IDs from the saved tool exchange only.
+        auto stripCheck = [] (Json& text)
+        {
+            if (! text.is_string()) return;
+            const auto& s = text.get_ref<const std::string&>();
+            if (s.find ("checkId") == std::string::npos) return;
+            auto body = Json::parse (s, nullptr, false);
+            if (! body.is_object() || ! body.count ("checkId")) return;
+            body["checkId"] = "[expired]";
+            text = body.dump();
+        };
+        for (auto& m : messages)
+        {
+            if (roleOf (m) == "tool" && m.count ("content")) stripCheck (m["content"]);
+            if (roleOf (m) == "assistant" && m.count ("tool_calls") && m["tool_calls"].is_array())
+                for (auto& call : m["tool_calls"])
+                    if (call.count ("function") && call["function"].count ("arguments"))
+                        stripCheck (call["function"]["arguments"]);
+        }
+
         // Version 2 added `_thinking` to assistant messages - the model's
         // deliberation, for the reader only (see requestMessages). Nothing in
         // load() branches on the number: an older file simply has none of that

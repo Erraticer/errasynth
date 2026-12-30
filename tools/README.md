@@ -350,6 +350,21 @@ proposal that preserves intervening edits. A timeout needs readback too.
 Unrelated controls remain editable. A preview does not lock the DAW or
 prevent a subsequently delivered automation point.
 
+When the instrument advertises `parameterReadback` and the application
+returns a `checkId`, let the host process audio. Before saving, run the
+returned `readback.tool` with its `readback.arguments` on the same instrument.
+This calls `get_parameter` with the original `editTarget` and `checkId` only.
+For the source CLI use `get --check-id CHECK_ID --port PORT --instance-id ID`.
+Checks are read-only, repeatable for up to five minutes and limited to the
+last eight receipts per instance. A check ID cannot apply an edit.
+
+- `matches_now` describes the current values only. Later host input can still arrive.
+- For `awaiting_audio` or `pending`, resume audio processing and check again.
+- On `changed`, report the expected and current values in `differences`.
+  Pause any automatic save and ask which values to keep. Never write them back automatically.
+- On `CHECK_UNAVAILABLE` or older versions, verify the original instance and
+  read the names in `applied` manually. A replacement instance needs a new decision.
+
 After a manual gesture or ordinary write, let the host process audio before
 switching modes. A `Pending host edit` error leaves the entire batch untouched.
 Sleeping does not deliver queued input. Read the affected controls again and

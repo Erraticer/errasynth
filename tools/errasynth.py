@@ -138,7 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--names-only", action="store_true", help="just the names")
 
     p = sub.add_parser("get", parents=[common], help="read one or more controls")
-    p.add_argument("names", nargs="+")
+    p.add_argument("names", nargs="*")
+    p.add_argument("--check-id", help="read back an applied preview after processing audio. Supply its --port and --instance-id, omit names.")
 
     p = sub.add_parser("set", parents=[common], help="write one control")
     p.add_argument("name")
@@ -437,6 +438,11 @@ def main(argv=None) -> int:
     try:
         if sum(x is not None for x in (args.port, args.pid, args.index)) > 1:
             raise osx.ErraSynthError("Choose only one of --port, --pid or --index", "BAD_ARGUMENT")
+        if args.command == "get":
+            if args.check_id is None and not args.names:
+                raise osx.ErraSynthError("Pass a control name or --check-id.", "BAD_ARGUMENT")
+            if args.check_id is not None and (args.names or not args.port or not args.instanceId):
+                raise osx.ErraSynthError("Use --check-id with the original --port and --instance-id only.", "BAD_ARGUMENT")
         if _inspect_only(args) and args.instanceId is None:
             client = osx.connect(port=args.port, pid=args.pid, index=args.index or 0)
         else:
@@ -460,6 +466,8 @@ def main(argv=None) -> int:
                 guide["presetEdit"] = "Use setmany --preset-edit for sound design with processing stopped. Read back via get."
             if caps.get("applyParameterPreview"):
                 guide["preview"] = "Use setmany --dry-run --preset-edit, review changes, then apply-preview PREVIEW_ID on this instance."
+            if caps.get("parameterReadback"):
+                guide["readback"] = "Let host audio run. Use get --check-id CHECK_ID with the same port and instance ID before saving."
             if caps.get("moduleMeasure"):
                 guide["moduleMeasure"] = "modules measure --module-id ID --input tone --port %d --instance-id ID" % client.port
             if caps.get("moduleRack"):
@@ -545,7 +553,10 @@ def main(argv=None) -> int:
                      args.human, "\n".join(human_param(p) for p in params))
 
         elif args.command == "get":
-            if len(args.names) == 1:
+            if args.check_id is not None:
+                r = client.check_parameter_edit(args.check_id)
+                emit(r, args.human, json.dumps(r, indent=2, ensure_ascii=False))
+            elif len(args.names) == 1:
                 r = client.raw({"cmd": "get", "name": args.names[0]})
                 if not r.get("ok"):
                     # Same shape as the exception path: a code, and a one-line

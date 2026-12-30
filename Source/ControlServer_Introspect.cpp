@@ -84,6 +84,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["capabilities"]["isolatedAnalysis"] = true;
         b["capabilities"]["presetEdit"] = processor.supportsPresetEdit();
         b["capabilities"]["applyParameterPreview"] = processor.supportsPresetEdit();
+        if (processor.supportsPresetEdit()) b["capabilities"]["parameterReadback"] = true;
         b["capabilities"]["waveAudition"] = true;
         b["capabilities"]["noteGrid"] = true;
         b["capabilities"]["phraseRender"] = true;
@@ -114,7 +115,7 @@ juce::String ControlServer::handleIntrospect (const Json& request, const Json& e
         b["commands"] = Json::array({
             Json{{"cmd", "hello|info"}, {"args", "token"}, {"does", "identity, port, preset, control count. Every request on a socket must carry \"token\" - the value in this instance's discovery card (%APPDATA%/ErraSynth/instances/<pid>*.json) - until that connection has been let in once; tools/errasynth_client.py reads the card for you, and the in-process AI page does not need it"}},
             Json{{"cmd", "list"}, {"args", "prefix? or prefixes[1..8]?"}, {"does", "every control with range/units/enum labels/current value"}},
-            Json{{"cmd", "get"}, {"args", "name | names[]"}, {"does", "read one or more"}},
+            Json{{"cmd", "get"}, {"args", processor.supportsPresetEdit() ? "name | names[] | checkId" : "name | names[]"}, {"does", "read current values"}},
             Json{{"cmd", "readout"}, {"args", "name"}, {"does", "diagnose why a driven read differs from its slider: raw, readout state, driven value"}},
             Json{{"cmd", "set"}, {"args", "name, value|label"}, {"does", "write one (clamped to its range)"}},
             Json{{"cmd", "previewParameters"}, {"args", "values{}, [presetEdit]"}, {"does", "strict dry run. With presetEdit on VST3 or standalone instruments, valid previews include a single-use previewId."}},

@@ -453,6 +453,17 @@ private:
     // Bounded, per-instance, message thread only. Excluded from saved state.
     struct ParameterPreview;
     std::vector<std::shared_ptr<ParameterPreview>> parameterPreviews;
+    // Keep only actual writes, independent of the single-use preview and history.
+    struct ParameterCheck
+    {
+        static constexpr int lifetimeSeconds = 300;
+        std::string id = juce::Uuid().toString().toStdString();
+        double expires = juce::Time::getMillisecondCounterHiRes() + 1000.0 * lifetimeSeconds;
+        std::map<std::string, float> expected;
+        std::uint64_t samples = 0;
+        unsigned reset = 0;
+    };
+    std::vector<ParameterCheck> parameterChecks; // message thread only, at most eight
     // Protected by patchCommandLock. Only recipes, never PCM or live pointers.
     nlohmann::json pendingAudition;
 

@@ -3297,6 +3297,7 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //  offset starts at 0), so the counter has to start there too or the delay
     //  picture would keep a phase the engine has thrown away.
     audioSampleClock_.store (0, std::memory_order_relaxed);
+    ++audioClockResets_; // distinguish a new clock even if it has passed the old sample count
 
     //  The engine's MIDI layer keeps its own copy of the MPE flags, and both
     //  paths that set them - a host restoring a project, and a brand new

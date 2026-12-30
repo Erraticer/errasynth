@@ -1445,6 +1445,8 @@ juce::String ControlServer::dispatch (const juce::String& line, Client& client)
     if (request.count ("expectedInstanceId") && request.at ("expectedInstanceId") != instanceId().toStdString())
         return fail ("instance changed; copy a new prompt from the intended synth");
 
+    if (request.count ("checkId") && cmd != "get")
+        return fail ("use get with checkId only", "BAD_ARGUMENT");
     if (request.count ("previewId") && cmd != "applyParameterPreview")
         return fail ("use applyParameterPreview with previewId only", "BAD_ARGUMENT");
     // A misplaced preview option must never turn an intended read into a write.

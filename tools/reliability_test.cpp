@@ -110,10 +110,36 @@ int main()
         CHECK (read (x) == 40 && read (y) == oldY);
         CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
         apply["previewId"] = send (preview).at ("previewId");
-        CHECK (send (apply).at ("ok") == true && read (x) == 63 && read (y) == 85);
+        const auto receipt = send (apply);
+        CHECK (receipt.at ("ok") == true && read (x) == 63 && read (y) == 85);
         CHECK (send (apply).at ("code") == "PREVIEW_UNAVAILABLE");
+        CHECK (stale.count ("checkId") == 0 && receipt.at ("checkExpiresInSeconds") == 300);
+        const Json verify {{"cmd", "get"}, {"checkId", receipt.at ("checkId")}};
+        CHECK (send ({{"cmd", "get"}, {"checkId", apply.at ("previewId")}}).at ("code") == "CHECK_UNAVAILABLE");
+        CHECK (send ({{"cmd", "get"}, {"checkId", verify.at ("checkId")}, {"name", x}}).at ("code") == "BAD_ARGUMENT");
+        const auto depth = p->undoDepth(), position = p->undoPosition();
+        const auto epoch = p->previewEditEpoch();
+        CHECK (send (verify).at ("state") == "awaiting_audio");
+        juce::AudioBuffer<float> block (2, 128);
+        juce::MidiBuffer midi;
+        const auto advance = [&] { block.clear(); p->processBlock (block, midi); };
+        advance();
+        const auto match = send (verify);
+        CHECK (match.at ("state") == "matches_now" && match.at ("differences").empty());
+        CHECK (match == send (verify));
+        auto& input = p->engine().hostInputs;
+        input.sent (p->findBridge (x)->getParameterIndex());
+        const auto pending = send (verify);
+        CHECK (pending.at ("state") == "pending" && pending.at ("pending") == Json::array ({x}));
+        input.endInput (input.beginInput());
+        CHECK (send (verify) == match);
+        CHECK (depth == p->undoDepth() && position == p->undoPosition() && epoch == p->previewEditEpoch());
         CHECK (p->undo() && read (x) == 40 && read (y) == oldY);
+        const auto changed = send (verify);
+        CHECK (changed.at ("state") == "changed" && changed.at ("differences").at (x).at ("expected") == 63);
+        CHECK (changed.at ("differences").at (x).at ("current") == 40 && read (x) == 40 && read (y) == oldY);
         std::puts ("PASS guarded preview: no eager writes, no replacement payload, conflict rollback, one use and grouped undo");
+        std::puts ("PASS read-only receipt: separate ID, stopped audio, repeat, pending host input and changed values after undo");
     }
     {
         struct Watch final : juce::AudioProcessorListener
