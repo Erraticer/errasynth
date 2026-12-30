@@ -2938,6 +2938,12 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
         lastRate = sampleRate;
     }
 
+   #if ERRA_FX_ONLY
+    // Rate changes can alter the effective factor. Also honour a pending
+    // host edit here, outside processBlock, before the next stream starts.
+    vital->getEngine()->checkOversampling();
+   #endif
+
     //  Back to zero with the engine's own buffers. setSampleRate above rebuilds
     //  every effects ring (delay.cpp:46-49 makes a fresh StereoMemory, whose
     //  offset starts at 0), so the counter has to start there too or the delay
