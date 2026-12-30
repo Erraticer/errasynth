@@ -5214,25 +5214,21 @@ private:
     // Rebuilt from the top of the stack. Message thread only.
     void refreshUndoBar()
     {
-        std::string label;
         osai::UndoStep top;
+        std::string original;
         if (session_.peekUndo (top))
-            label = ! top.notice.empty() ? "No undo for this turn - dismiss"
-                    : osai::undoLabel (top.controls, top.links, top.partial,
-                                       top.patterns, top.colours, top.styles);
-
-        if (top.notice.empty() && ! top.assets.edits.empty())
         {
-            if (label.empty()) label = top.partial ? "undo (partial): " : "undo: ";
-            else label += ", ";
-            for (std::size_t i = 0; i < top.assets.edits.size(); ++i)
-                label += (i ? ", " : "") + top.assets.edits[i].key;
+            original = osai::undoCounts (top.controls, top.links, top.patterns, top.colours, top.styles);
+            for (const auto& e : top.assets.edits)
+            {
+                if (! original.empty()) original += ", ";
+                original += e.key;
+            }
         }
-        undoBar_.setTooltip (! top.notice.empty()
-            ? "Dismiss this notice without changing anything."
-            : "Restore this turn where safe. Later edits are kept.");
-        undoBar_.setButtonText (juce::String (label));
-        undoBar_.setVisible (! label.empty());
+        const auto text = osai::undoButtonText (original, top.partial, ! top.notice.empty());
+        undoBar_.setTooltip (juce::String (text.hint));
+        undoBar_.setButtonText (juce::String (text.label));
+        undoBar_.setVisible (! text.label.empty());
 
         // Not while a turn is running: the step this would take back is still
         // being written, and half of it has not happened yet.
@@ -5339,19 +5335,14 @@ private:
                 assets += e.key;
             }
         }
-        if (! top.assets.unavailable.empty()) undo.skip (top.assets.unavailable);
         session_.popUndo();
-        if (! plan.empty() || ! assets.empty())
-            push (AiLog::Kind::note,
-                  juce::String (undo.skipped.empty() && ! top.partial ? "undone: " : "partly undone: ")
-                  + juce::String (osai::undoCounts (plan.controls, plan.links, plan.patterns,
-                                                    plan.colours, plan.styles) + assets));
-        else if (undo.skipped.empty())
-            push (AiLog::Kind::note, "Already restored. Nothing changed.");
-
-        if (! undo.skipped.empty())
-            push (AiLog::Kind::error, "Undo skipped to protect edits: " + juce::String (undo.skipped));
-        if (top.partial)
+        const auto counts = osai::undoCounts (plan.controls, plan.links, plan.patterns,
+                                              plan.colours, plan.styles) + assets;
+        if (! counts.empty() || ! undo.skipped.empty() || (! top.partial && top.assets.unavailable.empty()))
+            push (AiLog::Kind::note, juce::String (osai::undoResultText (counts, undo.skipped)));
+        if (! top.assets.unavailable.empty())
+            push (AiLog::Kind::error, "Could not restore " + juce::String (top.assets.unavailable) + ".");
+        else if (top.partial)
             push (AiLog::Kind::note, "Some assets, routing or the skin selection could not be restored.");
 
         // Safely called with the lock held above: it is recursive, and it takes

@@ -1166,7 +1166,7 @@ static void testUndoSnapshots()
         const osai::RestorePlan p = osai::restorePlan (snap, snap);
         ok (p.empty(), "undo: an unchanged state produces no commands");
         ok (p.controls == 0 && p.links == 0 && p.patterns == 0, "undo: and nothing to count");
-        ok (osai::undoLabel (p.controls, p.links, false, p.patterns).empty(),
+        ok (osai::undoButtonText (osai::undoCounts (p.controls, p.links, p.patterns), false, false).label.empty(),
             "undo: and no label, so the button stays hidden");
     }
 
@@ -1185,8 +1185,8 @@ static void testUndoSnapshots()
             "undo: only the control that moved is written, not the whole table");
         ok (p.commands[0]["values"]["filter_1_cutoff"].get<double>() == 60.0,
             "undo: written back at the value it had");
-        eq (osai::undoLabel (p.controls, p.links, false), "undo: 1 control",
-            "undo label: one control is singular");
+        eq (osai::undoCounts (p.controls, p.links), "1 control",
+            "undo result: one control is singular");
     }
 
     // ---- a knob the user turned by hand, inside the turn's window ---------
@@ -1420,8 +1420,8 @@ static void testUndoSnapshots()
                 "undo: through load, the inverse of get");
             ok (p.commands[0]["data"].get<std::string>() == "2;len=384;swing=0.000;n=1;0,60,0.800,48;",
                 "undo: carrying the pattern the turn found, note for note");
-            eq (osai::undoLabel (p.controls, p.links, false, p.patterns),
-                "undo: a note pattern", "undo label: the notes alone still get a button");
+            eq (osai::undoButtonText (osai::undoCounts (p.controls, p.links, p.patterns), false, false).label,
+                "Undo AI changes", "undo label: the notes alone still get a button");
         }
 
         // Emptied notes are a change too: "nothing there" is a state to return to.
@@ -1441,8 +1441,8 @@ static void testUndoSnapshots()
             now.pattern = std::string ("2;len=384;swing=0.000;n=1;0,62,0.900,48;");
             now.params["filter_1_cutoff"] = 120.0;
             const osai::RestorePlan p = osai::restorePlan (withPattern, now);
-            eq (osai::undoLabel (p.controls, p.links, false, p.patterns),
-                "undo: 1 control, a note pattern", "undo label: a control and the notes");
+            eq (osai::undoCounts (p.controls, p.links, p.patterns),
+                "1 control, a note pattern", "undo result: a control and the notes");
         }
     }
 
@@ -1450,13 +1450,27 @@ static void testUndoSnapshots()
     eq (osai::undoCounts (1, 1), "1 control, 1 mod link", "undo counts: both, singular");
     eq (osai::undoCounts (12, 2), "12 controls, 2 mod links", "undo counts: both, plural");
     eq (osai::undoCounts (0, 0), "", "undo counts: nothing to undo is empty");
-    eq (osai::undoLabel (12, 0, false), "undo: 12 controls", "undo label: many controls");
-    eq (osai::undoLabel (0, 1, false), "undo: 1 mod link", "undo label: a link, no controls");
-    eq (osai::undoLabel (12, 2, false), "undo: 12 controls, 2 mod links",
-        "undo label: both kinds");
-    eq (osai::undoLabel (3, 1, true), "undo: 3 controls, 1 mod link (partial)",
+    eq (osai::undoCounts (12, 0), "12 controls", "undo counts: many controls");
+    eq (osai::undoCounts (0, 1), "1 mod link", "undo counts: a link, no controls");
+    eq (osai::undoCounts (12, 2), "12 controls, 2 mod links", "undo counts: both kinds");
+    eq (osai::undoButtonText (osai::undoCounts (3, 1), true, false).label, "Undo AI changes (partial)",
         "undo label: a turn that left something behind says so");
-    eq (osai::undoLabel (0, 0, true), "", "undo label: nothing to undo stays empty");
+    eq (osai::undoButtonText ("", true, false).label, "", "undo label: nothing to undo stays empty");
+    const auto label = osai::undoButtonText ("2 controls", false, false);
+    eq (label.label, "Undo AI changes", "undo: an original count cannot promise a future count");
+    eq (label.hint, "This AI turn included 2 controls. Later edits will be kept.",
+        "undo: the tooltip puts the original scope in the past");
+    eq (osai::undoButtonText ("", true, true).label, "No undo for this turn - dismiss",
+        "undo: a failed snapshot stays dismissible");
+    eq (osai::undoButtonText ("a wavetable", true, false).hint,
+        "This AI turn included a wavetable. Later edits will be kept.", "undo: an asset has its own scope");
+    eq (osai::undoResultText ("1 control", "1 control"), "Restored 1 control. Left 1 control unchanged.",
+        "undo: partial after later host input");
+    eq (osai::undoResultText ("", "2 controls"), "Nothing restored. Left 2 controls unchanged.",
+        "undo: the host can take over every lane");
+    eq (osai::undoResultText ("2 controls, a note pattern", ""), "Restored 2 controls, a note pattern.",
+        "undo: exact counts follow a successful readback");
+    eq (osai::undoResultText ("", ""), "Already restored. Nothing changed.", "undo: already restored");
 }
 
 // ---- a stand-in for the engine's control table and modulation matrix -----

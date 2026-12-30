@@ -2963,9 +2963,8 @@ inline TurnUndo planTurnUndo (const UndoSnapshot& before, const UndoSnapshot& af
 // Just the counts, as a noun phrase: "12 controls, 1 mod link, a note pattern".
 // Empty when there is nothing to undo.
 //
-// Separate from the label below because two places say this - the button
-// ("undo: ...") and the log line the undo leaves behind ("undone: ...") - and
-// they must not be allowed to count differently.
+// The tooltip describes the saved step. The result describes the verified
+// changes. Use the same units for both, even when the two totals differ.
 //
 // `patterns` is 0 or 1 rather than a number of notes: the pattern goes back
 // whole or not at all, so counting notes would describe work the undo does not
@@ -3009,22 +3008,30 @@ inline std::string undoCounts (std::size_t controls, std::size_t links,
     return s;
 }
 
-// What the undo button says. Empty means there is nothing to undo, which is also
-// how the page knows to hide the button - the two cannot disagree, because both
-// come from the same counts.
-//
-// `partial` is set when one of the round's tools left something behind that no
-// control names. The word is short on purpose; the tooltip is where the
-// explanation goes, because a button that has to be read twice is a button that
-// does not get pressed.
-inline std::string undoLabel (std::size_t controls, std::size_t links, bool partial,
-                              std::size_t patterns = 0, std::size_t colours = 0,
-                              std::size_t styles = 0)
+// Host points can arrive after this button is drawn. Keep the original
+// scope in the tooltip and report actual counts only after verification.
+struct UndoButtonText
 {
-    const std::string counts = undoCounts (controls, links, patterns, colours, styles);
-    if (counts.empty())
-        return {};
-    return "undo: " + counts + (partial ? " (partial)" : "");
+    std::string label, hint;
+};
+
+inline UndoButtonText undoButtonText (const std::string& original, bool partial, bool notice)
+{
+    if (notice)
+        return { "No undo for this turn - dismiss", "Dismiss this notice without changing anything." };
+    if (original.empty()) return {};
+    return { partial ? "Undo AI changes (partial)" : "Undo AI changes",
+             "This AI turn included " + original + ". Later edits will be kept." };
+}
+
+inline std::string undoResultText (const std::string& restored, const std::string& preserved)
+{
+    if (restored.empty() && preserved.empty()) return "Already restored. Nothing changed.";
+    auto text = restored.empty() ? std::string ("Nothing restored.") : "Restored " + restored + ".";
+    // A protected group can include a route that cannot be reconstructed.
+    // Avoid claiming to know why every skipped item was left alone.
+    if (! preserved.empty()) text += " Left " + preserved + " unchanged.";
+    return text;
 }
 
 // ---- the knowledge documents --------------------------------------------
