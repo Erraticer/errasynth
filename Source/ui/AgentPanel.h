@@ -161,6 +161,30 @@ private:
         return {};
     }
     juce::File executable() const { return root_.getChildFile ("ErraSynthBridge.exe"); }
+    // A self-contained Windows launch can keep its discovery cards under the
+    // bundle instead of the user's normal AppData. Only match that exact layout
+    // and its current process environment. A DAW or ordinary install keeps the EXE.
+    juce::File portableLauncher() const
+    {
+       #if JUCE_WINDOWS
+        if (root_ == juce::File()) return {};
+        const auto standalone = root_.getParentDirectory();
+        if (standalone != juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory()
+            || ! standalone.getFileName().equalsIgnoreCase ("Standalone")) return {};
+        const auto bundle = standalone.getParentDirectory();
+        const auto launcher = bundle.getChildFile ("Bridge.cmd");
+        const auto home = bundle.getChildFile ("Profile/Home");
+        auto matches = [] (const char* key, const juce::File& dir) {
+            const auto path = juce::SystemStats::getEnvironmentVariable (key, {});
+            return juce::File::isAbsolutePath (path) && juce::File (path) == dir;
+        };
+        if (launcher.existsAsFile() && bundle.getChildFile ("Start.cmd").existsAsFile()
+            && matches ("USERPROFILE", home) && matches ("APPDATA", home.getChildFile ("AppData/Roaming"))
+            && matches ("LOCALAPPDATA", home.getChildFile ("AppData/Local")))
+            return launcher;
+       #endif
+        return {};
+    }
     juce::File guideFile() const { return root_.getChildFile ("docs/AGENT_QUICKSTART_ZH.md"); }
     juce::File skillFile() const { return root_.getChildFile ("errasynth/SKILL.md"); }
     juce::String config() const
@@ -168,6 +192,11 @@ private:
         auto env = new juce::DynamicObject();
         env->setProperty ("ERRASYNTH_PROFILE", "sound");
         env->setProperty ("ERRASYNTH_HEARING", hearing_.getToggleState() ? "1" : "0");
+        // A stdio host launches the native executable directly. Mirror only
+        // these child process paths, never the rest of the synth environment.
+        if (portableLauncher() != juce::File())
+            for (auto* key : { "APPDATA", "LOCALAPPDATA", "USERPROFILE" })
+                env->setProperty (key, juce::SystemStats::getEnvironmentVariable (key, {}));
         auto server = new juce::DynamicObject();
         server->setProperty ("command", executable().getFullPathName());
         server->setProperty ("env", juce::var (env));
@@ -179,7 +208,8 @@ private:
     }
     juce::String handoff() const
     {
-        const auto exe = executable().getFullPathName().replace ("'", "''");
+        const auto launcher = portableLauncher();
+        const auto exe = (launcher == juce::File() ? executable() : launcher).getFullPathName().replace ("'", "''");
         const auto target = juce::String (port_) + " " + id_;
         const auto command = "& '" + exe + "' --session " + target;
         if (! UiSettings::get().factLanguage().equalsIgnoreCase ("zh"))

@@ -3263,9 +3263,10 @@ int main (int argc, char** argv)
         std::puts ("PASS AI LFO preview, coalesced undo, conflicting hand edit and rejected write");
         return 0;
     }
-    if (argc == 2 && juce::String (argv[1]) == "--handoff")
+    if (argc == 2 && (juce::String (argv[1]) == "--handoff" || juce::String (argv[1]) == "--handoff-config"))
     {
         // Exercise the real AI page entry without touching the user's clipboard.
+        const bool readConfig = juce::String (argv[1]) == "--handoff-config";
         osui::AiPage page (*p, *p->getControlServer());
         page.setSize (1220, 660);
         for (auto* child : page.getChildren())
@@ -3276,10 +3277,16 @@ int main (int argc, char** argv)
         for (auto* child : page.getChildren())
             if (auto* panel = dynamic_cast<osui::AgentPanel*> (child))
                 if (panel->isVisible())
+                {
+                    if (readConfig)
+                        for (auto* item : panel->getChildren())
+                            if (auto* toggle = dynamic_cast<juce::ToggleButton*> (item))
+                                if (toggle->onClick) toggle->onClick(); // show the stdio config without toggling
                     for (auto* item : panel->getChildren())
                         if (auto* t = dynamic_cast<juce::TextEditor*> (item))
                             prompt = t->getText();
-        if (! prompt.contains (" --session ")) return 3;
+                }
+        if (! prompt.contains (readConfig ? "mcpServers" : " --session ")) return 3;
         std::printf ("%s\n", nlohmann::json (prompt.toStdString()).dump().c_str());
     }
     if (argc == 3 && juce::String (argv[1]) == "--panel")
