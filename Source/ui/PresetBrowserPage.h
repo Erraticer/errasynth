@@ -6,6 +6,7 @@
 #include <set>
 #include "UiSettings.h"
 #include "../PresetIndex.h"
+#include "PresetFolder.h"
 #include <memory>
 #include <vector>
 
@@ -457,6 +458,10 @@ namespace osui
         const Entry* loadedEntry() const;   // the one the foot line describes
         void showLibraryMenu();
         void showOptionsMenu();
+        void openPresetsFolder();
+       #if JUCE_LINUX || JUCE_BSD
+        std::unique_ptr<juce::ChildProcess> folderOpener_;
+       #endif
         void resetFilters (bool locateLoaded);
         void updateEmptyState();
         void toggleRailMode();
@@ -989,7 +994,7 @@ namespace osui
         options_.setComponentID ("presetOptions");
         libraryButton_.setTooltip ("Filter by library");
         styleButton_.setTooltip ("Filter by style or browse styles. In Sessions, styles are sound types. Search all folders for a genre.");
-        options_.setTooltip ("Duplicates, Serum 2 compatibility and library refresh");
+        options_.setTooltip ("Duplicates, Serum 2, presets folder and library refresh");
         libraryButton_.onClick = [this] { showLibraryMenu(); };
         styleButton_.onClick = [this] { showStyleMenu(); };
         options_.onClick = [this] { showOptionsMenu(); };
@@ -1293,7 +1298,7 @@ namespace osui
             });
 
         updateStatus();
-        options_.setTooltip ("Duplicates, Serum 2 compatibility and library refresh. " + statusText_);
+        options_.setTooltip ("Duplicates, Serum 2, presets folder and library refresh. " + statusText_);
         sizeResults();
     }
 
@@ -1390,6 +1395,28 @@ namespace osui
         });
     }
 
+    inline void PresetBrowserPage::openPresetsFolder()
+    {
+       #if JUCE_LINUX || JUCE_BSD
+        // Pass one literal path argument. JUCE's Linux startAsProcess uses a shell
+        // and reports fork success even when the desktop opener subsequently fails.
+        if (folderOpener_ && folderOpener_->isRunning()) return;
+        auto launch = [this] (const juce::File& folder) {
+            folderOpener_ = std::make_unique<juce::ChildProcess>();
+            if (folderOpener_->start (juce::StringArray { "xdg-open", folder.getFullPathName() }, 0))
+                return true;
+            folderOpener_.reset();
+            return false;
+        };
+       #else
+        auto launch = [] (const juce::File& folder) { return folder.startAsProcess(); };
+       #endif
+        error_ = presetfolder::open (UiSettings::get().contentDir(),
+                                     juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_CONTENT_DIR", {}),
+                                     juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), launch);
+        detail_->repaint();
+    }
+
     inline void PresetBrowserPage::showOptionsMenu()
     {
         juce::PopupMenu menu;
@@ -1401,6 +1428,7 @@ namespace osui
             menu.addItem (5, "Shift-click a Serum 2 row to check larger samples", false);
         menu.addSeparator();
         if (onImport) menu.addItem (6, "Import preset...");
+        menu.addItem (8, "Open presets folder");
         menu.addItem (3, "Refresh library");
         osui::menu::show (menu, options_, [safe = juce::Component::SafePointer<PresetBrowserPage> (this)] (int id) {
             if (! safe) return;
@@ -1413,6 +1441,7 @@ namespace osui
                 else safe->refilter (true);
             }
             if (id == 7) safe->toggleSessionGrouping();
+            if (id == 8) safe->openPresetsFolder();
             if (id == 3) safe->refresh_.onClick();
             if (id == 6 && safe->onImport) safe->onImport();
         });
@@ -1831,6 +1860,17 @@ namespace osui
 
     inline void PresetBrowserPage::syncFromEngine()
     {
+       #if JUCE_LINUX || JUCE_BSD
+        if (folderOpener_ && ! folderOpener_->isRunning())
+        {
+            if (folderOpener_->getExitCode() != 0)
+            {
+                error_ = presetfolder::launchFailed;
+                detail_->repaint();
+            }
+            folderOpener_.reset();
+        }
+       #endif
         if (isVisible()) syncDemo();
         //  The scan is owed until it is paid, and visibilityChanged() is not
         //  enough on its own to notice that it is owed. It fires when *this*
