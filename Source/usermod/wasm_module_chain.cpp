@@ -512,16 +512,37 @@ void WasmModuleChain::process(const float* const* audio_in, float* const* audio_
     const float* dr = have_dry ? audio_in[1] : nullptr;
     uint64_t w = trace_written_.load(std::memory_order_relaxed);
 
-    for (int i = 0; i < num_samples; ++i) {
-      const float a = std::max(std::abs(l[i]), std::abs(r[i]));
-      if (a > trace_peak_) trace_peak_ = a;
+    // Work up to the next trace boundary. A partial bucket may contain
+    // samples from a different chain, so keep both running peaks separate.
+    const bool passthrough = active_.empty();
+    for (int first = 0; first < num_samples; ) {
+      const int count = std::min(kTraceDecim - trace_acc_, num_samples - first);
+      auto peak = [first, count](const float* left, const float* right) {
+        // Independent maxima shorten the dependency chain. Preserve the
+        // original stereo comparison, including its handling of NaNs.
+        float lanes[4] = {};
+        int i = first;
+        for (; i + 3 < first + count; i += 4) {
+          for (int lane = 0; lane < 4; ++lane) {
+            const float a = std::max(std::abs(left[i + lane]), std::abs(right[i + lane]));
+            if (a > lanes[lane]) lanes[lane] = a;
+          }
+        }
+        float value = std::max(std::max(lanes[0], lanes[1]), std::max(lanes[2], lanes[3]));
+        for (; i < first + count; ++i) {
+          const float a = std::max(std::abs(left[i]), std::abs(right[i]));
+          if (a > value) value = a;
+        }
+        return value;
+      };
+      const float wet = peak(l, r);
+      trace_peak_ = std::max(trace_peak_, wet);
+      if (have_dry)
+        trace_dry_peak_ = std::max(trace_dry_peak_, passthrough ? wet : peak(dl, dr));
 
-      if (have_dry) {
-        const float d = std::max(std::abs(dl[i]), std::abs(dr[i]));
-        if (d > trace_dry_peak_) trace_dry_peak_ = d;
-      }
-
-      if (++trace_acc_ >= kTraceDecim) {
+      first += count;
+      trace_acc_ += count;
+      if (trace_acc_ == kTraceDecim) {
         const size_t idx = static_cast<size_t>(w & (kTraceBuckets - 1));
         //  先干后湿：湿是"已发布"的那一列（written 在两者之后才前进），
         //  所以先写的那条最不可能是"半新半旧"里孤零零的那一个。
