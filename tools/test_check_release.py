@@ -1,11 +1,13 @@
 """Offline release checks. All mutations are confined to temporary copies or mocks."""
 import contextlib
+import copy
 import hashlib
 import io
 import json
 import shutil
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +21,8 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ("CMakeLists.txt", "docs/product_facts.json", "docs/PRODUCT_BRIEF.md",
-                     "latest.json", "site/facts.json", "site/version.json"):
+                     "latest.json", "site/facts.json", "site/version.json",
+                     "site/release-history.json", "site/windows-zip.json"):
             dest = self.root / name
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(release.ROOT / name, dest)
@@ -27,6 +30,7 @@ class ReleaseTests(unittest.TestCase):
         root.start()
         self.addCleanup(root.stop)
         self.dev, self.site = release.check_facts()
+        self.history = json.loads(release.read("site/release-history.json"))
 
     def change(self, name, old, new):
         text = release.read(name)
@@ -72,51 +76,131 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Windows"):
                 release.check_facts()
 
-    def test_published_assets_and_manifest(self):
-        installers = self.site["installer_override"]
-        names = [installers[key]["name"] for key in ("synth", "fx")] + self.site["source_assets"]
-        assets = []
+    def fixture(self, version="0.4.28", zip_pair=True):
+        """Synthetic bytes with the real archived names, no network or installed files."""
+        tag = "v" + version
+        row, = [r.copy() for r in self.history if r["tag"] == tag]
+        site = copy.deepcopy(self.site)
+        build = row["build"][:7]
+        site.update(version=version, release_tag=tag)
+        installers = site["installer_override"]
+        installers.update(version=version, commit=build)
+        groups = {"SHA256SUMS.txt": []}
+        for item in row["files"]:
+            name = item["name"]
+            if name.startswith("SHA256SUMS"):
+                continue
+            if "_Windows_x64_" in name:
+                if zip_pair:
+                    groups.setdefault("SHA256SUMS-Windows-ZIP.txt", []).append(name)
+            elif name.startswith("ErraSynth-Sessions-"):
+                groups["SHA256SUMS-Sessions.txt"] = [name]
+            else:
+                groups["SHA256SUMS.txt"].append(name)
+        if version == "0.4.27" and zip_pair:
+            groups["SHA256SUMS-Windows-ZIP.txt"] = [
+                f"{prefix}_Windows_x64_{tag}_{build}.zip" for prefix in ("ErraSynth", "ErraSynth_FX")]
+        site["source_assets"] = groups["SHA256SUMS.txt"][2:]
+        assets = {}
+        row["files"] = []
 
-        def add(name, content):
-            (self.root / name).write_bytes(content)
-            digest = hashlib.sha256(content).hexdigest()
-            assets.append(dict(name=name, size=len(content), digest="sha256:" + digest, state="uploaded"))
-            return digest
+        def add(name, data):
+            (self.root / name).write_bytes(data)
+            h = hashlib.sha256(data).hexdigest()
+            pin = dict(name=name, bytes=len(data), sha256=h)
+            row["files"].append(pin)
+            if name.endswith(".exe"):
+                installers["fx" if "_FX_" in name else "synth"] = pin.copy()
+            assets[name] = dict(name=name, size=len(data), digest="sha256:" + h, state="uploaded",
+                                browser_download_url=f"{site['repo_url']}/releases/download/{tag}/{name}")
+            return f"{h}  {name}\n"
 
-        rows = []
-        for name in names:
-            payload = name.encode()
-            digest = add(name, payload)
-            rows.append(f"{digest}  {name}\n")
-            for key in ("synth", "fx"):
-                if installers[key]["name"] == name:
-                    installers[key].update(bytes=len(payload), sha256=digest)
-        manifest = "".join(rows).encode()
-        add("SHA256SUMS.txt", manifest)
-        tag = self.site["release_tag"]
+        for manifest, names in groups.items():
+            add(manifest, "".join(add(n, n.encode()) for n in names).encode())
         published = dict(draft=False, prerelease=False, tag_name=tag, html_url=release.GITHUB + tag,
-                         assets=assets)
+                         published_at=row["date"] + "T00:00:00Z", assets=list(assets.values()))
+        if version == "0.4.27":
+            row["files"] = row["files"][:6]
+        (self.root / "site/release-history.json").write_text(json.dumps([row]), encoding="utf8")
+        sums = "SHA256SUMS-Windows-ZIP.txt"
+        if sums in groups:
+            pin = dict(published, assets=[assets[n] for n in groups[sums] + [sums]],
+                       checksum_text=release.read(sums))
+            (self.root / "site/windows-zip.json").write_text(json.dumps(pin), encoding="utf8")
+        return site, published, groups
 
-        def check():
-            feeds = [json.loads(release.read(f)) for f in ("site/version.json", "latest.json")]
-            with patch.object(release, "fetch", side_effect=[published, *feeds]):
-                release.check_published(self.site, self.root)
+    def test_previous_release_shapes(self):
+        for version, pair, count in [("0.4.26", False, 6), ("0.4.27", False, 6),
+                                     ("0.4.27", True, 9), ("0.4.28", True, 11)]:
+            with self.subTest(version=version, pair=pair):
+                site, obj, _ = self.fixture(version, pair)
+                self.assertEqual(release.check_assets(site, obj, self.root), count)
 
-        check()
-        kit = assets.pop(-2)
-        with self.assertRaisesRegex(ValueError, "missing GitHub asset .*ModuleKit"):
-            check()
-        assets.insert(-1, kit)
-        for lines in (rows[:-1], [*rows, rows[-1]]):
-            assets.pop()
-            add("SHA256SUMS.txt", "".join(lines).encode())
-            with self.assertRaisesRegex(ValueError, "SHA256SUMS.txt entry for .*ModuleKit"):
-                check()
-        assets.pop()
-        add("SHA256SUMS.txt", manifest)
-        installers["synth"]["sha256"] = "0" * 64
-        with self.assertRaisesRegex(ValueError, "installer digest mismatch"):
-            check()
+    def test_published_and_offline_are_distinct(self):
+        site, obj, groups = self.fixture()
+        feeds = [json.loads(release.read(f)) for f in ("site/version.json", "latest.json")]
+        replies = [io.BytesIO((self.root / m).read_bytes()) for m in groups]
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(release, "fetch", side_effect=[obj, *feeds]), \
+                patch("urllib.request.urlopen", side_effect=replies):
+            release.check_published(site, None)
+        feeds[1]["version"] = "0.0.0"
+        with patch.object(release, "fetch", side_effect=[obj, *feeds]), self.assertRaises(ValueError):
+            release.check_published(site, self.root)
+        cached = self.root / "snapshot.json"
+        cached.write_text(json.dumps(obj), encoding="utf8")
+        forbidden = urllib.error.HTTPError(release.API, 403, "Forbidden", None, None)
+        with patch("urllib.request.urlopen", side_effect=forbidden) as request:
+            with self.assertRaises(urllib.error.HTTPError):
+                release.check_published(site, self.root)
+            with patch("sys.argv", ["check_release.py", "--snapshot", str(cached),
+                                    "--downloads", str(self.root)]), patch("subprocess.run"), \
+                    patch.object(release, "check_facts", return_value=(self.dev, site)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                release.main()
+            self.assertIn("offline snapshot", out.getvalue())
+            self.assertEqual(request.call_count, 1)
+
+    def test_each_group_rejects_wrong_assets(self):
+        site, obj, groups = self.fixture()
+        for manifest, names in groups.items():
+            for name in names + [manifest]:
+                asset = next(a for a in obj["assets"] if a["name"] == name)
+                rest = [a for a in obj["assets"] if a is not asset]
+                for fault in (None, "duplicate", {"state": "starter"}, {"size": 0},
+                              {"digest": "sha256:" + "0" * 64}, {"browser_download_url": "old"}):
+                    with self.subTest(name=name, fault=fault), self.assertRaises(ValueError):
+                        tail = [] if fault is None else ([asset, asset] if fault == "duplicate"
+                                                         else [dict(asset, **fault)])
+                        release.check_assets(site, dict(obj, assets=rest + tail), self.root)
+                path = self.root / name
+                data = path.read_bytes()
+                path.write_bytes(data + b"!")
+                with self.subTest(corrupt=name), self.assertRaises(ValueError):
+                    release.check_assets(site, obj, self.root)
+                path.write_bytes(data)
+
+    def test_exact_manifest_members(self):
+        _, _, groups = self.fixture()
+        for manifest, names in groups.items():
+            rows = (self.root / manifest).read_bytes().splitlines(True)
+            expected = {n: hashlib.sha256(n.encode()).hexdigest() for n in names}
+            other = next(m for m in groups if m != manifest)
+            for data in (b"".join(rows[1:]), b"".join(rows + rows[:1]),
+                         (self.root / other).read_bytes(), b"".join(rows) + b"bad line",
+                         b"0" * 64 + b"".join(rows)[64:]):
+                with self.subTest(manifest=manifest, data=data[:8]), self.assertRaises(ValueError):
+                    release.check_manifest(manifest, data, expected)
+
+    def test_stale_zip_pin_and_modulekit(self):
+        site, obj, _ = self.fixture()
+        self.change("site/windows-zip.json", "0.4.28", "0.4.27")
+        with self.assertRaises(ValueError):
+            release.check_assets(site, obj, self.root)
+        site, obj, _ = self.fixture()
+        site["source_assets"][-1] = "ErraSynth-ModuleKit-Windows-source-0.4.28.zip"
+        with self.assertRaises(ValueError):
+            release.check_assets(site, obj, self.root)
 
     def test_stale_build(self):
         header = self.root / "generated/erra_build_stamp.h"

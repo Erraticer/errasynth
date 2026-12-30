@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,43 +133,102 @@ def fetch(url):
         return json.load(reply)
 
 
-def check_published(site, downloads):
-    release = fetch(API)
-    if (release["draft"] or release["prerelease"] or release["tag_name"] != site["release_tag"]
-            or release["html_url"] != GITHUB + site["release_tag"]):
-        raise ValueError(f"GitHub latest {release['tag_name']} differs from {site['release_tag']}")
-    assets = {a["name"]: a for a in release["assets"] if a["state"] == "uploaded"}
-    names = [site["installer_override"][key]["name"] for key in ("synth", "fx")]
-    payloads = names + site["source_assets"]
-    expected_assets = payloads + ["SHA256SUMS.txt"]
+def release_groups(site):
+    """Use the site's versioned archive policy, including releases before the ZIPs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
+    try:
+        import note_archive
+        import release_pages
+        import windows_zip
+    finally:
+        sys.path.pop(0)
+
+    tag = site["release_tag"]
+    rows = [r for r in json.loads(read("site/release-history.json")) if r["tag"] == tag]
+    if len(rows) != 1:
+        raise ValueError(f"Expected one release record for {tag}")
+    row = rows[0]
+    match = release_pages.TAG.fullmatch(tag)
+    if not match or match[2]:
+        raise ValueError(f"Expected Windows release tag, got {tag}")
+    # The original .27 archive predates its optional ZIP pair. Only a pin for
+    # this exact tag can extend those six archived files.
+    if tag == "v0.4.27" and len(row["files"]) == 6 and (ROOT / "site" / windows_zip.PIN).exists():
+        pin = json.loads(read("site/" + windows_zip.PIN))
+        if pin["tag_name"] == tag:
+            pair = windows_zip.confirmed(site, pin)
+            extra = [dict(name=a["name"], bytes=a["size"], sha256=a["digest"][7:])
+                     for a in pair.values()]
+            row = dict(row, files=row["files"] + extra)
+    note_archive.check_downloads(row, match, site)
+    pins = {item["name"]: item for item in row["files"]}
+    installers = [site["installer_override"][k]["name"] for k in ("synth", "fx")]
+    groups = {"SHA256SUMS.txt": installers + site["source_assets"]}
+    if windows_zip.SUMS in pins:
+        windows_zip.check_archive(ROOT / "site", site, row)
+        groups[windows_zip.SUMS] = list(windows_zip.names(site).values())
+    if note_archive.SESSIONS_SUMS in pins:
+        bank = note_archive.sessions_name(tag, site["windows_sessions"]["total"])
+        groups[note_archive.SESSIONS_SUMS] = [bank]
+    if set(pins) != set(groups).union(*groups.values()):
+        raise ValueError("Release groups disagree with archive")
+    return groups, pins
+
+
+def check_manifest(name, data, expected):
+    entries = {}
+    for line in data.decode("utf-8-sig").splitlines():
+        match = re.fullmatch(r"([a-fA-F0-9]{64})[ \t]+\*?([^\s]+)", line)
+        if not match or match[2] in entries:
+            raise ValueError(f"{name}: malformed or duplicate entry")
+        entries[match[2]] = match[1].lower()
+    if entries != expected:
+        raise ValueError(f"{name}: incorrect members or digests")
+
+
+def check_assets(site, release, downloads):
+    tag = site["release_tag"]
+    if (release["draft"] is not False or release["prerelease"] is not False
+            or release["tag_name"] != tag or release["html_url"] != GITHUB + tag):
+        raise ValueError(f"Expected public release {tag}")
+    groups, pins = release_groups(site)
+    if not isinstance(release["assets"], list):
+        raise ValueError("Expected a GitHub asset list")
+    assets = {a["name"]: a for a in release["assets"]}
+    if len(assets) != len(release["assets"]) or set(assets) != set(pins):
+        raise ValueError("Missing, extra or duplicate GitHub assets")
+    for name, pin in pins.items():
+        asset = assets[name]
+        url = f"{site['repo_url']}/releases/download/{tag}/{name}"
+        if (asset["state"] != "uploaded" or type(asset["size"]) is not int
+                or asset["size"] != pin["bytes"] or asset["digest"] != "sha256:" + pin["sha256"]
+                or asset["browser_download_url"] != url):
+            raise ValueError(f"GitHub asset differs from archive: {name}")
     if downloads:
-        manifest = (downloads / "SHA256SUMS.txt").read_text(encoding="utf-8-sig").splitlines()
-    for name in expected_assets:
-        if name not in assets or not assets[name]["size"]:
-            raise ValueError(f"missing GitHub asset {name}")
-        if downloads:
-            f = downloads / name
-            with f.open("rb") as stream:
-                h = hashlib.sha256()
+        for name, pin in pins.items():
+            if name in groups:
+                continue
+            path = downloads / name
+            h = hashlib.sha256()
+            with path.open("rb") as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     h.update(block)
-            if (f.stat().st_size != assets[name]["size"]
-                    or "sha256:" + h.hexdigest() != assets[name]["digest"]):
-                raise ValueError(f"GitHub digest mismatch for {name}")
-            if name in payloads:
-                matches = []
-                for line in manifest:
-                    parts = line.split(maxsplit=1)
-                    if len(parts) == 2 and parts[1] in (name, "*" + name):
-                        matches.append(parts[0].lower())
-                if matches != [h.hexdigest()]:
-                    raise ValueError(f"Missing, duplicate or incorrect SHA256SUMS.txt entry for {name}")
-    for key in ("synth", "fx"):
-        item = site["installer_override"][key]
-        if assets[item["name"]]["size"] != int(str(item["bytes"]).replace(",", "")):
-            raise ValueError(f"installer size mismatch for {key}")
-        if assets[item["name"]].get("digest") != "sha256:" + item["sha256"]:
-            raise ValueError(f"installer digest mismatch for {key}")
+            if path.stat().st_size != pin["bytes"] or h.hexdigest() != pin["sha256"]:
+                raise ValueError(f"Local asset mismatch: {name}")
+    for name, members in groups.items():
+        if downloads:
+            data = (downloads / name).read_bytes()
+        else:
+            with urllib.request.urlopen(assets[name]["browser_download_url"], timeout=30) as reply:
+                data = reply.read(pins[name]["bytes"] + 1)
+        if len(data) != pins[name]["bytes"] or hashlib.sha256(data).hexdigest() != pins[name]["sha256"]:
+            raise ValueError(f"Checksum file mismatch: {name}")
+        check_manifest(name, data, {member: pins[member]["sha256"] for member in members})
+    return len(assets)
+
+
+def check_published(site, downloads):
+    count = check_assets(site, fetch(API), downloads)
     for url, path in (("https://errasynth.pages.dev/version.json", "site/version.json"),
                       ("https://raw.githubusercontent.com/Erraticer/errasynth/main/latest.json", "latest.json")):
         actual = fetch(url)
@@ -176,7 +236,7 @@ def check_published(site, downloads):
         for key in ("version", "url", "commit"):
             if key in expected and actual.get(key) != expected[key]:
                 raise ValueError(f"{url} {key} mismatch: {actual.get(key)!r} vs {expected[key]!r}")
-    print(f"PASS GitHub latest, {len(expected_assets)} assets and both public update feeds")
+    print(f"PASS GitHub latest, {count} assets and both public update feeds")
 
 
 def main():
@@ -184,16 +244,20 @@ def main():
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--package", type=Path)
     parser.add_argument("--smoke", action="store_true", help="run Windows test probes and packaged Bridge")
-    parser.add_argument("--published", action="store_true", help="check the public release after site deployment")
-    parser.add_argument("--downloads", type=Path, help="local release files including SHA256SUMS.txt")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", type=Path, help="offline GitHub release JSON replay with --downloads")
+    mode.add_argument("--published", action="store_true", help="check the public release after site deployment")
+    parser.add_argument("--downloads", type=Path, help="local release files including all checksum manifests")
     parser.add_argument("--fx-only", action="store_true", help="skip synth Bridge files for FX packaging")
     args = parser.parse_args()
     if args.fx_only and (not args.package or args.smoke):
         parser.error("--fx-only requires --package and excludes --smoke")
     if args.smoke and not (args.build_dir and args.package):
         parser.error("--smoke requires --build-dir and --package")
-    if args.downloads and not args.published:
-        parser.error("--downloads requires --published")
+    if args.downloads and not (args.published or args.snapshot):
+        parser.error("--downloads requires --published or --snapshot")
+    if args.snapshot and not args.downloads:
+        parser.error("--snapshot requires --downloads")
 
     def run(*cmd):
         if args.smoke:
@@ -221,6 +285,9 @@ def main():
             if (bridge.parent / dst).read_bytes() != (ROOT / src).read_bytes():
                 raise ValueError(f"Stale packaged Bridge file: {dst}")
         run(*python, "tools/agent_design_test.py")
+        run(*python, "tools/agent_discovery_test.py")
+        run(*python, "tools/agent_prune_test.py")
+        run(*python, "tools/agent_selection_test.py")
         run(build / "ErraReliabilityTest.exe")
         run(*python, "tools/frame_reuse_test.py", build)
         run(probe, "--ai-lfo")
@@ -233,7 +300,12 @@ def main():
                      "harmonic_cutoff_test", "wave_endpoint_test", "frame_blend_test"):
             run(*python, f"tools/{test}.py", probe)
         run(*python, "tools/agent_workflow_test.py", probe, "--query", "GrowlVowel", "--bridge", bridge)
+        run(*python, "tools/agent_startup_test.py", probe, bridge)
         run(*python, "tools/agent_skill_test.py", bridge)
+    if args.snapshot:
+        release = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
+        count = check_assets(site, release, args.downloads)
+        print(f"PASS offline snapshot {site['release_tag']}, {count} assets. Latest and feeds not queried.")
     if args.published:
         check_published(site, args.downloads)
 
@@ -241,5 +313,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except urllib.error.HTTPError as error:
+        sys.exit(f"Online check incomplete: HTTP {error.code} at {error.url.split('?')[0]}")
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         sys.exit(f"Release check failed: {error}")
