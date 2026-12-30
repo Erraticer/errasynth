@@ -74,22 +74,63 @@ figcaption{text-align:center;margin-top:17px}
 .mac-guide,#download noscript a{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 #download [hidden]{display:none}
 .platform,.win-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-#solo-intro a,#sessions .localized,#sessions-sums{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
-#solo-intro a{white-space:nowrap}
-#sessions{display:flex;justify-content:space-between;align-items:center;gap:12px 32px;padding:22px 0;border-top:1px solid var(--line);scroll-margin-top:18px}
-#sessions h3{font-size:20px;letter-spacing:0;margin-bottom:7px}
-#sessions p{font-size:14px;line-height:1.6}
-.bank-actions{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;flex-shrink:0;font-size:14px}
-.bank-actions a{display:inline-flex;align-items:center;min-height:44px}
-#sessions-download{border:1px solid var(--accent);color:var(--accent);font-weight:600;border-radius:8px;padding:9px 15px}
-#sessions-download:hover{background:var(--accent);color:var(--base)}
-#sessions .bank-copy a:hover,#sessions-sums:hover,#solo-intro a:hover{color:var(--text)}
+/* A permanent library destination shared by all three app builds. */
+#library-link{color:var(--mint);font-weight:600;white-space:nowrap}
+#library-link:hover,.bank-tools :is(a,button):hover,#solo-intro a:hover{color:var(--text)}
+#solo-intro a,.sessions-link{color:var(--mint);white-space:nowrap;text-decoration:underline;text-underline-offset:4px}
+#solo-intro{display:flex;align-items:center;gap:0 16px;flex-wrap:wrap}
+#solo-intro a{display:inline-flex;min-height:36px;align-items:center}
+#windows-presets{column-gap:16px}
+@media(pointer:coarse){
+  #solo-intro a,.sessions-tip .sessions-link{display:inline-flex;align-items:center;min-height:44px}
+}
+@media(min-width:821px){
+  .home-bar{gap:clamp(10px,5vw - 39px,30px)}
+  .home-bar nav{gap:clamp(10px,4.7vw - 33px,34px)}
+  .home-bar a{white-space:nowrap}
+}
 #macos .sessions-tip,#linux-pilot .sessions-tip{margin-top:10px;font-size:14px;color:var(--muted)}
-#sessions .localized{white-space:nowrap}
+.library{
+  position:relative;isolation:isolate;
+  background:radial-gradient(ellipse 65% 150% at 78% 80%,#1d3940,transparent),linear-gradient(115deg,#171323,#10151d);
+  border-block:1px solid var(--line);margin-top:-1px
+}
+.bank{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:26px 6%;padding-block:clamp(42px,4.4vw,72px)}
+.bank::before{
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:url("ribbon.svg") center/100% 100% no-repeat;opacity:.36;
+  mask-image:linear-gradient(95deg,transparent 25%,black 65%,#0009 90%)
+}
+.bank .eyebrow{color:var(--mint)}
+#sessions-title{display:flex;align-items:baseline;gap:6px .38em;flex-wrap:wrap;margin:14px 0 16px}
+#sessions-title span{font-size:.58em;letter-spacing:-.02em;color:#ddd8ee;font-weight:500}
+.bank-copy p{font-size:14px;line-height:1.65}
+.bank-copy .bank-how{color:#d5d6e1;margin-bottom:3px}
+.bank-copy .bank-count{font-size:17px;color:var(--text);margin-bottom:5px}
+.bank-actions{width:clamp(306px,25vw,350px);max-width:100%}
+#sessions-download{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:17px 22px;min-height:56px;border-radius:9px;
+  background:var(--mint);color:#072221;font-size:17px;font-weight:650
+}
+#sessions-download span:last-child{font-size:13px;font-weight:500;white-space:nowrap}
+#sessions-download:is(:hover,:focus-visible){background:#edfffa;color:#05211d}
+.bank-tools{display:flex;align-items:center;justify-content:space-between;gap:0 10px;flex-wrap:wrap;margin-top:6px;font-size:14px;color:#e2f3f4}
+.bank-tools :is(a,button){line-height:44px;min-height:44px;text-decoration:underline;text-decoration-color:#ddfcff55;text-underline-offset:4px}
+#sessions-address{font-size:13px;color:var(--mint);overflow-wrap:anywhere;user-select:all}
 @media(max-width:940px){
-  #sessions{align-items:start;flex-direction:column;padding:18px 0}
-  .bank-actions{width:100%;column-gap:15px}
   #windows-presets{margin-bottom:12px}
+  .bank{gap:22px 30px}
+  .bank-copy .bank-count{font-size:16px}
+}
+@media(max-width:780px){
+  .bank{grid-template-columns:minmax(0,1fr);gap:21px;padding-block:36px 25px}
+  .bank::before{mask-image:linear-gradient(110deg,transparent 32%,black);opacity:.25}
+  .bank-actions{width:min(100%,370px)}
+  #sessions-title{font-size:clamp(31px,8.3vw,42px);margin:13px 0}
+  .bank .eyebrow{font-size:13px}
+  #sessions-download{font-size:16px;padding:14px 16px}
+  .bank-tools{font-size:13px}
 }
 .win-tools{justify-content:space-between;margin:26px 0 12px}
 #windows-formats{margin-bottom:4px}
@@ -231,6 +272,8 @@ nav{gap:20px}
 }
 @media(max-width:820px){
 nav{display:none}
+.home-bar nav{display:flex;margin:0}
+.home-bar nav a:not(#library-link){display:none}
 .bar{height:66px;gap:16px}
 .wrap{width:89%}
 .split,.gallery article:not([hidden]){display:flex;flex-direction:column;align-items:stretch;gap:36px}
@@ -307,6 +350,11 @@ footer .brand{flex-basis:100%}
   header .bar{gap:6px}
   header .small{padding-inline:7px}
   header .brand img{width:32px}
+}
+@media(max-width:414px){
+  .home-bar .brand{font-size:0;gap:0;min-width:40px}
+  header .home-bar .brand img{width:42px}
+  .home-bar #library-link{justify-content:center;min-width:48px}
 }
 @media(max-width:700px){
   #showcase .heading{margin-bottom:18px}

@@ -140,7 +140,7 @@ class ArchiveTests(unittest.TestCase):
         content = (SITE / "index.html").read_text("utf8")
         for key in ("SESSIONS_URL", "SESSIONS_SUMS"):
             self.assertEqual(content.count('href="' + fields[key] + '"'), 1)
-        self.assertEqual(content.count(" data-sessions-slot"), 3)
+        self.assertNotIn("data-sessions-slot", content)
         self.assertEqual(content.count('id="sessions-download"'), 1)
         self.assertIn("另存会丢失示范 MIDI 和标签", content)
         for route in ("guide", "zh/guide"):
@@ -148,6 +148,23 @@ class ArchiveTests(unittest.TestCase):
             for step in ("#sessions", "PRESETS → REFRESH", "Refresh library",
                          "ErraSynth Sessions", "SETTINGS → CONTENT", "Acrylic Racket"):
                 self.assertIn(step, guide)
+
+    def test_sessions_has_one_static_destination_across_platforms(self):
+        page = (SITE / "index.html").read_text("utf8")
+        self.assertEqual(page.count('id="sessions"'), 1)
+        header = page.split("</header>", 1)[0]
+        self.assertIn('href="#sessions"', header)
+        for anchor in ("windows", "macos", "linux", "listen"):
+            panel = page.split(f'<section id="{anchor}"', 1)[1].split("</section>", 1)[0]
+            self.assertEqual(panel.count('href="#sessions"'), 1, anchor)
+            self.assertNotIn('id="sessions-download"', panel)
+        module = page.split('<section id="sessions"', 1)[1].split("</section>", 1)[0]
+        for name in ("sessions-download", "sessions-sums"):
+            self.assertEqual(module.count(f'id="{name}"'), 1)
+        self.assertNotIn("data-href-zh", module)
+        self.assertIn('href="/guide/#sessions"', module)
+        self.assertIn('href="/zh/guide/#sessions"', module)
+        self.assertIn("Windows · macOS · Linux", module)
 
     def test_archive_rejects_foreign_zips_missing_files_and_wrong_bank_checksum(self):
         current = self.by_tag["v0.4.28"]

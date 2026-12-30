@@ -175,8 +175,9 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("Standalone / VST3", windows)
         self.assertIn("VST2", windows)
         self.assertIn("不会自动转换", windows)
+        module = html.split('<section id="sessions"', 1)[1].split("</section>", 1)[0]
         for n in self.facts["windows_sessions"].values():
-            self.assertIn(f"{n:,}", html.split('<section id="download"', 1)[1])
+            self.assertIn(f"{n:,}", module)
         for item in self.facts["source_assets"]:
             self.assertIn(f'/download/{self.facts["release_tag"]}/{item}"', windows)
         pilot = self.facts["linux_pilot"]
@@ -292,6 +293,20 @@ class GuideTests(unittest.TestCase):
         with patch.object(deploy, "DIST", str(dist)), patch.object(deploy, "ZIP", str(dist)+".zip"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(deploy.stage(mode), 0)
         return dist
+
+    def test_sessions_download_without_preview_media(self):
+        dist = self.stage("release")
+        for route, label in (("index.html", "Download presets"), ("zh/index.html", "下载音色库")):
+            page = (dist / route).read_text("utf8")
+            self.assertNotIn('<section id="listen"', page)
+            self.assertLess(page.index('<section id="sessions"'), page.index('<section id="download"'))
+            module = page.split('<section id="sessions"', 1)[1].split("</section>", 1)[0]
+            self.assertIn(f">{label}</span>", module)
+            self.assertIn('id="sessions-download" href="https://github.com/', module)
+            self.assertIn('id="sessions-sums" href="https://github.com/', module)
+            self.assertIn("SHA256SUMS-Sessions.txt", module)
+            self.assertIn("ErraSynth Sessions", module)
+            self.assertIn("Presets", module)
 
     def test_release_routes_and_audio_pair(self):
         import xml.etree.ElementTree as ET
