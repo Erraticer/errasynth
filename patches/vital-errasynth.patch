@@ -8680,3 +8680,8 @@
 +    friend struct LiveDemoAccess;
      public:
        DistortionModule();
+--- a/src/synthesis/filters/phaser_filter.h
++++ b/src/synthesis/filters/phaser_filter.h
+@@ -19 +19,2 @@
++#include "futils.h"
+ #include "processor.h"
