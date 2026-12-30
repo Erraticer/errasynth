@@ -2866,6 +2866,12 @@ void ErraSynthAudioProcessor::publishFxClock (bool active) noexcept
 void ErraSynthAudioProcessor::reset()
 {
     publishFxClock (false);
+    // A reset starts a new stream. Never play the previous dry tail on bypass.
+    fxBypassPos_ = 0;
+    for (auto& tail : fxBypassTail_)
+        tail[0] = tail[1] = 0.0f;
+    if (vital != nullptr && vitalInitialised)
+        vital->getEngine()->resetAudioHistory();
     juce::AudioProcessor::reset();
 }
 
