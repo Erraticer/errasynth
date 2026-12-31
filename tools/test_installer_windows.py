@@ -1,9 +1,9 @@
 """Windows/Inno acceptance test for the two installers, using a packed no-VST2 release.
 The instrument uses LiteInstrument (no external Sessions inputs).
 
-Run python tools/test_installer_windows.py RELEASE_DIRECTORY. Builds separate
-test wizards with disposable AppIds. Only the per-test HKCU uninstall entry is
-created for upgrade tests. No host, user skill, real plug-in or shortcut edits.
+By default python tools/test_installer_windows.py RELEASE_DIRECTORY only compiles
+and audits the disposable wizards. Add --run only inside a throwaway Windows VM
+to exercise installs and uninstalls. Only temporary HKCU uninstall keys are used.
 """
 import argparse
 import os
@@ -21,84 +21,177 @@ def write(file, text):
     file.write_text(text, encoding='utf-8-sig')
 
 
-def probe(compiler, package, work, fx):
+def audit(expanded, uid, peer, app, fx, prior=False):
+    """Inspect the actual ISPP output before allowing a test executable to run."""
+    text = expanded.read_text('utf-8-sig')
+    active = '\n'.join(line.strip() for line in text.splitlines()
+                       if not line.lstrip().startswith((';', '//')))
+    sections = set(re.findall(r'(?m)^\[(\w+)\]', active))
+    allowed = {'Setup', 'Languages', 'Messages', 'CustomMessages', 'Types', 'Components',
+               'Tasks', 'Files', 'Registry', 'Code'}
+    if sections - allowed or r'software\errasynth' in active.lower() or re.search(
+            r'(?i)\b(?:ShellExec|Exec)(?:AsOriginalUser)?\s*\(|\bReg(?:Write|Delete)\w*'
+            r'|\{(?:userdocs|commoncf64|commonpf64|localappdata|autodesktop)\}', active):
+        raise ValueError('Unexpected external action or location')
+    for directive, value in [('AppId', uid), ('DefaultDirName', str(app)),
+                             ('PrivilegesRequired', 'lowest'), ('CloseApplications', 'no')]:
+        if re.findall('(?im)^' + directive + '=(.*)$', active) != [value]:
+            raise ValueError('Unsafe ' + directive)
+    if 'PrivilegesRequiredOverridesAllowed=' in active:
+        raise ValueError('Unexpected elevation override')
+    roots = re.findall(r'(?im)^Root:.*$', active)
+    if prior:
+        if roots or 'Files' in sections or 'Registry' in sections:
+            raise ValueError('Prior fixture must have no payload')
+        return
+    if 'PeerId := ' + repr(peer) + ';' not in active or re.search(
+            r'(?i)\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}', active):
+        raise ValueError('Unexpected product identity')
+    if (f"Result := '{app}\\TestVST3';" not in active or active.count(f"Other := '{app}\\Other'") != 2
+            or 'Unexpected QA target' not in active or 'UninstallFilesDir={app}\\Uninstall-Standalone-VST3' not in active):
+        raise ValueError('Unexpected path probe or uninstall directory')
+    sources = re.findall(r'(?im)^Source:.*$', active)
+    if not sources or any(r'\Sessions' in line for line in sources):
+        raise ValueError('Expected no-library test payload')
+    for line in sources:
+        target = re.search(r'DestDir: "([^"]+)"', line)
+        if not target or not re.fullmatch(r'\{app\}(?:\\[^\\:{}.][^\\:{}]*)*', target[1]):
+            raise ValueError('Unexpected destination: ' + line)
+    if fx:
+        if roots or 'AgentBridge' in active:
+            raise ValueError('FX must not ship Bridge')
+    else:
+        key = QA_UNINSTALL + uid + '_is1'
+        copies = [line for line in sources if 'AgentBridge' in line]
+        if (len(copies) != 1 or not copies[0].endswith(
+                r'\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs')
+                or not re.search(r'(?m)^Name: "bridge"; .*Types: full custom; Flags: fixed$', active)):
+            raise ValueError('Expected unconditional Bridge copy')
+        if (len(roots) != 1 or not roots[0].startswith('Root: HKA; Subkey: "' + key + '";')
+                or 'Components:' in roots[0] or f"RegQueryStringValue(HKA, '{key}', 'AgentBridge', Registered)" not in active
+                or 'BridgeError := CheckBridge(True);' not in active
+                or 'Result := CheckBridge(False);' not in active
+                or 'if BridgeVerified then Result := 0 else Result := 25;' not in active
+                or 'QA Bridge verified' not in active):
+            raise ValueError('Missing isolated Bridge registration or mandatory validation')
+
+
+QA_UNINSTALL = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
+
+
+def probe(compiler, package, work, fx, execute):
     name = 'ErraSynth FX' if fx else 'ErraSynth'
     label = name.replace(' ', '')
     script = work / 'installer' / (label + '.iss')
     src = (ROOT / 'installer' / script.name).read_text('utf-8-sig')
-    uid = '{{' + str(uuid.uuid4()).upper() + '}'
-    # Keep native previous setup data inside the temporary installation ID.
+    app = work / label
+    uid = 'ErraSetupQA-' + uuid.uuid4().hex
+    peer = 'ErraSetupQA-' + uuid.uuid4().hex
+    key = QA_UNINSTALL + uid + '_is1'
+    # Keep the registry write and its readback on the same disposable AppId.
+    src = src.replace(r'Software\ErraSynth', key)
     src = re.sub(r'(?m)^AppId=.*$', 'AppId=' + uid, src)
-    src = re.sub(r'(?ms)^\[(Registry|Icons|UninstallRun|Run)\]\n.*?(?=^\[)', '', src)
-    src = re.sub(r'(?m)^DefaultDirName=.*$', lambda _: 'DefaultDirName=' + str(work / label), src)
+    src = re.sub(r'(?ms)^\[(Icons|UninstallRun|Run)\]\n.*?(?=^\[)', '', src)
+    src = re.sub(r'(?m)^DefaultDirName=.*$', lambda _: 'DefaultDirName=' + str(app), src)
     src = src.replace('PrivilegesRequired=admin', 'PrivilegesRequired=lowest')
     src = src.replace('PrivilegesRequiredOverridesAllowed=commandline dialog', '')
     src = src.replace('CloseApplications=yes', 'CloseApplications=no')
+    # No process enumeration, external commands, registration of Skill or Sessions.
+    src = re.sub(r'(?ms)^function (?:ScanTasklist|WhoHolds|LoadedByHost)\b.*?^end;\n', '', src)
     src = src.replace('HostLoaded := LoadedByHost();', "HostLoaded := '';")
-    src = re.sub(r'(?s)procedure CurStepChanged.*?procedure CurUninstallStepChanged',
-                 'procedure CurUninstallStepChanged', src)
+    src = src.replace('Who := WhoHolds(Held);', "Who := '';")
+    if not fx:
+        start = src.index('  if not BridgeVerified then Exit;', src.index('procedure CurStepChanged'))
+        end = src.index('\nend;', start)
+        src = src[:start] + "  if (CurStep = ssPostInstall) and BridgeVerified then Log('QA Bridge verified');" + src[end:]
     src = src.replace('SolidCompression=yes', 'SolidCompression=no').replace('Compression=lzma2/max', 'Compression=zip/1')
-    for key, target in [('Vst3Dir', 'TestVST3'), ('Vst2BaseDir', 'TestVST2')]:
-        src = src.replace('DestDir: "{code:' + key + '}', 'DestDir: "{app}\\' + target)
+    for function, target in [('Vst3Dir', 'TestVST3'), ('Vst2BaseDir', 'TestVST2')]:
+        src = src.replace('DestDir: "{code:' + function + '}', 'DestDir: "{app}\\' + target)
     src = src.replace('DestDir: "{userdocs}', 'DestDir: "{app}\\TestDocuments')
-    if not all(x in src for x in ('PrivilegesRequired=lowest', 'CloseApplications=no', "HostLoaded := '';")):
-        raise ValueError('Unsafe test setup')
-    if ('AppId=' + uid not in src or not all(d.startswith('{app}') for d in re.findall('DestDir: "([^"]+)', src))
-        or any(x in src for x in ['[Icons]', '[Registry]', '[Run]', '[UninstallRun]', 'ExecAsOriginalUser'])):
-        raise ValueError('Test isolation failure')
+    expanded = work / (label + '-expanded.iss')
+    src += '\n#expr SaveToFile("' + str(expanded) + '")\n'
     src = src.replace("  Log('Installation paths:", "  Log('QA tasks ' + WizardSelectedTasks(False));\n  Log('Installation paths:")
     write(script, src)
     shared = work / 'installer' / 'PluginWizard.iss'
     code = (ROOT / 'installer' / shared.name).read_text('utf-8-sig')
-    code = code.replace("Other := ExpandConstant('{commoncf64}\\VST3');", "Other := ExpandConstant('{app}\\Other');")
-    code = re.sub(r'(?s)function Vst3Dir\(Param: String\): String;.*?\nend;',
+    code = re.sub(r"(?m)^  PeerId := '.*';$", "  PeerId := '" + peer + "';", code)
+    code = re.sub(r'(?ms)^function ProgramsBase\b.*?(?=^#ifdef NoVst2)',
                   lambda _: "function Vst3Dir(Param: String): String;\nbegin\n"
-                            "  Result := ExpandConstant('{app}\\TestVST3');\nend;", code)
+                            f"  Result := '{app}\\TestVST3';\nend;\n\n", code)
+    code = re.sub(r'(?ms)^procedure OpenVst3Folder\b.*?^end;',
+                  'procedure OpenVst3Folder(Sender: TObject);\nbegin\nend;', code)
+    code = re.sub(r"(?m)^    Other := ExpandConstant\(.*?\)(;?)$",
+                  lambda m: f"    Other := '{app}\\Other'" + m[1], code)
+    code = code.replace('  Dir := RemoveBackslashUnlessRoot(ExpandFileName(AppDir));',
+                        "  if CompareText(AppDir, '" + str(app) + "') <> 0 then begin "
+                        "Result := 'Unexpected QA target'; Exit; end;\n"
+                        "  Dir := RemoveBackslashUnlessRoot(ExpandFileName(AppDir));")
     code = code.replace("  LegacyBase := GetPreviousData('{#Vst2Key}', '');",
                         "  LegacyBase := GetPreviousData('{#Vst2Key}', '');\n  Log('QA previous [' + LegacyBase + ']');")
     code = code.replace('or WizardSilent or WizardForm.YesRadio.Visible', 'or False')
     code = code.replace('  Memo.Text := Text;', """  Memo.Text := Text;
   Log('QA finish ' + IntToStr(Memo.Height) + ' ' + IntToStr(Memo.Width));""")
-    if not all(token in code for token in ("Result := ExpandConstant('{app}\\TestVST3')",
-                                           "Other := ExpandConstant('{app}\\Other')")):
-        raise ValueError('Unsafe test VST3 probe')
+    if code.count(f"Other := '{app}\\Other'") != 2 or 'Unexpected QA target' not in code:
+        raise ValueError('Unsafe test probe')
     write(shared, code)
-    app = work / label
     exe = work / (label + '.exe')
-    flags = ['/DNoVst2'] + ([] if fx else ['/DLiteInstrument'])
+    flags = ['/DNoVst2', '/DAppVersion=0.4.29'] + ([] if fx else ['/DLiteInstrument'])
     build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
                             '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if build.returncode:
         raise RuntimeError(build.stdout[-1500:].decode('utf-8', errors='replace'))
+    audit(expanded, uid, peer, app, fx)
     common = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS']
-    base = str(work / 'My VST2')
+    base = str(work / ('My VST2 ' + label))
     marker = app / 'Other' / (name + '.vst3') / 'Contents/x86_64-win' / (name + '.vst3')
-    marker.parent.mkdir(parents=True)
-    shutil.copyfile(package / 'VST3' / marker.relative_to(app / 'Other'), marker)
 
-    def run(tag, *args, lang='english', valid=True):
+    def run(tag, *args, lang='english', failure=None):
         log = work / (label + '-' + tag + '.log')
         ret = subprocess.run([exe, *common, '/DIR=' + str(app), '/LOG=' + str(log),
                               '/LANG=' + lang, *args], timeout=100)
         text = log.read_text('utf-8-sig', errors='replace')
-        assert (ret.returncode == 0) == valid, (log, ret.returncode, text[-700:])
-        if not valid:
-            assert 'Select the standalone app or VST3.' in text
+        assert (ret.returncode == 0) == (failure is None), (log, ret.returncode, text[-700:])
+        if failure:
+            assert failure in text, (tag, text[-700:])
+        elif fx:
+            assert not (app / 'AgentBridge').exists()
+        else:
+            assert 'QA Bridge verified' in text
+            for item in (package / 'AgentBridge').rglob('*'):
+                if item.is_file():
+                    assert (app / item.relative_to(package)).read_bytes() == item.read_bytes(), item
         print(name, tag, ret.returncode, flush=True)
         return text
 
     def uninstall():
         for folder in (app / 'Uninstall-Standalone-VST3', app):
-            for uninstaller in folder.glob('unins[0-9][0-9][0-9].exe'):
+            uninstaller = folder / 'unins000.exe'
+            if uninstaller.is_file():
+                if uninstaller.resolve() != uninstaller:
+                    raise ValueError('Redirected test uninstaller')
                 subprocess.run([uninstaller, *common], timeout=90, check=True)
 
     dll = app / 'TestVST2' / name / (name + '.dll')
     binary = app / 'TestVST3' / marker.relative_to(app / 'Other')
     standalone = app / (name + '.exe')
     bridge = app / 'AgentBridge/ErraSynthBridge.exe'
-    try:
-        run('invalid', '/COMPONENTS=' + ('' if fx else 'bridge'), valid=False)
-        run('empty', '/COMPONENTS=vst2', valid=False)
+
+    def uninstall_current():
+        import winreg
+        assert (app / 'Uninstall-Standalone-VST3/unins000.exe').is_file()
+        access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access) as uninstall_key:
+            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.29'
+        uninstall()
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access):
+                raise AssertionError('Disposable uninstall key remains')
+        except FileNotFoundError:
+            print(name, 'disposable registration removed', flush=True)
+
+    def current():
+        run('invalid', '/COMPONENTS=' + ('' if fx else 'bridge'), failure='Select the standalone app or VST3.')
+        run('empty', '/COMPONENTS=vst2', failure='Select the standalone app or VST3.')
         assert not any(p.exists() for p in (dll, binary, standalone, bridge))
         a = run('default', lang='chinesesimplified')
         size = re.search(r'QA finish (\d+) (\d+)', a)
@@ -120,46 +213,90 @@ def probe(compiler, package, work, fx):
         assert 'Standalone app    Skipped' in a and 'Another VST3 copy exists' in a
         a = run('standalone', '/COMPONENTS=standalone', '/TASKS=desktopicon')
         assert 'VST3    Skipped' in a and 'QA tasks desktopicon' in a
-        uninstall()
+        uninstall_current()
         assert marker.exists() and not any(p.exists() for p in (dll, binary, standalone, bridge))
         run('vst3-only', '/COMPONENTS=vst3')
-        assert binary.exists() and not any(p.exists() for p in (dll, standalone, bridge))
-    finally:
-        uninstall()
+        assert binary.exists() and not dll.exists() and not standalone.exists()
+        if not fx:
+            bridge.write_bytes(b'old version')
+            run('replace', '/COMPONENTS=vst3,!bridge', '/TASKS=')
+        uninstall_current()
+        run('standalone-only', '/COMPONENTS=standalone', '/TASKS=')
+        assert standalone.exists() and not binary.exists() and not dll.exists()
 
-    # Pre-components versions only saved the VST2 folder and additional tasks.
-    legacy = work / (label + '-prior.iss')
-    key = 'FxVst2Dir' if fx else 'Vst2Dir'
-    write(legacy, f"""[Setup]
+    # Compile both upgrade seeds before any wizard is allowed to run.
+    def seed(components):
+        tag = label + ('-optional' if components else '-prior')
+        legacy = work / (tag + '.iss')
+        listing = ''
+        if components:
+            listing = """UninstallFilesDir={app}\\Uninstall-Standalone-VST3
+[Types]
+Name: "full"; Description: "full"
+Name: "custom"; Description: "custom"; Flags: iscustom
+[Components]
+Name: "standalone"; Description: "standalone"; Types: full
+Name: "vst3"; Description: "VST3"; Types: full
+Name: "bridge"; Description: "optional"; Types: full
+"""
+        previous_key = 'FxVst2Dir' if fx else 'Vst2Dir'
+        previous = work / (tag + '-expanded.iss')
+        write(legacy, f"""[Setup]
 AppId={uid}
 AppName={uid}
-AppVersion=0.4.18
+AppVersion={'0.4.28' if components else '0.4.18'}
 DefaultDirName={app}
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=no
-[Tasks]
+{listing}[Tasks]
 Name: "desktopicon"; Description: "desktop"
 Name: "agentskill"; Description: "skill"; Flags: unchecked
 [Code]
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
-  SetPreviousData(PreviousDataKey, '{key}', ExpandConstant('{{param:PRIOR|}}'));
+  SetPreviousData(PreviousDataKey, '{previous_key}', ExpandConstant('{{param:PRIOR|}}'));
 end;
+#expr SaveToFile("{previous}")
 """)
-    with (work / (label + '.prior-build')).open('wb') as out:
-        subprocess.run([compiler, '/O' + str(work), '/Fprior', legacy],
-                       stdout=out, stderr=subprocess.STDOUT, check=True)
-    old_plugin = Path(base) / name / dll.name
-    old_plugin.parent.mkdir(parents=True)
-    old_plugin.write_bytes(b'legacy fixture')
-    for tag, path in [('prior-blank', ''), ('prior-custom', base)]:
+        subprocess.run([compiler, '/O' + str(work), '/F' + tag, legacy],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+        audit(previous, uid, peer, app, fx, prior=True)
+        return work / (tag + '.exe')
+
+    prior = seed(False)
+    optional = None if fx else seed(True)
+    print(name, 'compiled and audited', uid, 'including', 1 if fx else 2, 'upgrade seeds', flush=True)
+    if not execute:
+        return
+    marker.parent.mkdir(parents=True)
+    shutil.copyfile(package / 'VST3' / marker.relative_to(app / 'Other'), marker)
+    try:
+        current()
+    finally:
+        uninstall()
+    if optional:
         try:
-            subprocess.run([work / 'prior.exe', *common, '/PRIOR=' + path], check=True, timeout=60)
+            subprocess.run([optional, *common, '/COMPONENTS=vst3', '/TASKS='], check=True, timeout=60)
+            assert not bridge.exists()
+            a = run('previous-bridge-unselected')
+            assert 'Standalone app    Skipped' in a and binary.exists() and not standalone.exists()
+        finally:
+            uninstall()
+
+    for tag, path, old_plugin in [
+        ('prior-blank', '', Path(base) / name / dll.name),
+        ('prior-custom', base, Path(base) / name / dll.name),
+        ('prior-parent', str(work), work / dll.name),
+        ('prior-child', str(app / 'Old'), app / 'Old' / name / dll.name),
+    ]:
+        old_plugin.parent.mkdir(parents=True, exist_ok=True)
+        old_plugin.write_bytes(b'legacy fixture')
+        try:
+            subprocess.run([prior, *common, '/PRIOR=' + path], check=True, timeout=60)
             a = run(tag)
-            assert 'QA tasks desktopicon' in a and 'agentskill' not in a
-            assert not dll.exists()
-            assert binary.exists() and standalone.exists()
+            assert 'QA tasks desktopicon' in a and 'QA tasks agentskill' not in a
+            assert not dll.exists() and binary.exists() and standalone.exists()
             for log in (a, run(tag + '-again')):
                 assert 'QA previous [' + path + ']' in log
         finally:
@@ -167,21 +304,45 @@ end;
         assert old_plugin.read_bytes() == b'legacy fixture'
         assert not any(p.exists() for p in (dll, binary, standalone, bridge))
 
+    # A genuine legacy DLL conflicts only in the selected runtime directory.
+    for fmt, directory, target in [('standalone', app, standalone), ('vst3', binary.parent, binary)]:
+        directory.mkdir(parents=True, exist_ok=True)
+        old = directory / dll.name
+        old.write_bytes(b'shared fixture')
+        try:
+            run('shared-' + fmt, '/COMPONENTS=' + fmt, failure='This component would replace files shared')
+            assert old.read_bytes() == b'shared fixture'
+            assert not target.exists() and not bridge.exists()
+            if fmt == 'standalone':
+                run('shared-vst3-safe', '/COMPONENTS=vst3')
+                assert binary.exists() and not standalone.exists()
+        finally:
+            uninstall()
+        assert old.read_bytes() == b'shared fixture'
+        old.unlink()
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('package', type=Path)
     p.add_argument('--iscc', default=shutil.which('ISCC') or r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--compile-only', action='store_true', help='Compile and audit only (default)')
+    mode.add_argument('--run', action='store_true', help='Execute only in a disposable Windows VM')
     args = p.parse_args()
     if os.name != 'nt' or not __debug__:
         raise SystemExit('Run on Windows with Python assertions enabled')
     with tempfile.TemporaryDirectory(prefix='ErraSetup-') as folder:
-        work = Path(folder)
+        work = Path(folder).resolve()
+        if not work.is_relative_to(Path(tempfile.gettempdir()).resolve()):
+            raise ValueError('Unexpected test workspace')
+        if any(char in str(work) for char in "'{};"):
+            raise ValueError('Use a plain temporary path for the generated Inno scripts')
         shutil.copytree(ROOT / 'installer', work / 'installer')
         (work / 'resources/branding').mkdir(parents=True)
         shutil.copy2(ROOT / 'resources/branding/ErraSynth.ico', work / 'resources/branding')
         for fx in [False, True]:
-            probe(args.iscc, args.package.resolve(), work, fx)
+            probe(args.iscc, args.package.resolve(), work, fx, args.run)
 
 
 if __name__ == '__main__':

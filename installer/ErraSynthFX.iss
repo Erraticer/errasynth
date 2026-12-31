@@ -442,12 +442,9 @@ begin
   NeedsRestart := False;
   Result := '';
 #ifdef NoVst2
-  if OverlapsLegacy(ExpandConstant('{app}')) or
-     (WizardIsComponentSelected('vst3') and OverlapsLegacy(Vst3Dir('') + '\{#AppName}.vst3')) then
-  begin
-    Result := CustomMessage('LegacyOverlap');
-    Exit;
-  end;
+  // Recheck after confirmation in case a target changed.
+  Result := DestinationConflict(ExpandConstant('{app}'));
+  if Result <> '' then Exit;
 #endif
   if not HasFormat then
   begin

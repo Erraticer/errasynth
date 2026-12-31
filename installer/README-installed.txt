@@ -22,8 +22,9 @@ ModuleKit folder to Documents before editing. Start with START_HERE.html.
 
 Agent Bridge
 ------------
-New installations select Agent Bridge and current-user skill registration by default.
-Both are optional. The skill goes in ~/.agents/skills/errasynth.
+The Windows instrument installer installs or updates Agent Bridge for every format,
+including VST3-only installations. Registering the skill for the current user is optional
+and selected by default on new installations. The skill goes in ~/.agents/skills/errasynth.
 With Agent Bridge installed, open PowerShell in the installation directory and run .\AgentBridge\ErraSynthBridge.exe --skill status
 or replace status with install or remove. Unchecking on upgrade leaves the previous skill in place.
 Remove it from the original account before uninstalling under another account. Modified and

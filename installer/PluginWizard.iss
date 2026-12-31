@@ -29,6 +29,33 @@ begin
   Result := ExpandConstant('{autodesktop}');
 end;
 
+#ifdef NoVst2
+// Only a confirmed Browse selection is a parent-or-product choice. Never
+// rewrite an inherited install location, a typed path, or a /DIR argument.
+procedure BrowseAppFolder(Sender: TObject);
+var
+  Folder, Previous: String;
+begin
+  Folder := WizardForm.DirEdit.Text;
+  if not BrowseForFolder(CustomMessage('BrowseProduct'), Folder, False) then Exit;
+  Folder := RemoveBackslashUnlessRoot(Folder);
+  if Folder = '' then Exit;
+  Previous := '';
+  RegQueryStringValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+    ExpandConstant('{#SetupSetting("AppId")}') + '_is1', 'Inno Setup: App Path', Previous);
+  if (CompareText(ExtractFileName(Folder), '{#AppName}') <> 0) and
+     (CompareText(Folder, RemoveBackslashUnlessRoot(Previous)) <> 0) then
+    Folder := AddBackslash(Folder) + '{#AppName}';
+  WizardForm.DirEdit.Text := Folder;
+end;
+
+<event('InitializeWizard')>
+procedure InstallBrowseHandler;
+begin
+  if not WizardSilent then WizardForm.DirBrowseButton.OnClick := @BrowseAppFolder;
+end;
+#endif
+
 #ifndef NoVst2
 function Vst2BaseDir(Param: String): String;
 begin
@@ -155,6 +182,11 @@ begin
 end;
 #endif
 
+function Vst3Binary(const Folder: String): String;
+begin
+  Result := AddBackslash(Folder) + '{#AppName}.vst3\Contents\x86_64-win\{#AppName}.vst3';
+end;
+
 #ifdef NoVst2
 procedure InitializeWizard;
 begin
@@ -162,17 +194,152 @@ begin
   LegacyBase := GetPreviousData('{#Vst2Key}', '');
 end;
 
-function OverlapsLegacy(Path: String): Boolean;
+// A remembered VST2 scan base is not a list of files. Check only the
+// selected destinations; do not redirect {app}, including an explicit /DIR.
+function TargetAttributes(Path: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function CheckTarget(const Path, Conflict: String; ExpectDirectory: Boolean): String;
 var
-  OldDir, NewDir: String;
+  Attr, Err: Integer;
 begin
-  // Also reject an old plug-in folder selected directly via /DIR, even if
-  // a pre-components installer left no usable previous-data entry.
-  Result := FileExists(AddBackslash(Path) + '{#AppName}.dll');
-  if Result or (LegacyBase = '') then Exit;
-  OldDir := Uppercase(AddBackslash(ExpandFileName(AddBackslash(LegacyBase) + '{#AppName}')));
-  NewDir := Uppercase(AddBackslash(ExpandFileName(Path)));
-  Result := (Pos(OldDir, NewDir) = 1) or (Pos(NewDir, OldDir) = 1);
+  Result := '';
+  Attr := TargetAttributes(Path);
+  if Attr = -1 then
+  begin
+    Err := DLLGetLastError;
+    // ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND
+    if (Err <> 2) and (Err <> 3) then
+      Result := FmtMessage(CustomMessage('CannotVerify'), [Path]);
+  end
+  else if (Attr and $400) <> 0 then
+    Result := FmtMessage(CustomMessage('CannotVerify'), [Path])
+  else if ((Attr and $10) <> 0) <> ExpectDirectory then
+    Result := FmtMessage(CustomMessage(Conflict), [Path]);
+end;
+
+// Only a runtime installed alongside a legacy DLL shares its support files.
+// Neither a separate child folder nor the VST3 bundle root is that runtime.
+function RuntimeConflict(const Folder: String): String;
+begin
+  Result := CheckTarget(AddBackslash(Folder) + 'ErraSynth.dll', 'SharedRuntime', True);
+  if Result = '' then
+    Result := CheckTarget(AddBackslash(Folder) + 'ErraSynth FX.dll', 'SharedRuntime', True);
+end;
+
+// VST3-only installations can own an app directory without an EXE.
+// Compare both uninstall locations without opening paths supplied by another
+// registry scope. The existing product in this scope remains upgradeable.
+function LongDirName(Path: String; var Buffer: String; Count: DWORD): DWORD;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+function SameAppDir(const Path, Dir: String): Boolean;
+var
+  LongDir: String;
+  N: Integer;
+begin
+  Result := CompareText(Path, Dir) = 0;
+  if Result or not DirExists(Dir) then Exit;
+  Result := CompareText(Path, GetShortName(Dir)) = 0;
+  if Result then Exit;
+  SetLength(LongDir, 32768);
+  N := LongDirName(Dir, LongDir, Length(LongDir));
+  if (N > 0) and (N < Length(LongDir)) then
+    Result := CompareText(Path, Copy(LongDir, 1, N)) = 0;
+end;
+
+function OwnsAppDir(Hive: Integer; const Id, Dir: String): Boolean;
+var
+  Key, Value, Path: String;
+  I: Integer;
+begin
+  Result := False;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Id + '_is1';
+  for I := 0 to 1 do
+  begin
+    if I = 0 then Value := 'Inno Setup: App Path' else Value := 'InstallLocation';
+    if RegQueryStringValue(Hive, Key, Value, Path) then
+    begin
+      Path := RemoveQuotes(Trim(Path));
+      if ExtractFileDrive(Path) <> '' then
+      begin
+        Path := RemoveBackslashUnlessRoot(ExpandFileName(Path));
+        if SameAppDir(Path, Dir) then
+        begin
+          Result := True;
+          Exit;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function RegisteredConflict(const Dir: String): String;
+var
+  SelfId, PeerId: String;
+  OtherHive: Integer;
+begin
+  Result := '';
+  SelfId := ExpandConstant('{#SetupSetting("AppId")}');
+#ifdef HasBridge
+  PeerId := '{47773CD7-A2BC-48B0-8C13-DAC1EFE2D10E}';
+#else
+  PeerId := '{8E3A2C41-5B7D-4F2A-9C63-1D4E7B20A5F8}';
+#endif
+  if IsAdminInstallMode then OtherHive := HKCU else OtherHive := HKLM;
+  if OwnsAppDir(HKCU, PeerId, Dir) or OwnsAppDir(HKLM, PeerId, Dir) then
+    Result := FmtMessage(CustomMessage('OtherProduct'), [Dir])
+  else if OwnsAppDir(OtherHive, SelfId, Dir) then
+    Result := FmtMessage(CustomMessage('OtherScope'), [Dir]);
+end;
+
+function DestinationConflict(const AppDir: String): String;
+var
+  Bundle, Binary, Dir: String;
+begin
+  Dir := RemoveBackslashUnlessRoot(ExpandFileName(AppDir));
+  Bundle := AddBackslash(Vst3Dir('')) + '{#AppName}.vst3';
+  Binary := Vst3Binary(Vst3Dir(''));
+  Result := CheckTarget(Dir, 'WrongTarget', True);
+  if Result <> '' then Exit;
+  Result := RegisteredConflict(Dir);
+  if Result <> '' then Exit;
+  if (Pos(Uppercase(AddBackslash(Vst3Dir('')) + 'ERRASYNTH.VST3\'), Uppercase(AddBackslash(Dir))) = 1) or
+     (Pos(Uppercase(AddBackslash(Vst3Dir('')) + 'ERRASYNTH FX.VST3\'), Uppercase(AddBackslash(Dir))) = 1) then
+  begin
+    Result := FmtMessage(CustomMessage('WrongTarget'), [Dir]);
+    Exit;
+  end;
+#ifdef HasBridge
+  Result := CheckTarget(AddBackslash(Dir) + 'ErraSynth FX.exe', 'OtherProduct', True);
+#else
+  Result := CheckTarget(AddBackslash(Dir) + 'ErraSynth.exe', 'OtherProduct', True);
+#endif
+  if Result <> '' then Exit;
+  if WizardIsComponentSelected('standalone') then
+  begin
+    Result := RuntimeConflict(Dir);
+    if Result = '' then
+      Result := CheckTarget(AddBackslash(Dir) + '{#AppExeName}', 'WrongTarget', False);
+    if Result <> '' then
+    begin
+      Result := CustomMessage('Standalone') + #13#10 + Result;
+      Exit;
+    end;
+  end;
+  if WizardIsComponentSelected('vst3') then
+  begin
+    Result := CheckTarget(Bundle, 'WrongTarget', True);
+    if Result = '' then
+      Result := CheckTarget(AddBackslash(Bundle) + 'Contents', 'WrongTarget', True);
+    if Result = '' then
+      Result := CheckTarget(ExtractFileDir(Binary), 'WrongTarget', True);
+    if Result = '' then
+      Result := RuntimeConflict(ExtractFileDir(Binary));
+    if Result = '' then
+      Result := CheckTarget(Binary, 'WrongTarget', False);
+    if Result <> '' then Result := 'VST3' + #13#10 + Result;
+  end;
 end;
 #endif
 
@@ -186,13 +353,29 @@ begin
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Problem: String;
 begin
   Result := True;
   if (CurPageID = wpSelectComponents) and not HasFormat then
   begin
-    SuppressibleMsgBox(CustomMessage('NeedFormat'), mbError, MB_OK, IDOK);
+    Log(CustomMessage('NeedFormat'));
+    if not WizardSilent then MsgBox(CustomMessage('NeedFormat'), mbError, MB_OK);
     Result := False;
+    Exit;
   end;
+#ifdef NoVst2
+  if (CurPageID = wpSelectComponents) or (CurPageID = wpReady) then
+  begin
+    Problem := DestinationConflict(WizardDirValue);
+    if Problem <> '' then
+    begin
+      Log(Problem);
+      if not WizardSilent then MsgBox(Problem, mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+#endif
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
@@ -204,11 +387,6 @@ begin
 #else
   SetPreviousData(PreviousDataKey, '{#Vst2Key}', Vst2BaseDir(''));
 #endif
-end;
-
-function Vst3Binary(const Folder: String): String;
-begin
-  Result := AddBackslash(Folder) + '{#AppName}.vst3\Contents\x86_64-win\{#AppName}.vst3';
 end;
 
 function Vst3Advice: String;
@@ -252,7 +430,7 @@ begin
 #endif
             LocationLine('standalone', CustomMessage('Standalone'), ExpandConstant('{app}\{#AppExeName}'));
 #ifdef HasBridge
-  Result := Result + LocationLine('bridge', 'Agent Bridge', ExpandConstant('{app}\AgentBridge'));
+  Result := Result + 'Agent Bridge    ' + ExpandConstant('{app}\AgentBridge') + #13#10;
 #endif
 end;
 
@@ -261,7 +439,8 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
 begin
   Result := Vst3Advice() + Locations() + NewLine + MemoDirInfo + NewLine + MemoTasksInfo;
 #ifdef NoVst2
-  Result := CustomMessage('LegacyNotice') + NewLine + Result;
+  if ExistingInstall then Result := CustomMessage('UpdateInPlace') + NewLine + Result;
+  Result := Result + NewLine + CustomMessage('LegacyNotice');
 #endif
   if ExistingInstall then
     Result := CustomMessage('KeepOld') + NewLine + Result;
@@ -283,6 +462,14 @@ var
   TopY, BottomY: Integer;
   Text: String;
 begin
+#ifdef HasBridge
+  if (CurPageID = wpFinished) and not BridgeVerified then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := CustomMessage('BridgeIncomplete');
+    WizardForm.FinishedLabel.Caption := BridgeError;
+    Exit;
+  end;
+#endif
   if (CurPageID <> wpFinished) or WizardSilent or WizardForm.YesRadio.Visible then Exit;
   // Keep native completion and launch controls. Put copyable paths in the
   // available space, with scrollbars for long folder names and large fonts.

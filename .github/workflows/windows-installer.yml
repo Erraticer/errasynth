@@ -1,0 +1,48 @@
+name: Windows installer upgrade checks
+on:
+  push:
+    branches: [ci/windows-0429-install]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Erraticer/errasynth' &&
+      github.event.repository.private == false &&
+      github.event.repository.fork == false &&
+      github.ref == 'refs/heads/ci/windows-0429-install' &&
+      github.event.created == true && github.event.forced == false &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    runs-on: windows-2025
+    timeout-minutes: 28
+    steps:
+      - name: Check out the public test revision without credentials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw 'Unexpected job context'
+          }
+          git init --quiet
+          git config core.autocrlf false
+          git -c credential.helper= fetch --quiet --depth=2 --no-tags https://github.com/Erraticer/errasynth.git $env:GITHUB_SHA
+          git checkout --quiet --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or
+              (git rev-parse 'HEAD^') -ne '8d5ea719e440503529bdd128a9b3cf267af22019') {
+            throw 'Unexpected test or base commit'
+          }
+          $paths = @(git diff --name-only 'HEAD^' HEAD)
+          if ($paths.Count -ne 10 -or ($paths | Where-Object {
+            $_ -notmatch '^(\.github/workflows/windows-installer\.yml|installer/((ErraSynth(FX)?|PluginOptions|PluginWizard)\.iss|README-installed(\.zh-CN)?\.txt)|tools/(ci_windows_(install|upgrade)|test_installer_windows)\.py)$'
+          })) { throw 'Unexpected changed files' }
+      - name: Exercise both installers and the public 0.4.28 upgrade path
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B -u tools/ci_windows_install.py --hosted
