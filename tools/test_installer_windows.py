@@ -3,7 +3,7 @@ The instrument uses LiteInstrument (no external Sessions inputs).
 
 By default python tools/test_installer_windows.py RELEASE_DIRECTORY only compiles
 and audits the disposable wizards. Add --run only inside a throwaway Windows VM
-to exercise installs and uninstalls. Only temporary HKCU uninstall keys are used.
+to exercise installs and uninstalls. Only randomized, isolated HKCU keys are used.
 """
 import argparse
 import os
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,7 @@ def audit(expanded, uid, peer, app, fx, prior=False):
         if roots or 'AgentBridge' in active:
             raise ValueError('FX must not ship Bridge')
     else:
-        key = QA_UNINSTALL + uid + '_is1'
+        key = QA_BRIDGE + uid
         copies = [line for line in sources if 'AgentBridge' in line]
         if (len(copies) != 1 or not copies[0].endswith(
                 r'\AgentBridge\*"; DestDir: "{app}\AgentBridge"; Flags: ignoreversion recursesubdirs createallsubdirs')
@@ -77,6 +78,7 @@ def audit(expanded, uid, peer, app, fx, prior=False):
 
 
 QA_UNINSTALL = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
+QA_BRIDGE = 'Software\\'
 
 
 def probe(compiler, package, work, fx, execute):
@@ -88,8 +90,10 @@ def probe(compiler, package, work, fx, execute):
     uid = 'ErraSetupQA-' + uuid.uuid4().hex
     peer = 'ErraSetupQA-' + uuid.uuid4().hex
     key = QA_UNINSTALL + uid + '_is1'
-    # Keep the registry write and its readback on the same disposable AppId.
-    src = src.replace(r'Software\ErraSynth', key)
+    # Inno owns and refreshes its uninstall key. Use a sibling test product
+    # key for Bridge like the real product does, keyed by the random test ID.
+    bridge_key = QA_BRIDGE + uid
+    src = src.replace(r'Software\ErraSynth', bridge_key)
     src = re.sub(r'(?m)^AppId=.*$', 'AppId=' + uid, src)
     src = re.sub(r'(?ms)^\[(Icons|UninstallRun|Run)\]\n.*?(?=^\[)', '', src)
     src = re.sub(r'(?m)^DefaultDirName=.*$', lambda _: 'DefaultDirName=' + str(app), src)
@@ -135,7 +139,7 @@ def probe(compiler, package, work, fx, execute):
         raise ValueError('Unsafe test probe')
     write(shared, code)
     exe = work / (label + '.exe')
-    flags = ['/DNoVst2'] + ([] if fx else ['/DLiteInstrument'])
+    flags = ['/DNoVst2', '/DAppVersion=0.4.29'] + ([] if fx else ['/DLiteInstrument'])
     build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
                             '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if build.returncode:
@@ -150,13 +154,22 @@ def probe(compiler, package, work, fx, execute):
         ret = subprocess.run([exe, *common, '/DIR=' + str(app), '/LOG=' + str(log),
                               '/LANG=' + lang, *args], timeout=100)
         text = log.read_text('utf-8-sig', errors='replace')
-        assert (ret.returncode == 0) == (failure is None), (log, ret.returncode, text[-700:])
+        if (ret.returncode == 0) != (failure is None):
+            print(name, tag, 'unexpected result', ret.returncode, flush=True)
+            for line in text.splitlines():
+                if 'QA ' in line or 'Agent Bridge' in line:
+                    print(line.replace(str(work), '<fixture>')[:240], flush=True)
+            raise AssertionError((name, tag, ret.returncode))
         if failure:
             assert failure in text, (tag, text[-700:])
         elif fx:
             assert not (app / 'AgentBridge').exists()
         else:
+            import winreg
             assert 'QA Bridge verified' in text
+            access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, bridge_key, 0, access) as handle:
+                assert Path(winreg.QueryValueEx(handle, 'AgentBridge')[0]) == app / 'AgentBridge'
             for item in (package / 'AgentBridge').rglob('*'):
                 if item.is_file():
                     assert (app / item.relative_to(package)).read_bytes() == item.read_bytes(), item
@@ -170,11 +183,30 @@ def probe(compiler, package, work, fx, execute):
                 if uninstaller.resolve() != uninstaller:
                     raise ValueError('Redirected test uninstaller')
                 subprocess.run([uninstaller, *common], timeout=90, check=True)
+                until = time.monotonic() + 12
+                while uninstaller.exists() and time.monotonic() < until:
+                    time.sleep(.1)
+                assert not uninstaller.exists(), 'Disposable uninstaller did not exit cleanly'
 
     dll = app / 'TestVST2' / name / (name + '.dll')
     binary = app / 'TestVST3' / marker.relative_to(app / 'Other')
     standalone = app / (name + '.exe')
     bridge = app / 'AgentBridge/ErraSynthBridge.exe'
+
+    def uninstall_current():
+        import winreg
+        assert (app / 'Uninstall-Standalone-VST3/unins000.exe').is_file()
+        access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access) as uninstall_key:
+            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.29'
+        uninstall()
+        for item in (key, bridge_key):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, item, 0, access):
+                    raise AssertionError('Disposable registration remains')
+            except FileNotFoundError:
+                pass
+        print(name, 'disposable registration removed', flush=True)
 
     def current():
         run('invalid', '/COMPONENTS=' + ('' if fx else 'bridge'), failure='Select the standalone app or VST3.')
@@ -200,14 +232,14 @@ def probe(compiler, package, work, fx, execute):
         assert 'Standalone app    Skipped' in a and 'Another VST3 copy exists' in a
         a = run('standalone', '/COMPONENTS=standalone', '/TASKS=desktopicon')
         assert 'VST3    Skipped' in a and 'QA tasks desktopicon' in a
-        uninstall()
+        uninstall_current()
         assert marker.exists() and not any(p.exists() for p in (dll, binary, standalone, bridge))
         run('vst3-only', '/COMPONENTS=vst3')
         assert binary.exists() and not dll.exists() and not standalone.exists()
         if not fx:
             bridge.write_bytes(b'old version')
             run('replace', '/COMPONENTS=vst3,!bridge', '/TASKS=')
-        uninstall()
+        uninstall_current()
         run('standalone-only', '/COMPONENTS=standalone', '/TASKS=')
         assert standalone.exists() and not binary.exists() and not dll.exists()
 
