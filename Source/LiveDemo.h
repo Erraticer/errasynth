@@ -5,9 +5,6 @@
 #include "decimator.h"
 #include "reverb_module.h"
 #include "delay_module.h"
-#include "chorus_module.h"
-#include "distortion_module.h"
-#include "digital_svf.h"
 #include <array>
 
 namespace vital
@@ -207,24 +204,11 @@ struct LiveDemoAccess
         {
             if (effectsUsed & (1u << constants::kDelay)) delay (engine).hardReset();
             if (effectsUsed & (1u << constants::kReverb))
-            {
-                room (engine).hardReset();
-                room (engine).memory_->clearAll();
-            }
+                engine.effect_chain_->getEffect (constants::kReverb)->hardReset();
         }
         for (int i = 0; i < constants::kNumEffects; ++i)
             if (i != constants::kDelay && i != constants::kReverb && (effectsUsed & (1u << i)))
-            {
-                auto* fx = engine.effect_chain_->getEffect (constants::Effect (i));
-                fx->hardReset();
-                // These wrappers don't forward hardReset to their processors.
-                if (i == constants::kChorus)
-                    for (auto* line : static_cast<ChorusModule*> (fx)->delays_) line->hardReset();
-                if (i == constants::kFilterFx)
-                    for (auto* filter : fx->data_->sub_modules) filter->hardReset();
-                if (i == constants::kDistortion)
-                    static_cast<DistortionModule*> (fx)->filter_->hardReset();
-            }
+                engine.effect_chain_->getEffect (constants::Effect (i))->hardReset();
         engine.decimator_->hardReset();
         return true;
     }

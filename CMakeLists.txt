@@ -149,6 +149,24 @@ foreach(engine IN ITEMS synth_engine effects_engine)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kill_source}")
 endforeach()
 
+# Host resets and preview cleanup both rely on the modules resetting their own
+# history. An older external tree can still compile but leave stale samples.
+function(erra_require_reset path marker)
+    set(source "${VITAL_SRC}/src/synthesis/${path}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    file(READ "${source}" code)
+    string(FIND "${code}" "${marker}" match)
+    if(match EQUAL -1)
+        message(FATAL_ERROR "Outdated audio reset support in ${path}. Run scripts/setup-vital.sh with a fresh VITAL_DST and configure VITAL_SRC to match.")
+    endif()
+endfunction()
+erra_require_reset(effects_engine/sound_engine.cpp "SoundEngine::resetAudioHistory()")
+erra_require_reset(filters/decimator.cpp "num_stages_ = 0;")
+erra_require_reset(modules/chorus_module.cpp "ChorusModule::hardReset()")
+erra_require_reset(modules/distortion_module.cpp "DistortionModule::hardReset()")
+erra_require_reset(modules/reorderable_effect_chain.cpp "void hardReset() override")
+erra_require_reset(modules/reverb_module.cpp "reverb_->clearOutputDelay()")
+
 # The engine is built outside this repository.
 file(STRINGS "${VITAL_SRC}/src/synthesis/producers/spectral_morph.h"
     ERRA_HARMONIC_TAIL REGEX "clearHarmonicTail[(]wave_start")
