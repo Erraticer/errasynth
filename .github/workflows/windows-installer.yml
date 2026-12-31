@@ -13,7 +13,7 @@ jobs:
       github.event.repository.fork == false &&
       github.ref == 'refs/heads/ci/windows-0429-install' &&
       github.event.created == false && github.event.forced == false &&
-      github.event.before == '9529c5cd266418c597e2edcdfa630ab5203e8712'
+      github.event.before == '4015776d570243c536053d32ada705671bde48bd'
     runs-on: windows-2025
     timeout-minutes: 28
     steps:
@@ -27,10 +27,10 @@ jobs:
           }
           git init --quiet
           git config core.autocrlf false
-          git -c credential.helper= fetch --quiet --depth=4 --no-tags https://github.com/Erraticer/errasynth.git $env:GITHUB_SHA
+          git -c credential.helper= fetch --quiet --depth=5 --no-tags https://github.com/Erraticer/errasynth.git $env:GITHUB_SHA
           git checkout --quiet --detach FETCH_HEAD
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or
-              (git rev-parse 'HEAD^') -ne '9529c5cd266418c597e2edcdfa630ab5203e8712') {
+              (git rev-parse 'HEAD^') -ne '4015776d570243c536053d32ada705671bde48bd') {
             throw 'Unexpected test or base commit'
           }
           $paths = @(git diff --name-only '8d5ea719e440503529bdd128a9b3cf267af22019' HEAD)

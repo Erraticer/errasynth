@@ -38,12 +38,26 @@ def inventory(folder):
     return {p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob('*') if p.is_file()}
 
 
+def diagnostic(label, result, log):
+    print('Diagnostic', label, 'exit', result, 'has_log', log.exists(), flush=True)
+    if not log.is_file():
+        return
+    rows = log.read_text(encoding='utf-8-sig', errors='replace').splitlines()
+    selected = [line for line in rows if any(k in line.lower() for k in
+                ('exception', 'runtime error', 'failed', 'this folder', 'cannot', 'unexpected',
+                 'access violation', 'preparetoinstall', 'already', 'another product', 'occupied'))]
+    for line in (selected[-12:] + rows[-10:]):
+        if not any(k in line.lower() for k in ('command line:', 'parameters:', 'https://')):
+            print('Detail', line.replace(str(log.parent), '<work>')[:250], flush=True)
+
+
 def install(exe, work, label, flags, error=''):
     logfile = work / (label + '.log')
     assert not logfile.exists()
     run = subprocess.run([exe, *BASE, '/LOG=' + str(logfile), *flags], timeout=140)
     contents = logfile.read_text(encoding='utf-8-sig', errors='replace')
     if (run.returncode != 0) != bool(error) or error not in contents:
+        diagnostic(label, run.returncode, logfile)
         # No environment, registry, or full install logs in the public output.
         print('Setup result', label, run.returncode, flush=True)
         for line in contents.splitlines():
@@ -104,7 +118,13 @@ def coexistence(work, stage, compiled, scope, flag, common):
                 result = subprocess.run([compiled[name], *BASE, '/LOG=' + str(log), *args], timeout=120)
                 assert not handle.closed
             lines = log.read_text(encoding='utf-8-sig', errors='replace')
-            assert result.returncode == 7, (label, kind, result.returncode)
+            if result.returncode != 7:
+                diagnostic(label + '-' + kind, result.returncode, log)
+                print('Diagnostic preflight intact', before == snapshot(all_paths), flush=True)
+                control = work / (label + '-control.log')
+                ret = subprocess.run([compiled[name], *BASE, '/LOG=' + str(control), *args], timeout=120)
+                diagnostic(label + '-no-hold', ret.returncode, control)
+                raise AssertionError((label, kind, result.returncode, 'unlocked', ret.returncode))
             assert 'Installation process succeeded' not in lines
             assert 'PrepareToInstall' in lines or 'Agent Bridge' in lines, (label, kind)
             assert snapshot(all_paths) == before, (label, kind, 'partial write')
@@ -170,6 +190,8 @@ def exercise(work, stage, inputs, compiled):
     all_roots = [work / ('Audio ' + flag[1:].lower()) / (n + ' QA')
                  for _, flag, _ in scenarios for n in PRODUCTS]
     assert not any(p.exists() for p in all_bundles + all_roots)
+    for scope, flag, common in scenarios:
+        coexistence(work, stage, compiled, scope, flag, common)
     for scope, flag, common in scenarios:
         mode = flag[1:].lower()
         assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
@@ -264,8 +286,6 @@ def exercise(work, stage, inputs, compiled):
     assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
     assert not bridge(USER) and not bridge(MACHINE)
     print('PASS both scopes and products, no VST3 or product registration left', flush=True)
-    for scope, flag, common in scenarios:
-        coexistence(work, stage, compiled, scope, flag, common)
     assert not any(registration(h, n) for h in (USER, MACHINE) for n in PRODUCTS)
     assert not bridge(USER) and not bridge(MACHINE)
     assert not any(p.exists() for p in all_bundles)
