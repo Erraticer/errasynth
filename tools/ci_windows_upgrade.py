@@ -65,6 +65,82 @@ def check_registration(scope, name, path, version):
     assert chosen and 'vst3' in chosen.lower().split(',') and 'standalone' not in chosen.lower(), name
 
 
+def coexistence(work, stage, compiled, scope, flag, common):
+    """Exercise real file-sharing errors and preserve the sibling in either uninstall order."""
+    require_vm()
+    assert work.parent == Path(os.environ['RUNNER_TEMP']).resolve()
+    mode = flag[1:].lower()
+    names = list(PRODUCTS) if scope == USER else list(reversed(PRODUCTS))
+    roots = {n: work / ('Studio ' + mode + ' 乐器') / n for n in names}
+    plugs = {n: common / 'VST3' / (n + '.vst3') for n in names}
+    all_paths = list(roots.values()) + list(plugs.values())
+    assert not any(p.exists() for p in all_paths)
+    assert not any(registration(h, n) for n in names for h in (USER, MACHINE))
+    assert not bridge(USER) and not bridge(MACHINE)
+    for name in names:
+        path = roots[name]
+        plug = plugs[name]
+        label = 'paired-' + mode + '-' + name.replace(' ', '')
+        args = [flag, '/DIR=' + str(path), '/COMPONENTS=standalone,vst3']
+        install(compiled[name], work, label + '-both', args)
+        assert Path(registration(scope, name, 'InstallLocation')) == path
+        assert registration(scope, name, 'DisplayVersion') == '0.4.29'
+        standalone = path / (name + '.exe')
+        assert digest(standalone) == digest(stage / 'Standalone' / standalone.name)
+        assert inventory(plug) == inventory(stage / 'VST3' / plug.name)
+        assert (path / 'AgentBridge').exists() == (name == 'ErraSynth')
+        if name == 'ErraSynth':
+            assert Path(bridge(scope)) == path / 'AgentBridge'
+            assert inventory(path / 'AgentBridge') == inventory(stage / 'AgentBridge')
+        held = [('standalone', standalone), ('vst3', plug / 'Contents/x86_64-win' / plug.name)]
+        if name == 'ErraSynth':
+            held.extend([('bridge', path / 'AgentBridge/ErraSynthBridge.exe'),
+                         ('runtime', path / 'AgentBridge/_internal/python314.dll')])
+        for kind, target in held:
+            assert target.is_file() and target.resolve() == target
+            before = snapshot(all_paths)
+            log = work / (label + '-' + kind + '.log')
+            with target.open('rb') as handle:
+                result = subprocess.run([compiled[name], *BASE, '/LOG=' + str(log), *args], timeout=120)
+                assert not handle.closed
+            lines = log.read_text(encoding='utf-8-sig', errors='replace')
+            assert result.returncode == 7, (label, kind, result.returncode)
+            assert 'Installation process succeeded' not in lines
+            assert 'PrepareToInstall' in lines or 'Agent Bridge' in lines, (label, kind)
+            assert snapshot(all_paths) == before, (label, kind, 'partial write')
+            print('PASS locked', label, kind, 'blocked with no partial write', flush=True)
+        install(compiled[name], work, label + '-unlocked', args)
+        assert inventory(plug) == inventory(stage / 'VST3' / plug.name)
+        assert digest(standalone) == digest(stage / 'Standalone' / standalone.name)
+        if name == 'ErraSynth':
+            assert inventory(path / 'AgentBridge') == inventory(stage / 'AgentBridge')
+    print('PASS both installed', mode, 'standalone and VST3', flush=True)
+    for i, name in enumerate(names):
+        peer = names[1 - i]
+        before = (inventory(roots[peer]), inventory(plugs[peer]))
+        if not i:
+            assert before[0] and before[1] and registration(scope, peer)
+        file = roots[name] / 'Uninstall-Standalone-VST3/unins000.exe'
+        assert file.resolve() == file and file.is_file()
+        assert Path(registration(scope, name, 'UninstallString').strip('"')) == file
+        subprocess.run([file, *COMMON], timeout=120, check=True)
+        end = time.monotonic() + 12
+        while file.exists() and time.monotonic() < end:
+            time.sleep(.1)
+        assert not inventory(roots[name]) and not plugs[name].exists()
+        assert not registration(scope, name)
+        assert before == (inventory(roots[peer]), inventory(plugs[peer]))
+        if not i:
+            assert Path(registration(scope, peer, 'InstallLocation')) == roots[peer]
+            if peer == 'ErraSynth':
+                assert Path(bridge(scope)) == roots[peer] / 'AgentBridge'
+            else:
+                assert not bridge(scope)
+            print('PASS sibling intact', mode, 'removed', name, 'kept', peer, flush=True)
+    assert not bridge(scope)
+    print('PASS paired uninstall', mode, flush=True)
+
+
 def snapshot(locations):
     keys = {}
     for scope in (USER, MACHINE):
@@ -188,3 +264,8 @@ def exercise(work, stage, inputs, compiled):
     assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
     assert not bridge(USER) and not bridge(MACHINE)
     print('PASS both scopes and products, no VST3 or product registration left', flush=True)
+    for scope, flag, common in scenarios:
+        coexistence(work, stage, compiled, scope, flag, common)
+    assert not any(registration(h, n) for h in (USER, MACHINE) for n in PRODUCTS)
+    assert not bridge(USER) and not bridge(MACHINE)
+    assert not any(p.exists() for p in all_bundles)
