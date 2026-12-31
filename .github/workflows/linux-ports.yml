@@ -1,0 +1,73 @@
+name: ErraSynth public Linux ports check
+"on":
+  push:
+    branches: [ci/linux-0429-ports]
+permissions: {}
+concurrency:
+  group: erra-linux-0429-ports
+  cancel-in-progress: false
+jobs:
+  native:
+    if: >-
+      github.repository == 'Erraticer/errasynth' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/ci/linux-0429-ports' &&
+      github.event.created == true && github.event.forced == false &&
+      github.event.before == '0000000000000000000000000000000000000000'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_ALLOW_PROTOCOL: https
+    steps:
+      - name: Verify native runner and public parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux $EXPECTED_ARCH"
+          grep -Fxq 'VERSION_ID="24.04"' /etc/os-release
+          base=8d5ea719e440503529bdd128a9b3cf267af22019
+          git init -q
+          git fetch --no-tags --depth=2 -q https://github.com/Erraticer/errasynth.git "$GITHUB_SHA"
+          test "$(git rev-list --parents -1 "$GITHUB_SHA")" = "$GITHUB_SHA $base"
+          test "$(git rev-parse "$base^{tree}")" = 98c62445ddf9b3e82c3e846f9d2e94f67cd2e7e2
+          git diff --name-only "$base" "$GITHUB_SHA" | LC_ALL=C sort | diff -u - <(cat <<'FILES'
+          .github/workflows/linux-ports.yml
+          CMakeLists.txt
+          Source/Transcribe/TranscribeLinux.cpp
+          Source/ui/TranscribePage.cpp
+          scripts/linux_ports/audio.py
+          scripts/linux_ports/fxp.cpp
+          scripts/linux_ports/inspect_build.py
+          scripts/linux_ports/prepare.py
+          scripts/linux_ports/run.sh
+          scripts/linux_ports/wasm.cpp
+          tools/fx_stream_test.cpp
+          FILES
+          )
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show -s --format='%H %T'
+      - name: Install build dependencies on disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl binutils pkg-config patch xz-utils \
+            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth
+      - name: Rebuild dependencies and test native FXP, phaser, FX and Linux formats
+        shell: bash
+        run: bash scripts/linux_ports/run.sh "$EXPECTED_ARCH"

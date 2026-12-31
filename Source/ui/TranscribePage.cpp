@@ -1,5 +1,7 @@
 #include "TranscribePage.h"
-#include "Transcribe/TranscribePaths.h"
+#if ! JUCE_LINUX
+ #include "Transcribe/TranscribePaths.h"
+#endif
 
 #include "ModDrag.h"     // ERRA_SYNTH_TRACE_DRAG breadcrumbs: a press that does
                          // nothing has to be distinguishable from a press that
@@ -221,8 +223,14 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
 
     transcribe_.setButtonText ("Melody to MIDI");
     dress (transcribe_, true);
+   #if JUCE_LINUX
+    transcribe_.setButtonText ("Melody off");
+    transcribe_.setEnabled (false);
+    transcribe_.setTooltip ("Melody detection needs ONNX. Slice audio and export slice MIDI on Linux.");
+   #else
     transcribe_.onClick = [this] { if (confirmSwitch ("Melody to MIDI")) beginTranscribe(); };
     transcribe_.setTooltip ("Analyse the selection without changing PROJECT");
+   #endif
     addAndMakeVisible (transcribe_);
 
     cut_.setButtonText ("Transients");
@@ -551,7 +559,9 @@ void TranscribePage::resized()
     placeZones();
 
     choose_.setEnabled (! running);
+   #if ! JUCE_LINUX
     transcribe_.setEnabled (! running);
+   #endif
     choose_.setVisible (haveFile);
     clear_.setVisible (haveFile && ! running);
     transcribe_.setVisible (haveFile);
@@ -842,7 +852,11 @@ void TranscribePage::resetSelection()
 void TranscribePage::openChooser()
 {
     chooser_ = std::make_unique<juce::FileChooser> (
+       #if JUCE_LINUX
+        "Choose audio to slice",
+       #else
         "Choose audio to slice or transcribe",
+       #endif
         juce::File::getSpecialLocation (juce::File::userMusicDirectory),
         kChooserPattern);
 
@@ -1708,6 +1722,12 @@ void TranscribePage::beginTranscribe()
     if (state_ == State::running || ! file_.existsAsFile())
         return;
 
+   #if JUCE_LINUX
+    // This build has no native ORT loader. Preserve any draft or sliced kit.
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Melody to MIDI",
+        "This build has no ONNX runtime. Use Transients to slice audio without transcription.",
+        "OK", this);
+   #else
     stopAudition();
 
     discardDraft();
@@ -1749,6 +1769,7 @@ void TranscribePage::beginTranscribe()
 
     job_ = std::make_unique<Job> (*this, file_, params);
     job_->startThread();
+   #endif
 }
 
 void TranscribePage::finishJob (const ostr::EngineResult& result,
@@ -2410,8 +2431,14 @@ void TranscribePage::paintHeader (juce::Graphics& g)
     auto r = headerRow();
     g.setColour (kHeadingText);
     g.setFont (osui::labelFont (r.getWidth() < 830 ? 15.0f : 18.0f));
+   #if JUCE_LINUX
+    g.drawFittedText (state_ == State::empty ? "Slice audio and export MIDI   /   Melody detection needs ONNX"
+                                           : "Slice audio",
+                      r, juce::Justification::centredLeft, 1);
+   #else
     g.drawText (state_ == State::empty ? "Audio to slices or MIDI" : "Slice audio",
                 r, juce::Justification::centredLeft);
+   #endif
     if (state_ == State::empty) return;
     if (editable())
     {
