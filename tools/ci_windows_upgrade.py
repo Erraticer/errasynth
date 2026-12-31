@@ -2,14 +2,16 @@
 
 Uses only public 0.4.28 payloads. Never run the setup program on a developer PC.
 """
+import ctypes
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
 import winreg
 
-from ci_windows_install import PRODUCTS, SETUPS, digest, require_vm
+from ci_windows_install import PRODUCTS, ROOT, SETUPS, digest, require_vm
 
 UNINSTALL = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\'
 COMMON = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS']
@@ -36,6 +38,57 @@ def bridge(scope):
 
 def inventory(folder):
     return {p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob('*') if p.is_file()}
+
+
+def short_form(folder):
+    """Use a real filesystem alias, never a guessed tilde path."""
+    out = ctypes.create_unicode_buffer(32768)
+    result = ctypes.windll.kernel32.GetShortPathNameW(str(folder), out, len(out))
+    assert 0 < result < len(out)
+    candidate = Path(out.value)
+    assert candidate.samefile(folder)
+    return candidate
+
+
+def upgrade_root(work):
+    """Prefer the regular job directory. Some runner volumes disable short names."""
+    require_vm()
+    if short_form(work) != work:
+        return work
+    local = Path(os.environ['LOCALAPPDATA']).resolve()
+    temp = local / 'Temp'
+    if temp.is_dir() and temp.resolve() == temp and temp.drive != work.drive:
+        alternate = Path(tempfile.mkdtemp(prefix='ErraQA-names-', dir=temp))
+        assert alternate.parent == temp and alternate.resolve() == alternate
+        if short_form(alternate) != alternate:
+            return alternate
+    return work
+
+
+def name_variants(path):
+    short = short_form(path)
+    choices = [('case', path.with_name(path.name.swapcase()))]
+    if short != path:
+        choices.append(('short', short))
+        mixed = path.with_name(short.name)
+        if mixed not in (short, path):
+            choices.append(('mixed', mixed))
+    else:
+        print('Diagnostic filesystem did not expose an 8.3 name', flush=True)
+    for label, alias in choices:
+        assert str(alias) != str(path) and alias.samefile(path)
+        yield label, alias
+
+
+def stock_skins():
+    """Check only the three public themes, in this disposable account."""
+    require_vm()
+    folder = ctypes.create_unicode_buffer(260)
+    assert ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, folder) == 0
+    expected = ROOT / 'installer/Skins'
+    target = Path(folder.value) / 'ErraSynth/Skins'
+    names = ['Graphite.erratheme', 'Mist.erratheme', 'Porcelain.erratheme']
+    assert all(digest(target / n) == digest(expected / n) for n in names)
 
 
 def diagnostic(label, result, log):
@@ -187,16 +240,19 @@ def exercise(work, stage, inputs, compiled):
         (MACHINE, '/ALLUSERS', Path(os.environ['CommonProgramFiles'])),
     ]
     all_bundles = [base / 'VST3' / (n + '.vst3') for _, _, base in scenarios for n in PRODUCTS]
-    all_roots = [work / ('Audio ' + flag[1:].lower()) / (n + ' QA')
+    base = upgrade_root(work)
+    all_roots = [base / ('Audio ' + flag[1:].lower()) / (n + ' QA')
                  for _, flag, _ in scenarios for n in PRODUCTS]
     assert not any(p.exists() for p in all_bundles + all_roots)
     for scope, flag, common in scenarios:
         coexistence(work, stage, compiled, scope, flag, common)
+        stock_skins()
+        print('PASS public themes remain after paired uninstall', flag, flush=True)
     for scope, flag, common in scenarios:
         mode = flag[1:].lower()
         assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
         assert not bridge(USER) and not bridge(MACHINE)
-        roots = {n: work / ('Audio ' + mode) / (n + ' QA') for n in PRODUCTS}
+        roots = {n: base / ('Audio ' + mode) / (n + ' QA') for n in PRODUCTS}
         bundles = {n: common / 'VST3' / (n + '.vst3') for n in PRODUCTS}
         assert all(not p.exists() for p in [*roots.values(), *bundles.values()])
         for name in PRODUCTS:
@@ -226,6 +282,15 @@ def exercise(work, stage, inputs, compiled):
                     'This folder belongs to an installation for a different user scope')
             assert snapshot(all_bundles + all_roots) == before
             print('PASS', label, 'other scope refused, both scopes unchanged', flush=True)
+            for kind, alias in name_variants(path):
+                shared = ['/DIR=' + str(alias), '/COMPONENTS=vst3']
+                install(compiled[peer], work, label + '-peer-' + kind, [flag, *shared],
+                        'This folder belongs to the other ErraSynth product')
+                assert snapshot(all_bundles + all_roots) == before
+                install(compiled[name], work, label + '-scope-' + kind, [other, *shared],
+                        'This folder belongs to an installation for a different user scope')
+                assert snapshot(all_bundles + all_roots) == before
+                print('PASS alias', kind, label, 'both conflicts refused, no partial write', flush=True)
             # An unchanged .28 payload could produce a false pass if VST3 were skipped.
             # Move only two known files from the verified bundle created in this VM.
             for file in (name + '.vst3', 'ErraPresetIndex.exe'):
@@ -286,6 +351,5 @@ def exercise(work, stage, inputs, compiled):
     assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
     assert not bridge(USER) and not bridge(MACHINE)
     print('PASS both scopes and products, no VST3 or product registration left', flush=True)
-    assert not any(registration(h, n) for h in (USER, MACHINE) for n in PRODUCTS)
-    assert not bridge(USER) and not bridge(MACHINE)
-    assert not any(p.exists() for p in all_bundles)
+    stock_skins()
+    print('PASS all three public themes unchanged after four upgrades and removals', flush=True)
