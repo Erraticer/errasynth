@@ -78,6 +78,7 @@ def test(probe, bridge, home):
                 except TimeoutError:
                     proc.kill()
                     raise AssertionError("AI page did not present a target") from None
+            assert all(s in prompt for s in ("--draft --help", "available=true", "saveAs", "--draft --file PLAN.json"))
             match = re.search(r"^& '((?:''|[^'])+)' --session (\d+) ([0-9a-f]{32})$", prompt, re.M)
             assert match and Path(match[1].replace("''", "'")) == exe
             port, identity = match[2], match[3]

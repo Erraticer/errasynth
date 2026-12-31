@@ -7,6 +7,22 @@
 
 namespace osui
 {
+inline juce::String agentBridgeBuild (const juce::File& dir)
+{
+   #if JUCE_WINDOWS
+    if (dir != juce::File())
+        return dir.getChildFile ("ErraSynthBridge.exe").getVersion();
+   #else
+    juce::ignoreUnused (dir);
+   #endif
+    return {};
+}
+
+inline bool agentBridgeBuildMatches (const juce::String& build)
+{
+    return build == juce::String (ERRA_VERSION) + ".0";
+}
+
 // Prefer the Bridge shipped with this module. For a VST3 installed without a
 // standalone, either registry scope may still point to a different release.
 // The EXE file version is the ErraSynth release, not the Bridge protocol version.
@@ -17,7 +33,6 @@ inline juce::File locateAgentBridge (const juce::File& sibling, Lookup lookup)
     if (sibling != juce::File() && sibling.getChildFile (name).existsAsFile()) return sibling;
     juce::File fallback;
    #if JUCE_WINDOWS
-    const auto expected = juce::String (ERRA_VERSION) + ".0";
     for (const auto* scope : { "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE" })
     {
         const auto path = lookup (scope);
@@ -25,7 +40,7 @@ inline juce::File locateAgentBridge (const juce::File& sibling, Lookup lookup)
         const juce::File dir (path);
         const auto file = dir.getChildFile (name);
         if (! file.existsAsFile()) continue;
-        if (file.getVersion() == expected) return dir;
+        if (agentBridgeBuildMatches (agentBridgeBuild (dir))) return dir;
         if (fallback == juce::File()) fallback = dir;
     }
    #else
@@ -41,7 +56,7 @@ class AgentPanel final : public juce::Component, private juce::Timer
 public:
     explicit AgentPanel (ControlServer* server)
         : port_ (server ? server->getPort() : 0), id_ (server ? server->instanceId() : juce::String()),
-          root_ (locate())
+          root_ (locate()), bridgeBuild_ (agentBridgeBuild (root_))
     {
         setOpaque (true);
         addAndMakeVisible (title_);
@@ -86,8 +101,26 @@ public:
                                                      : panelText ("Bridge missing", "未找到 Bridge")),
                         juce::dontSendNotification);
         if (installed && port_ > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
-        hint_.setText ("Local agent prompt requires no API key or MCP setup.", juce::dontSendNotification);
         const bool canTarget = installed && port_ > 0 && id_.isNotEmpty();
+        auto hint = panelText ("COPY PROMPT works locally without an API key or MCP setup.",
+                               "本机使用 COPY PROMPT 无需 API 密钥或配置 MCP。");
+       #if JUCE_WINDOWS
+        // A legacy Bridge can still reach this instance. Keep live controls
+        // available and explain the mismatch without guessing its protocol.
+        if (canTarget && ! agentBridgeBuildMatches (bridgeBuild_))
+            hint = bridgeBuild_.isEmpty() || bridgeBuild_ == "0.0.0.0"
+                ? panelText ("Unknown Bridge build. A successful check confirms live access. Offline tools may be limited.",
+                             "无法确认 Bridge 版本。连接通过后可实时控制，离线功能可能受限。")
+                : panelText ("Bridge is from another release. A successful check confirms live access only.",
+                             "Bridge 与插件来自不同版本。连接测试只核验实时连接，离线功能需单独检查。");
+        if (! installed)
+            hint = panelText ("Install the Windows instrument to get the Bridge.",
+                              "请安装 Windows 乐器版以获取 Bridge。");
+        else if (! canTarget)
+            hint = panelText ("Local control is unavailable. Reopen this instance before copying a prompt.",
+                              "本机控制暂不可用。请保存工程后重新加载此实例，再复制提示。");
+       #endif
+        hint_.setText (hint, juce::dontSendNotification);
         prompt_.setEnabled (canTarget);
         prompt_.onClick = [this] {
             showPrompt();
@@ -144,7 +177,11 @@ public:
         if (check_.isRunning()) check_.kill();
     }
 
-    bool bridgeLocationChanged() const { return root_ != locate(); }
+    bool bridgeLocationChanged() const
+    {
+        const auto current = locate();
+        return root_ != current || bridgeBuild_ != agentBridgeBuild (current);
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -271,8 +308,9 @@ private:
                 + "\") returns instanceId " + id_
                 + " before proceeding.\n\n"
                   "Never switch to offline edits for my project or current sound. Only for a new sound, if unreachable and I agree to work offline, "
-                  "use the same Bridge without session arguments. Check --draft --help first. If available, use --draft --file PLAN.json "
-                  "with saveAs set to a new .errasynth file for me to import.\n\n"
+                  "use the same Bridge without session arguments. Check --draft --help. Require available=true and explicit "
+                  "support for saveAs and --draft --file PLAN.json before creating a new .errasynth file for me to import. "
+                  "A successful exit alone is insufficient.\n\n"
                   "Check pluginKind. For effect, inspect effectChain and use host audio. "
                   "No DAW launch, source checkout, installation or global changes. Preserve my preset, project and undo history. "
                   "Edit only as requested. Without a task, report connection and capabilities only. "
@@ -286,7 +324,8 @@ private:
             + utf8 ("\")，确认 instanceId 等于 ") + id_
             + utf8 (" 后再继续。\n\n"
                     "修改工程或当前音色时，不得改走离线路径。仅当新建音色、无法连接且我同意离线时，才用同一 Bridge，去掉会话参数。"
-                    "先查 --draft --help，支持时用 --draft --file PLAN.json，通过 saveAs 另存新的 .errasynth 文件，由我导入。\n\n"
+                    "先查 --draft --help。只有返回 available=true 且明确支持 saveAs 和 --draft --file PLAN.json 时才继续，仅退出码为 0 不够。"
+                    "通过 saveAs 另存新的 .errasynth 文件，由我导入。\n\n"
                     "先检查 pluginKind。若为 effect，读取 effectChain，使用宿主输入音频。\n"
                     "不要启动 DAW、查找源码、安装软件或修改全局设置。保留原预设、工程和撤销记录。\n"
                     "只执行我明确要求的任务。没有具体任务时仅报告连接状态和能力。区分测量结果和实际听感。\n\n我的需求：");
@@ -358,6 +397,7 @@ private:
     bool showingGuide_ = false;
     const juce::String id_;
     juce::File root_;
+    const juce::String bridgeBuild_;
     juce::Label title_, state_, hint_, result_;
     juce::TextEditor text_;
     juce::TextButton prompt_ { "COPY PROMPT" }, copy_ { "COPY MCP CONFIG" }, test_ { "TEST CONNECTION" }, guide_ { "VIEW GUIDE" },

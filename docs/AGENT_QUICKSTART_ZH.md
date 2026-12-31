@@ -12,7 +12,9 @@
 
 Bridge 1.15.1 起，`no_instance` 时可查看 `diagnostics`。若 `cardsSeen=0`，当前环境没有看见登记文件。若 `profilePathMismatch=1`，Bridge 看到的 Windows 漫游目录和环境变量不一致，请核对是否在运行宿主的本机用户环境执行。若 `unreadableDirs` 或 `unreadableCards` 有计数，说明读取受限。若有 `connectTimeout`，连接未及时建立。若有 `replyTimeout`，已建立连接，但未及时收到回复。这些计数可能包含旧实例。只需反馈错误码和计数，请勿分享登记文件。
 
-要创建全新音色且用户同意离线制作时，可以在同一 Bridge 使用 `--draft --help` 查看支持情况。修改当前工程时，请保留原目标并等待连接恢复。
+创建全新音色且用户同意离线制作时，在同一 Bridge 使用 `--draft --help`。仅当返回 `available: true`，并列出 `--draft --file PLAN.json` 和 `saveAs` 时才继续。部分旧版即便不支持草稿也会正常退出。修改当前工程时，请保留原目标并等待连接恢复。
+
+如果面板提示 Bridge 版本无法确认或与插件不同，可先点 TEST CONNECTION。核验通过后可以继续使用已支持的实时工具。需要完整功能时，更新 Windows 乐器版，重开宿主后从目标实例重新复制提示。
 
 先检查 `pluginKind`。编辑波表请选择 `instrument`。如果是 `effect`，用 `readout` 读取 `effect_chain_order`，检查 `effectChain` 中的顺序、启用项与全局旁通，在宿主中用同一段输入对比。多个实例共用一个宿主 PID 时，请确认目标端口并复用对应的 `sessionArgs`。
 

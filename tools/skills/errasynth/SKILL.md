@@ -9,7 +9,7 @@ If includesUserRack=false, rawLevels excludes the user rack. Check excludedUserM
 
 For a copied session, append --help to check identity and tools without reading the patch. On partial, wait for the host UI and check the same target with get_status before editing. On no_instance or a connection timeout, ask for the local TEST CONNECTION result and a fresh COPY PROMPT from that instance. Keep the supplied executable path. Do not switch ports, install MCP, or replay writes to resolve a timeout.
 
-Report no_instance diagnostics as counts only. A missing registration differs from a connectTimeout or replyTimeout. For a NEW sound only, if the user accepts a file for import, check --draft --help on the same Bridge even if discovery failed. Keep any existing project untouched.
+Report no_instance diagnostics as counts only. A missing registration differs from a connectTimeout or replyTimeout. For a NEW sound only, if the user accepts a file for import, check --draft --help on the same Bridge even if discovery failed. Require available=true, an explicit --draft --file PLAN.json entry and saveAs support. A legacy Bridge may exit successfully without supporting drafts. Keep any existing project untouched.
 
 <!-- installed-bridge -->
 
