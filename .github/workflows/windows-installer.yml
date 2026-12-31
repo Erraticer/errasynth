@@ -12,8 +12,8 @@ jobs:
       github.event.repository.private == false &&
       github.event.repository.fork == false &&
       github.ref == 'refs/heads/ci/windows-0429-install' &&
-      github.event.created == true && github.event.forced == false &&
-      github.event.before == '0000000000000000000000000000000000000000'
+      github.event.created == false && github.event.forced == false &&
+      github.event.before == '0c0dd68e74c044551560e84c749db85c196eb45a'
     runs-on: windows-2025
     timeout-minutes: 28
     steps:
@@ -27,13 +27,13 @@ jobs:
           }
           git init --quiet
           git config core.autocrlf false
-          git -c credential.helper= fetch --quiet --depth=2 --no-tags https://github.com/Erraticer/errasynth.git $env:GITHUB_SHA
+          git -c credential.helper= fetch --quiet --depth=3 --no-tags https://github.com/Erraticer/errasynth.git $env:GITHUB_SHA
           git checkout --quiet --detach FETCH_HEAD
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or
-              (git rev-parse 'HEAD^') -ne '8d5ea719e440503529bdd128a9b3cf267af22019') {
+              (git rev-parse 'HEAD^') -ne '0c0dd68e74c044551560e84c749db85c196eb45a') {
             throw 'Unexpected test or base commit'
           }
-          $paths = @(git diff --name-only 'HEAD^' HEAD)
+          $paths = @(git diff --name-only '8d5ea719e440503529bdd128a9b3cf267af22019' HEAD)
           if ($paths.Count -ne 10 -or ($paths | Where-Object {
             $_ -notmatch '^(\.github/workflows/windows-installer\.yml|installer/((ErraSynth(FX)?|PluginOptions|PluginWizard)\.iss|README-installed(\.zh-CN)?\.txt)|tools/(ci_windows_(install|upgrade)|test_installer_windows)\.py)$'
           })) { throw 'Unexpected changed files' }

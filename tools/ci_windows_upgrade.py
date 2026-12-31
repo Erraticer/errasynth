@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 import winreg
 
 from ci_windows_install import PRODUCTS, SETUPS, digest, require_vm
@@ -78,6 +79,7 @@ def snapshot(locations):
 
 def exercise(work, stage, inputs, compiled):
     require_vm()
+    cleanup_issues = []
     assert work.parent == Path(os.environ['RUNNER_TEMP']).resolve()
     assert work.name.startswith('ErraQA-') and not work.is_symlink()
     reference = inventory(stage / 'AgentBridge')
@@ -160,11 +162,28 @@ def exercise(work, stage, inputs, compiled):
             uninstaller = path / 'Uninstall-Standalone-VST3/unins000.exe'
             assert Path(registration(scope, name, 'UninstallString').strip('"')) == uninstaller
             assert uninstaller.is_file() and uninstaller.resolve() == uninstaller
-            subprocess.run([uninstaller, *COMMON], timeout=120, check=True)
+            log = work / (label + '-uninstall.log')
+            subprocess.run([uninstaller, *COMMON, '/LOG=' + str(log)], timeout=120, check=True)
+            # Inno may still be removing the executable that initiated uninstall.
+            remaining = lambda: sorted(p.relative_to(path).as_posix() for p in path.rglob('*')
+                                       if p.is_file() and p != keep)
+            early = remaining()
+            if early:
+                print('Uninstall immediate', label, len(early), early[:8], flush=True)
+            deadline = time.monotonic() + 12
+            while remaining() and time.monotonic() < deadline:
+                time.sleep(.1)
             assert not registration(scope, name) and not bridge(scope)
             assert not plug.exists() and not (path / 'AgentBridge').exists()
-            assert inventory(path) == {keep.name: digest(keep)} and keep.read_bytes() == b'not installer-owned'
-            print('PASS', label, 'removed registered product, preserved user file', flush=True)
+            assert keep.read_bytes() == b'not installer-owned'
+            late = remaining()
+            if late:
+                print('Uninstall residual', label, len(late), late[:12], flush=True)
+                cleanup_issues.append((label, len(late), late[:8]))
+            else:
+                assert inventory(path) == {keep.name: digest(keep)}
+                print('PASS', label, 'removed registered product, preserved user file', flush=True)
+    assert not cleanup_issues, cleanup_issues
     assert not any(p.exists() for p in all_bundles)
     assert not any(registration(h, name) for h in (USER, MACHINE) for name in PRODUCTS)
     assert not bridge(USER) and not bridge(MACHINE)
