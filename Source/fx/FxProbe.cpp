@@ -285,8 +285,10 @@ void checkOversamplingReentry(vital::SoundEngine& engine) {
 
   vital::poly_float input[kBlock];
   select(1.0f);
-  for (auto& sample : input)
-    sample = vital::poly_float(0.25f, 0.0f);
+  for (auto& sample : input) {
+    sample = 0.0f;
+    sample.set(0, 0.25f); // The FX input packs only lanes 0 and 1.
+  }
   for (int i = 0; i < 32; ++i)
     engine.processWithInput(input, kBlock);
   check(std::abs(engine.output()->buffer[kBlock - 1][0]) > 0.01f,
