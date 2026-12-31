@@ -4097,8 +4097,9 @@
 +      static constexpr float kMaxWidth = 2.0f;
 
        static constexpr int kBaseSampleRate = 44100;
-@@ -80,4 +84,33 @@
+@@ -80,4 +84,34 @@
        void hardReset() override;
++      void clearOutputDelay() { memory_->clearAll(); }
 
 +      // Include the final stereo delay as well as the feedback network.
 +      // Its history is separate from the buffers handled by hardReset().
@@ -4131,7 +4132,7 @@
 +
        force_inline poly_float readFeedback(const mono_float* const* lookups, poly_float offset) {
          poly_float write_offset = poly_float(write_index_) - offset;
-@@ -134,4 +167,8 @@
+@@ -134,4 +168,8 @@
        poly_float dry_;
        poly_float wet_;
 +      // OpenSynth fork patch: the Input enum above has always listed
@@ -4412,6 +4413,23 @@
      modulation_handler_->prepareDestroy();
    }
  
+@@ -102,12 +114,12 @@
+     SynthModule* flanger = effect_chain_->getEffect(constants::kFlanger);
+     createStatusOutput("flanger_delay_frequency", flanger->output(FlangerModule::kFrequencyOutput));
+
+-    Decimator* decimator = new Decimator(3);
+-    decimator->plug(effect_chain_);
+-    addProcessor(decimator);
++    decimator_ = new Decimator(3);
++    decimator_->plug(effect_chain_);
++    addProcessor(decimator_);
+
+     StereoEncoder* decoder = new StereoEncoder(true);
+-    decoder->plug(decimator, StereoEncoder::kAudio);
++    decoder->plug(decimator_, StereoEncoder::kAudio);
+     decoder->plug(stereo_routing, StereoEncoder::kEncodingValue);
+     decoder->plug(stereo_mode, StereoEncoder::kMode);
+     addProcessor(decoder);
 @@ -130,8 +142,55 @@
      addProcessor(clamp);
      clamp->useOutput(output());
@@ -4469,7 +4487,19 @@
      setOversamplingAmount(kDefaultOversamplingAmount, kDefaultSampleRate);
    }
  
-@@ -256,8 +315,16 @@
+@@ -248,6 +307,11 @@
+     effect_chain_->correctToTime(seconds);
+   }
+
++  void SoundEngine::resetAudioHistory() {
++    allSoundsOff();
++    decimator_->hardReset();
++  }
++
+   void SoundEngine::allSoundsOff() {
+     effect_chain_->hardReset();
+   }
+@@ -256,8 +320,16 @@
      modulation_handler_->allNotesOff(sample);
    }
  
@@ -4487,7 +4517,7 @@
    }
  
    void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
-@@ -288,6 +355,16 @@
+@@ -288,6 +360,16 @@
      modulation_handler_->setZonedPitchWheel(value, from_channel, to_channel);
    }
  
@@ -4506,15 +4536,25 @@
    }
 --- a/src/synthesis/effects_engine/sound_engine.h
 +++ b/src/synthesis/effects_engine/sound_engine.h
-@@ -31,6 +31,7 @@
+@@ -30,7 +30,9 @@
+   class Sample;
    class StereoMemory;
    class SynthLfo;
++  class Decimator;
    class Upsampler;
 +  class UserModuleRack;
    class Value;
    class ValueSwitch;
    class Wavetable;
-@@ -68,12 +69,27 @@
+@@ -58,6 +60,7 @@
+       void setOversamplingAmount(int oversampling_amount, int sample_rate);
+
+       void allSoundsOff() override;
++      void resetAudioHistory();
+       void allNotesOff(int sample) override;
+       void allNotesOff(int sample, int channel) override;
+       void allNotesOffRange(int sample, int from_channel, int to_channel);
+@@ -68,12 +71,27 @@
        void setModWheelAllChannels(mono_float value);
        void setPitchWheel(mono_float value, int channel);
        void setZonedPitchWheel(mono_float value, int from_channel, int to_channel);
@@ -4542,7 +4582,15 @@
        void setBpm(mono_float bpm);
        void setAftertouch(mono_float note, mono_float value, int sample, int channel);
        void setChannelAftertouch(int channel, mono_float value, int sample);
-@@ -109,6 +125,12 @@
+@@ -100,6 +118,7 @@
+     private:
+       EffectsModulationHandler* modulation_handler_;
+       Upsampler* upsampler_;
++      Decimator* decimator_;  // Owned by the processor router.
+       ReorderableEffectChain* effect_chain_;
+
+       int last_oversampling_amount_;
+@@ -109,6 +128,12 @@
        Value* legato_;
        PeakMeter* peak_meter_;
  
@@ -4555,6 +4603,23 @@
        CircularQueue<Processor*> modulation_processors_;
  
        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SoundEngine)
+--- a/src/synthesis/filters/decimator.cpp
++++ b/src/synthesis/filters/decimator.cpp
+@@ -62,2 +62,5 @@
+     if (num_stages == 0) {
++      // OpenSynth fork patch: 1x bypasses the IIR stages. On returning to
++      // the same factor, reset their history just as for any other rate change.
++      num_stages_ = 0;
+       utils::copyBuffer(output()->buffer, input(kAudio)->source->buffer, num_samples);
+--- a/src/synthesis/filters/diode_filter.cpp
++++ b/src/synthesis/filters/diode_filter.cpp
+@@ -35,5 +35,6 @@
+   void DiodeFilter::hardReset() {
+     reset(constants::kFullMask);
++    high_pass_feedback_.reset(constants::kFullMask);
+     resonance_ = 0.0f;
+     drive_ = 0.0f;
+     post_multiply_ = 0.0f;
 --- a/src/synthesis/framework/synth_module.cpp
 +++ b/src/synthesis/framework/synth_module.cpp
 @@ -243,7 +243,8 @@
@@ -5393,8 +5458,16 @@
          filter_ = new FilterModule("filter_fx");
          filter_->setCreateOnValue(false);
          filter_->setMono(true);
-@@ -50,7 +52,69 @@
+@@ -48,9 +50,77 @@
+         filter_->plug(keytrack, FilterModule::kKeytrack);
+       }
  
++      void hardReset() override {
++        filter_->hardReset();
++        silent_samples_ = 0;
++        ring_gain_ = 1.0f;
++      }
++
        void processWithInput(const poly_float* audio_in, int num_samples) override {
          utils::copyBuffer(input_.buffer, audio_in, num_samples);
 +
@@ -5463,7 +5536,7 @@
        }
  
        void setOversampleAmount(int oversampling) override {
-@@ -59,12 +123,29 @@
+@@ -59,12 +129,29 @@
        }
  
      private:
@@ -5493,7 +5566,7 @@
        beats_per_second_(beats_per_second), keytrack_(keytrack), last_order_(0.0f) {
      for (int i = 0; i < constants::kNumEffects; ++i) {
        SynthModule* effect_module = createEffectModule(i);
-@@ -103,6 +184,15 @@
+@@ -103,6 +190,15 @@
          return new PhaserModule(beats_per_second_);
        case constants::kReverb:
          return new ReverbModule();
@@ -5509,7 +5582,7 @@
        default:
          return nullptr;
      }
-@@ -147,4 +237,12 @@
+@@ -147,4 +243,12 @@
      for (int i = 0; i < constants::kNumEffects; ++i)
        effects_[i]->correctToTime(seconds);
    }
@@ -5575,6 +5648,15 @@
      reverb_->plug(reverb_wet, Reverb::kWet);
  
      SynthModule::init();
+@@ -61,6 +65,8 @@
+
+   void ReverbModule::hardReset() {
+     reverb_->hardReset();
++    // The stereo output delay is separate from the reverb's feedback network.
++    reverb_->clearOutputDelay();
+   }
+
+   void ReverbModule::enable(bool enable) {
 --- a/src/synthesis/modules/reverb_module.h
 +++ b/src/synthesis/modules/reverb_module.h
 @@ -19,4 +19,5 @@
@@ -8664,19 +8746,61 @@
 +        if (auto* local = scratch()) return local;
          static FFT<bits> instance;
          return &instance.fourier_transform_;
+--- a/src/synthesis/modules/chorus_module.cpp
++++ b/src/synthesis/modules/chorus_module.cpp
+@@ -73,9 +73,14 @@
+       wet_ = 0.0f;
+       dry_ = 0.0f;
+
+-      for (int i = 0; i < kMaxDelayPairs; ++i)
+-        delays_[i]->hardReset();
++      hardReset();
+     }
++  }
++
++  void ChorusModule::hardReset() {
++    // A voice pair may still have delayed audio even if it is currently idle.
++    for (auto* line : delays_)
++      line->hardReset();
+   }
+
+   int ChorusModule::getNextNumVoicePairs() {
 --- a/src/synthesis/modules/chorus_module.h
 +++ b/src/synthesis/modules/chorus_module.h
-@@ -22,4 +22,5 @@
- namespace vital {
-   class ChorusModule : public SynthModule {
-+    friend struct LiveDemoAccess;
-     public:
-       static constexpr mono_float kMaxChorusModulation = 0.03f;
+@@ -31,6 +31,7 @@
+
+       void init() override;
+       void enable(bool enable) override;
++      void hardReset() override;
+
+       void processWithInput(const poly_float* audio_in, int num_samples) override;
+       void correctToTime(double seconds) override;
+--- a/src/synthesis/modules/distortion_module.cpp
++++ b/src/synthesis/modules/distortion_module.cpp
+@@ -25,6 +25,11 @@
+       SynthModule(0, 1), distortion_(nullptr), filter_(nullptr), mix_(0.0f) { }
+
+   DistortionModule::~DistortionModule() {
++  }
++
++  void DistortionModule::hardReset() {
++    // The pre/post filter is an idle processor, outside the normal signal graph.
++    filter_->hardReset();
+   }
+
+   void DistortionModule::init() {
 --- a/src/synthesis/modules/distortion_module.h
 +++ b/src/synthesis/modules/distortion_module.h
-@@ -26,4 +26,5 @@
+@@ -30,6 +30,7 @@
+       virtual ~DistortionModule();
 
-   class DistortionModule : public SynthModule {
-+    friend struct LiveDemoAccess;
-     public:
-       DistortionModule();
+       virtual void init() override;
++      void hardReset() override;
+       virtual void setSampleRate(int sample_rate) override;
+       virtual void processWithInput(const poly_float* audio_in, int num_samples) override;
+       virtual Processor* clone() const override { return new DistortionModule(*this); }
+--- a/src/synthesis/filters/phaser_filter.h
++++ b/src/synthesis/filters/phaser_filter.h
+@@ -19 +19,2 @@
++#include "futils.h"
+ #include "processor.h"

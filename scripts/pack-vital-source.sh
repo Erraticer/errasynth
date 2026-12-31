@@ -89,7 +89,7 @@ PATCH_FILES=$((PATCH_CHANGED + PATCH_ADDED))
 # this runs setup-vital.sh --verify-snapshot immediately afterwards and the two
 # numbers must agree.
 fingerprint() {
-    ( cd "$1" && find src -type f | sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum ) \
+    ( cd "$1" && find src -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum -b "$f"; done | sha256sum ) \
         | cut -d' ' -f1
 }
 

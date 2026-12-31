@@ -3400,6 +3400,12 @@ void ErraSynthAudioProcessor::publishFxClock (bool active) noexcept
 void ErraSynthAudioProcessor::reset()
 {
     publishFxClock (false);
+    // A reset starts a new stream. Never play the previous dry tail on bypass.
+    fxBypassPos_ = 0;
+    for (auto& tail : fxBypassTail_)
+        tail[0] = tail[1] = 0.0f;
+    if (vital != nullptr && vitalInitialised)
+        vital->getEngine()->resetAudioHistory();
     juce::AudioProcessor::reset();
 }
 
@@ -3491,6 +3497,10 @@ void ErraSynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
         rateUse_.store (RateUse::idle, std::memory_order_relaxed);
     }
     publishRate();
+   #else
+    // Rate changes can alter the effective factor. Also honour a pending
+    // host edit here, outside processBlock, before the next stream starts.
+    vital->getEngine()->checkOversampling();
    #endif
 
     //  Back to zero with the engine's own buffers. setSampleRate above rebuilds

@@ -272,6 +272,44 @@ bool hasFamily(const std::string& name, const char* family) {
   return name.compare(0, length, family) == 0 && name.length() > length && name[length] == '_';
 }
 
+// At 48 kHz a setting of 1 selects 2x. Returning from 1x must not replay
+// samples from before the bypass, even if the previous rate was also 2x.
+void checkOversamplingReentry(vital::SoundEngine& engine) {
+  auto* oversampling = engine.getControls().at("oversampling");
+  const float saved = oversampling->value();
+  auto select = [&](float setting) {
+    oversampling->set(setting);
+    engine.allSoundsOff();
+    engine.checkOversampling();
+  };
+
+  vital::poly_float input[kBlock];
+  select(1.0f);
+  for (auto& sample : input) {
+    sample = 0.0f;
+    sample.set(0, 0.25f); // The FX input packs only lanes 0 and 1.
+  }
+  for (int i = 0; i < 32; ++i)
+    engine.processWithInput(input, kBlock);
+  check(std::abs(engine.output()->buffer[kBlock - 1][0]) > 0.01f,
+        "2x dry signal reaches the output before bypass");
+
+  select(0.0f);
+  for (auto& sample : input)
+    sample = 0.0f;
+  for (int i = 0; i < 128; ++i)
+    engine.processWithInput(input, kBlock);
+
+  select(1.0f);
+  engine.processWithInput(input, kBlock);
+  bool silent = true;
+  for (int i = 0; i < kBlock; ++i)
+    for (int ch = 0; ch < kChannels; ++ch)
+      silent &= std::abs(engine.output()->buffer[i][ch]) < 1.0e-6f;
+  check(silent, "2x -> silent 1x -> 2x does not replay old audio");
+  select(saved);
+}
+
 } // namespace
 
 int main() {
@@ -396,6 +434,8 @@ int main() {
   //  this is the measurement that either backs that up or corrects it.
   std::printf("         measured latency %d samples (%.3f ms at %.0f Hz)\n",
               left_fit.lag, 1000.0 * left_fit.lag / kSampleRate, kSampleRate);
+
+  checkOversamplingReentry(*engine);
 
   //  Where does one `volume` value put the dry path?  The control is not in dB:
   //  its max (7399.44) measures as exactly +6 dB, so "unity" is somewhere in the
