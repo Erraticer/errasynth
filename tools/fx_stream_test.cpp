@@ -57,7 +57,7 @@ void checkTail (const std::string& effect, const char* parameter, float value)
 {
     auto fx = std::make_unique<Fx>();
     prepare (*fx, 48000);
-    auto& controls = fx->engine().getEngine()->getControls();
+    const auto& controls = fx->engine().getEngine()->getControls();
     controls.at (effect + "_on")->set (1.f);
     controls.at (parameter)->set (value);
     if (effect == "filter_fx") controls.at ("filter_fx_resonance")->set (0.35f);
