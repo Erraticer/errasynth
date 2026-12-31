@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <string>
@@ -110,7 +111,7 @@ namespace oswt
                                const juce::String& name,
                                double periodSamples = 0.0)
     {
-        const int numSamples = (int) juce::jmin<juce::int64> (
+        const int numSamples = (int) std::min<juce::int64> (
             reader.lengthInSamples, (juce::int64) (1 << 24));
 
         if (numSamples <= 0)
