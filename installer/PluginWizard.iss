@@ -230,7 +230,7 @@ end;
 // VST3-only installations can own an app directory without an EXE.
 // Compare both uninstall locations without opening paths supplied by another
 // registry scope. The existing product in this scope remains upgradeable.
-function LongDirName(Path: String; var Buffer: String; Count: DWORD): DWORD;
+function LongDirName(Path: String; Buffer: String; Count: DWORD): DWORD;
   external 'GetLongPathNameW@kernel32.dll stdcall';
 
 function SameAppDir(const Path, Dir: String): Boolean;
