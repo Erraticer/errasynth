@@ -4611,6 +4611,15 @@
 +      // the same factor, reset their history just as for any other rate change.
 +      num_stages_ = 0;
        utils::copyBuffer(output()->buffer, input(kAudio)->source->buffer, num_samples);
+--- a/src/synthesis/filters/diode_filter.cpp
++++ b/src/synthesis/filters/diode_filter.cpp
+@@ -35,5 +35,6 @@
+   void DiodeFilter::hardReset() {
+     reset(constants::kFullMask);
++    high_pass_feedback_.reset(constants::kFullMask);
+     resonance_ = 0.0f;
+     drive_ = 0.0f;
+     post_multiply_ = 0.0f;
 --- a/src/synthesis/framework/synth_module.cpp
 +++ b/src/synthesis/framework/synth_module.cpp
 @@ -243,7 +243,8 @@
