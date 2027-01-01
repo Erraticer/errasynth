@@ -134,6 +134,59 @@ struct Run
     int held() { return p.engine().getEngine()->getNumPressedNotes(); }
 };
 
+void sampleSlotHistory()
+{
+    Run r;
+    r.load();
+    auto& p = r.p;
+    auto* s = p.engine().getSample();
+    P::KitDraft kit;
+    kit.rate = 48000;
+    kit.label = "Test kit";
+    kit.clips.emplace_back (1, 128);
+    kit.clips.back().clear();
+    kit.clips.back().setSample (0, 10, .5f);
+    const auto send = [&] { return p.publishKit (kit, p.kitTarget(), false, true); };
+    const auto stale = p.kitTarget();
+    REQUIRE (send() == P::KitResult::targetChanged);
+
+    // Match a zone-table edit after a preset load with an existing history.
+    vital::Sample::Zone slot;
+    slot.name = "Vacant";
+    slot.low_key = 2; slot.high_key = 45; slot.root = 27;
+    s->addZone (slot);
+    s->removeZone (0);
+    REQUIRE (p.publishKit (kit, stale, true, true) == P::KitResult::targetChanged);
+    REQUIRE (p.kitTarget().empty && send() == P::KitResult::ok);
+    REQUIRE (p.undo() && p.kitTarget().empty && s->zone (0).name == slot.name);
+    REQUIRE (p.redo() && s->zoneSampleLength (0) == 128);
+    REQUIRE (p.undo() && p.kitTarget().empty);
+
+    juce::MemoryBlock saved;
+    p.getStateInformation (saved);
+    REQUIRE (send() == P::KitResult::ok);
+    p.setStateInformation (saved.getData(), (int) saved.getSize());
+    REQUIRE (p.kitTarget().empty && s->zone (0).name == slot.name);
+    REQUIRE (s->zone (0).low_key == 2 && s->zone (0).high_key == 45 && s->zone (0).root == 27);
+
+    auto legacy = s->stateToJson();
+    REQUIRE (legacy.erase ("erra_empty") == 1);
+    vital::Sample sample;
+    sample.jsonToState (legacy);
+    constexpr int n = vital::Sample::kMinSize;
+    REQUIRE (sample.zoneSampleLength (0) == n);
+    float silence[n] {};
+    for (bool stereo : { false, true })
+    {
+        sample.setZoneSample (0, silence, stereo ? silence : nullptr, n, 44100);
+        const auto real = sample.stateToJson();
+        REQUIRE (! real.count ("erra_empty"));
+        sample.jsonToState (real);
+        REQUIRE (sample.zoneSampleLength (0) == n && (sample.selectedSamples (true) != nullptr) == stereo);
+    }
+    std::puts ("PASS zone replacement undo, empty slot recall and real silence");
+}
+
 void wavExportSafety()
 {
     namespace ed = osui::sampleedit;
@@ -1856,6 +1909,7 @@ int main()
     presetFileActions();
     originalPerformanceCopy();
     liveRecordingOnly();
+    sampleSlotHistory();
     wavExportSafety();
     midiExportSafety();
     projectTempoLabels();

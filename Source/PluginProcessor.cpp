@@ -7168,6 +7168,17 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     return true;
 }
 
+// Zone table edits can publish a bank without a processor gesture. Preserve
+// those edits before replacing audio, even with an existing undo history.
+static void preserveSampleEdits (ErraSynthAudioProcessor& processor,
+                                 const osundo::Snapshot* previous, vital::Sample& sample)
+{
+    if (! previous || ! previous->sample) return;
+    const vital::Sample::BankRead view (sample);
+    if (! previous->sample->matches (*view.operator->(), sample.getName()))
+        processor.commitUndoPoint();
+}
+
 juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
                                                       const juce::String& name,
                                                       int zoneIndex)
@@ -7254,6 +7265,7 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     //  what makes the reset below land on the clip that just arrived instead of
     //  on whichever zone happened to be selected before it.
     const int target = zoneIndex >= 0 ? zoneIndex : 0;
+    preserveSampleEdits (*this, undoHistory_.current(), *sample);
 
     if (buffer.getNumChannels() > 1)
         sample->setZoneSample (target, buffer.getReadPointer (0), buffer.getReadPointer (1),
@@ -7722,6 +7734,7 @@ ErraSynthAudioProcessor::KitResult ErraSynthAudioProcessor::publishKit (
     if (! current()) return KitResult::targetChanged;
     UndoScope gesture (*this);
     if (! seen.sameBank (kitTarget())) return KitResult::targetChanged;
+    preserveSampleEdits (*this, undoHistory_.current(), *sample);
     if (sample->replaceZones (specs) != (int) specs.size()) return KitResult::invalid;
     sample->setName (draft.label.toStdString());
     sample->setLastBrowsedFile (draft.source.getFullPathName().toStdString());

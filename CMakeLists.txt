@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.30)
+project(ErraSynth VERSION 0.4.31)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -47,6 +47,13 @@ endif()
 file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_SHARED_ZONES REGEX "ERRA_SYNTH_SHARED_SAMPLES")
 if(NOT ERRA_SHARED_ZONES)
     message(FATAL_ERROR "Vital fork lacks shared multi-sample buffers. Run scripts/setup-vital.sh with a fresh VITAL_DST and set VITAL_SRC to that directory.")
+endif()
+
+# Older Vital builds restore an empty zone as four frames of user audio.
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_EMPTY_ZONE_NAME REGEX "erra_empty_name")
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_EMPTY_ZONE_READ REGEX "isEmptySlot[(]entry[)]")
+if(NOT ERRA_EMPTY_ZONE_NAME OR NOT ERRA_EMPTY_ZONE_READ)
+    message(FATAL_ERROR "The selected Vital fork cannot restore empty sample zones. Run scripts/setup-vital.sh with a fresh VITAL_DST and configure with that VITAL_SRC.")
 endif()
 
 # The loop pyramid now starts at native rate. Mixing an old producer with

@@ -6498,7 +6498,7 @@
        }
 -
 +
-@@ -261,95 +262,822 @@
+@@ -261,95 +262,849 @@
          current_size = next_size;
        }
      }
@@ -6741,6 +6741,19 @@
 +      int length = 0;
 +      int sample_rate = kDefaultSampleRate;
 +    };
++
++    // Empty slots retain their normal PCM fallback for old readers. Only
++    // the explicit flag and the exact placeholder together denote an empty
++    // slot. An imported recording of silence still belongs to its owner.
++    bool isEmptySlot(const json& node) {
++      if (!node.count("erra_empty") || !node.at("erra_empty").is_boolean() ||
++          !node.at("erra_empty").get<bool>() || node.count("samples_stereo") ||
++          node.at("length") != Sample::kMinSize || node.at("sample_rate") != kDefaultSampleRate)
++        return false;
++      static const int16_t zeros[Sample::kMinSize] = {};
++      static const auto placeholder = Base64::toBase64(zeros, sizeof(zeros)).toStdString();
++      return node.at("samples") == placeholder;
++    }
 +
 +    void readPcm(const json& node, DecodedPcm& out) {
 +      const int declared = node.at("length");
@@ -7220,6 +7233,11 @@
 +    // is why a one-zone document gains four fields rather than changing shape.
 +    const BankRead view(*this);
 +    writeZone(view->zones[0], *view->data[0], data);
++    if (view->data[0] == view->silent) {
++      data["erra_empty"] = true;
++      if (view->zones.size() == 1)
++        data["erra_empty_name"] = view->zones[0].name;
++    }
 +
 +    if (view->zones.size() > 1) {
 +      json zones = json::array();
@@ -7227,6 +7245,8 @@
 +        json entry;
 +        entry["name"] = view->zones[i].name;
 +        writeZone(view->zones[i], *view->data[i], entry);
++        if (view->data[i] == view->silent)
++          entry["erra_empty"] = true;
 +        zones.push_back(std::move(entry));
 +      }
 +      data["zones"] = std::move(zones);
@@ -7270,7 +7290,8 @@
 +      readPcm(entry, pcm);
 +
 +      next->zones.push_back(zone);
-+      next->data.push_back(make_zone(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
++      next->data.push_back(isEmptySlot(entry) ? next->silent :
++                           make_zone(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
 +    }
 +
 +    publishBank(std::move(next), 0, true);
@@ -7372,6 +7393,12 @@
 +    setZoneGain(0, geometry.gain);
 +    setZoneOffsets(0, geometry.fine_tune_cents, geometry.pan_offset);
 +    setEdit(geometry.edit);
++    if (isEmptySlot(data)) {
++      // The top-level name labels the bank, not necessarily its only row.
++      if (data.count("erra_empty_name") && data.at("erra_empty_name").is_string())
++        setZoneName(0, data.at("erra_empty_name").get<std::string>());
++      return;  // The fresh bank already owns its shared silent slot.
++    }
 +
 +    if (pcm.right != nullptr)
 +      loadSample(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate);
@@ -7381,7 +7408,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +1086,127 @@
+@@ -358,42 +1113,127 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -7519,7 +7546,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1225,26 @@
+@@ -412,23 +1252,26 @@
      else
        bounce_mask_ = 0;
  
@@ -7560,7 +7587,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1254,19 @@
+@@ -438,14 +1281,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -7583,7 +7610,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1276,13 @@
+@@ -455,8 +1303,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -7598,7 +7625,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1290,38 @@
+@@ -464,19 +1317,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -7640,7 +7667,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,16 +1335,23 @@
+@@ -490,16 +1362,23 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);

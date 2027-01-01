@@ -6,7 +6,7 @@
 > **规则**：版本和发布渠道按下方日期核对，其他功能以对应章节的核对日期为准，
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
-> **2027-01-01** Windows 公开版为 **v0.4.30**，当前开发版为 **v0.4.30**。
+> **2027-01-01** Windows 公开版为 **v0.4.30**，当前开发版为 **v0.4.31**。
 > 同版本实验渠道为 [macOS Beta 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) 和 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1)，构建和验收各自独立。
 > 分平台更新日志 · [Windows](https://errasynth.pages.dev/zh/changelog/#windows) · [macOS](https://errasynth.pages.dev/zh/changelog/#macos) · [Linux](https://errasynth.pages.dev/zh/changelog/#linux)
 > Windows 乐器支持在 ROLL 中将 DEMO 复制到 PROJECT。兼容乐句可选择保留调制轮（CC1）或仅复制音符。确认后替换音符、循环、摇摆和轮控。PROJECT 使用自己的速度，音符按 1/96 拍取整，轮控点保持原拍位。Save preset + MIDI… 将新示范存入预设副本，普通 SAVE 保留原示范。
@@ -40,7 +40,7 @@
 | 项 | 值 | 备注 |
 |---|---|---|
 | 产品名 | ErraSynth | 厂商名 `Erraticer`（插件里显示的作者名） |
-| 版本 | 开发版 **0.4.30** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
+| 版本 | 开发版 **0.4.31** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
 | 平台 | Windows 10 / 11 x64 正式版、macOS 13 及以上实验版、Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
