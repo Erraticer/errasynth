@@ -9227,7 +9227,7 @@ void ErraSynthEditor::refreshWindowSkin()
     const auto family = osui::uifont::currentId();
     if (drawnFamily != family)
     {
-        const auto& old = osui::uifont::detail::storage()[osui::uifont::indexOf (drawnFamily)];
+        const auto& old = osui::uifont::detail::faces (osui::uifont::indexOf (drawnFamily));
         refreshFamilyLabels (*this, old);
         for (int i = 0; i < tabs_.getNumTabs(); ++i)
             if (auto* page = tabs_.getTabContentComponent (i))

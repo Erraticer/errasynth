@@ -150,7 +150,8 @@ def probe_diagnostics(work):
         print('Mac probe', key, 'checks', sum(x.startswith('PASS ') for x in rows),
               'rows', len(valid), 'last', *(valid[-1] if valid else ['none']), flush=True)
         for keyword in ('SIGABRT', 'SIGSEGV', 'uncaught exception', 'Assertion failed', 'libc++abi',
-                        'bad_alloc', 'bad_cast', 'NSInvalidArgumentException', 'EXC_BAD_ACCESS'):
+                        'bad_alloc', 'bad_cast', 'NSInvalidArgumentException', 'EXC_BAD_ACCESS',
+                        'mutex lock failed', 'std::system_error', 'Invalid argument', 'std::__1::system_error'):
             if any(keyword in x for x in rows):
                 print('Mac probe', key, keyword, flush=True)
 

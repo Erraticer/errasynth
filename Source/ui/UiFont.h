@@ -231,7 +231,9 @@ namespace osui::uifont
         inline void load (std::size_t index)
         {
             const auto& fam = families()[index];
-            auto&       out = storage()[index];
+            // On macOS JUCE unregisters each face on destruction. Construct
+            // its CoreText registry before our static cache so it outlives it.
+            Faces out;
 
             out.regular = juce::Typeface::createSystemTypefaceFor (fam.regular, (size_t) fam.regularSize);
             out.bold    = juce::Typeface::createSystemTypefaceFor (fam.bold,    (size_t) fam.boldSize);
@@ -240,15 +242,15 @@ namespace osui::uifont
             // upem and a vertical metric, so asking twice would only add a way
             // for the two halves of one font to disagree.
             out.scale = kReferenceHeightToPoints / heightToPointsOf (out.regular);
+            storage()[index] = out;
         }
 
         // std::call_once rather than a magic static: JUCE itself works around
         // thread-safety in MSVC's function-local statics (juce_Font.cpp:453),
         // and a font can be asked for from the message thread and from whatever
         // thread happens to render first.
-        inline const Faces& faces()
+        inline const Faces& faces (std::size_t index = indexOf (current().id))
         {
-            const auto index = indexOf (current().id);
             std::call_once (flags()[index], load, index);
             return storage()[index];
         }
