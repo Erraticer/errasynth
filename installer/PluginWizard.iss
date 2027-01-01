@@ -434,16 +434,40 @@ begin
 #endif
 end;
 
+#ifdef NoVst2
+// Install mode describes the program location, not the identity of the
+// original user. Never infer which account approved elevation.
+function PersonalTaskAdvice: String;
+begin
+  Result := '';
+  if not IsAdminInstallMode then Exit;
+#ifdef HasBridge
+#ifdef SessionsDir
+  if WizardIsTaskSelected('sessions') then
+    Result := Result + CustomMessage('SessionsAccount') + #13#10;
+#endif
+  if WizardIsTaskSelected('agentskill') then
+    Result := Result + CustomMessage('SkillAccount') + #13#10;
+#endif
+  Result := Result + CustomMessage('SkinAccount') + #13#10;
+end;
+#endif
+
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo,
   MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
   Result := Vst3Advice() + Locations() + NewLine + MemoDirInfo + NewLine + MemoTasksInfo;
-#ifdef NoVst2
-  if ExistingInstall then Result := CustomMessage('UpdateInPlace') + NewLine + Result;
-  Result := Result + NewLine + CustomMessage('LegacyNotice');
-#endif
   if ExistingInstall then
     Result := CustomMessage('KeepOld') + NewLine + Result;
+#ifdef NoVst2
+  // A previous uninstall key alone cannot establish an in-place upgrade.
+  Result := CustomMessage('UpdateInPlace') + NewLine + Result;
+  if IsAdminInstallMode then
+    Result := CustomMessage('ScopeAll') + NewLine + Result
+  else
+    Result := CustomMessage('ScopeCurrent') + NewLine + Result;
+  Result := Result + NewLine + PersonalTaskAdvice() + CustomMessage('LegacyNotice');
+#endif
 end;
 
 procedure OpenVst3Folder(Sender: TObject);
