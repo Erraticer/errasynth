@@ -394,6 +394,9 @@ public:
                     if (! read.isLocked()) return Start::retry;
                     if (*ticket != generation.load()) return Start::cancelled;
                     if (p.isSuspended() || ! p.audioPrepared()) return Start::retry;
+                    // The waiting ticket already exists. A busy callback will
+                    // retry above without losing the user's DEMO click.
+                    p.releaseProjectKeys();
                     if (performance.userTail()) return fail ("Let the current sound finish before preview.");
                     sizes = Access::sizes (*p.engine().getEngine());
                 }

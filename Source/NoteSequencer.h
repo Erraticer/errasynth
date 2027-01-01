@@ -291,6 +291,10 @@ namespace errasynth
         // stop button: without it, clearing the pattern while it plays would
         // leave the notes that were already sounding to ring out their own
         // lengths, which reads as "clear did not work".
+        // Called at a new playback boundary, after releasing the old keys.
+        // A pending stop for the previous phrase must not eat tick zero.
+        void beginProjectPreview() noexcept { allOffRequested_.store (false, std::memory_order_release); }
+
         void requestAllNotesOff() noexcept
         {
             allOffRequested_.store (true, std::memory_order_release);
@@ -306,7 +310,7 @@ namespace errasynth
                       int numSamples,
                       double ppq0, double ppq1,
                       bool playing, unsigned wheelRevision = 0,
-                      bool touching = false, bool busy = false) noexcept
+                      bool touching = false, bool busy = false, bool preview = false) noexcept
         {
             if (numSamples <= 0)
                 return;
@@ -319,7 +323,7 @@ namespace errasynth
             {
                 wheel.reset();
                 if (wasPlaying_ || pendingCount_ > 0)
-                    allNotesOff (midi, 0);
+                    allNotesOff (midi, 0, ! preview);
                 pendingCount_ = 0;
                 wasPlaying_   = false;
                 lastPpq_      = ppq0;
@@ -343,7 +347,7 @@ namespace errasynth
                 // transport rolled over an empty pattern. The keyboard's notes
                 // are not this scheduler's to stop.
                 if (wasPlaying_ || pendingCount_ > 0)
-                    allNotesOff (midi, 0);
+                    allNotesOff (midi, 0, ! preview);
                 pendingCount_ = 0;
                 wasPlaying_   = false;
                 lastPpq_      = ppq1;
@@ -379,7 +383,7 @@ namespace errasynth
 
             if (jumped)
             {
-                allNotesOff (midi, 0);
+                allNotesOff (midi, 0, ! preview);
                 pendingCount_ = 0;
             }
 
@@ -420,22 +424,78 @@ namespace errasynth
             for (long long rep = repFirst; rep <= repLast; ++rep)
             {
                 const double base = (double) rep * patLen;
-                for (int i = 0; i < pat->count; ++i)
+                auto attack = [&] (const Note& note, double start, double end)
                 {
-                    const Note&  n     = pat->notes[i];
-                    const double start = base + pat->noteStartPpq (n);
-                    if (aligned ? (start <= first || start > last) : (start < ppq0 || start >= ppq1))
-                        continue;                      // not this block
-
                     for (int k = 0; k < pendingCount_; ++k)
-                        if (pending_[k].pitch == n.pitch && pending_[k].endPpq <= start)
+                        if (pending_[k].pitch == note.pitch && pending_[k].endPpq <= start)
                         {
                             release (k);
                             break;
                         }
-                    const int on = sampleAt (start);
-                    midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), on);
-                    pushPending (n.pitch, base + pat->noteEndPpq (n));
+                    midi.addEvent (juce::MidiMessage::noteOn (1, note.pitch, note.velocity), sampleAt (start));
+                    pushPending (note.pitch, end);
+                };
+
+                // Locating inside a sustained chord and rolling across a
+                // swung, simultaneous group must choose the same notes, in
+                // the same order (including with polyphony set to one).
+                auto chord = [&] (int from, int to, double at)
+                {
+                    const Note* chosen[128] {};
+                    double ends[128];
+                    for (int j = from; j < to; ++j)
+                    {
+                        const Note& n = pat->notes[j];
+                        const double end = base + pat->noteEndPpq (n);
+                        if (n.pitch < 0 || n.pitch >= 128 || end <= at) continue;
+                        auto& prev = chosen[n.pitch];
+                        // Published order includes swing. A later attack wins,
+                        // but never shortens an earlier, overlapping sustain.
+                        ends[n.pitch] = prev ? std::max (ends[n.pitch], end) : end;
+                        if (! prev || pat->noteStartTicks (n) != pat->noteStartTicks (*prev)
+                            || n.start > prev->start)
+                            prev = &n;
+                    }
+                    for (int j = from; j < to; ++j)
+                    {
+                        // Order comes from the first occurrence at the chosen
+                        // attack, even if a tied shorter note has ended.
+                        const auto& n = pat->notes[j];
+                        if (n.pitch < 0 || n.pitch >= 128) continue;
+                        auto& voice = chosen[n.pitch];
+                        if (voice && pat->noteStartTicks (n) == pat->noteStartTicks (*voice))
+                        {
+                            attack (*voice, at, ends[n.pitch]);
+                            voice = nullptr;
+                        }
+                    }
+                };
+
+                int i = 0;
+                if (preview && jumped && rep == repFirst && ppq0 > base)
+                {
+                    const double boundary = ppq0 + (aligned ? slack : 0.);
+                    while (i < pat->count && base + pat->noteStartPpq (pat->notes[i]) <= boundary)
+                        ++i;
+                    chord (0, i, ppq0);
+                }
+                while (i < pat->count)
+                {
+                    const int from = i;
+                    const Note& n = pat->notes[i++];
+                    const double start = base + pat->noteStartPpq (n);
+                    if (aligned ? start > last : start >= ppq1) break;
+                    if (aligned ? start <= first : start < ppq0) continue;
+
+                    if (preview && pat->swingTicks() && i < pat->count)
+                    {
+                        const int tick = pat->noteStartTicks (n);
+                        while (i < pat->count && pat->noteStartTicks (pat->notes[i]) == tick) ++i;
+                    }
+                    if (i > from + 1)
+                        chord (from, i, start);
+                    else
+                        attack (n, start, base + pat->noteEndPpq (n));
                 }
             }
 
@@ -523,14 +583,13 @@ namespace errasynth
             ++pendingCount_;
         }
 
-        void allNotesOff (juce::MidiBuffer& midi, int sample) noexcept
+        void allNotesOff (juce::MidiBuffer& midi, int sample, bool includeChannel) noexcept
         {
-            // Explicit note-offs for what we know is on, then the channel-wide
-            // all-notes-off as a belt-and-braces: if the two ever disagree, the
-            // engine still stops, which is the outcome that matters.
+            // Preview owns only its own notes. The legacy transport also
+            // sends its historic channel-wide cleanup on seeks and stops.
             for (int i = 0; i < pendingCount_; ++i)
                 midi.addEvent (juce::MidiMessage::noteOff (1, pending_[i].pitch), sample);
-            midi.addEvent (juce::MidiMessage::allNotesOff (1), sample);
+            if (includeChannel) midi.addEvent (juce::MidiMessage::allNotesOff (1), sample);
         }
 
         // Shared: the two snapshots and the slot pointer.

@@ -2764,9 +2764,12 @@ namespace osui
         if (names.size() > 1 && current != ostheme::kStockSkinName)
             names.removeString (ostheme::kStockSkinName);
 
+        // Only one tick, even if a case-sensitive folder contains two variants.
+        int active = names.indexOf (current);
+        if (active < 0) active = names.indexOf (current, true);
         juce::PopupMenu menu;
         for (int i = 0; i < names.size(); ++i)
-            menu.addItem (i + 1, names[(size_t) i], true, names[(size_t) i] == current);
+            menu.addItem (i + 1, names[(size_t) i], true, i == active);
 
         // Two entries that are not skins, under a separator rather than mixed
         // into the list: one is a skin and the other is where skins come from,
@@ -7489,6 +7492,8 @@ ErraSynthEditor::~ErraSynthEditor()
 {
     ERRA_TRACE ("~ErraSynthEditor enter");
     const auto* owner = proc_.getActiveEditor();
+    if (owner == this || ! owner)
+        proc_.dismissProjectPreview();
     if (owner == this || (! owner && bar_.demoTransport()->requestedHere()))
         bar_.demoTransport()->stop();
     stopTimer();
@@ -8428,6 +8433,11 @@ bool ErraSynthEditor::keyPressed (const juce::KeyPress& key)
             return false;
         for (auto* c = juce::Component::getCurrentlyFocusedComponent(); c; c = c->getParentComponent())
             if (dynamic_cast<juce::TextEditor*> (c)) return false;
+        if (proc_.projectPreviewActive())
+        {
+            proc_.stopProjectPreview();
+            return true;
+        }
        #if JUCE_WINDOWS
         const auto cancelled = bar_.cancelPendingStep();
         if (! proc_.demoPreviewActive()) return cancelled;
@@ -9772,10 +9782,15 @@ void ErraSynthEditor::fileDragExit (const juce::StringArray&)
     repaint();
 }
 
-void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
+void ErraSynthEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
     draggingOver_ = false;
     repaint();
+
+    // A take view declines audio drops, so JUCE can deliver them here instead.
+    // Keep the editor-wide SAMPLE shortcut out of REC, including its empty area.
+    const bool onRecorder = recPage_ != nullptr && recPage_->isShowing()
+        && recPage_->getLocalBounds().contains (recPage_->getLocalPoint (this, juce::Point<int> (x, y)));
 
     for (const auto& f : files)
     {
@@ -9791,6 +9806,12 @@ void ErraSynthEditor::filesDropped (const juce::StringArray& files, int, int)
         // hold in their head.
         if (erraIsAudioFile (f))
         {
+            if (onRecorder)
+            {
+                recPage_->audioDropRefused();
+                continue;
+            }
+
             const juce::File file (f);
             auto* sample = proc_.engine().getSample();
             proc_.loadSampleFile (file, file.getFileNameWithoutExtension(),

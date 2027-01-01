@@ -1,14 +1,14 @@
-name: macOS native Bridge preview
+name: macOS native ROLL and Mist checks
 "on":
   push:
-    branches: [ci/macos-0430-bridge]
+    branches: [ci/macos-0431-roll]
 permissions: {}
 jobs:
   native:
     if: >-
       github.repository == 'Erraticer/errasynth' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/ci/macos-0430-bridge' &&
+      github.ref == 'refs/heads/ci/macos-0431-roll' &&
       github.event.forced == false && github.event.deleted == false
     strategy:
       fail-fast: false
@@ -46,14 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH" --output "$RUNNER_TEMP/export-$EXPECTED_ARCH"
-      - name: Keep only verified candidates and corresponding sources for one day
-        if: success()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ErraSynth-0.4.30-macOS-${{ matrix.arch }}-experiment
-          path: ${{ runner.temp }}/export-${{ matrix.arch }}/
-          if-no-files-found: error
-          retention-days: 1
-          include-hidden-files: false
-          compression-level: 0
+          c++ -std=c++17 tools/piano_roll_timeline_test.cpp -o "$RUNNER_TEMP/roll-test"
+          "$RUNNER_TEMP/roll-test"
+          python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH"
+          echo "PASS native Mist, ROLL and PROJECT for $EXPECTED_ARCH" >> "$GITHUB_STEP_SUMMARY"

@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // Named rather than reached for, for the same reason RecordingPage.h names it:
@@ -116,9 +117,7 @@ namespace osui
         static constexpr int kRowH   = 14;   // the default row height: one semitone
         static constexpr int kMinRowH = 8;
         static constexpr int kMaxRowH = 40;
-        static constexpr int kMinCellW = 8;    // the narrowest one step may be drawn
-        static constexpr int kMaxCellW = 96;
-        static constexpr int kKeysW  = 46;   // the piano gutter on the left
+        static constexpr int kKeysW  = roll::Timeline::keys;
         static constexpr int kBarH   = 40;
         static constexpr int kRulerH = 20;   // the bar/beat strip above the grid
         static constexpr int kChipW  = 64;
@@ -173,19 +172,6 @@ namespace osui
                 repaint();
             }
 
-            // How wide one step is drawn. Derived from the width the page has
-            // rather than fixed, so the grid fills the editor instead of leaving
-            // its right half empty - until the user zooms, after which the page
-            // stops deriving it (zoomCellWidth) and this only clamps.
-            void setCellWidth (int w)
-            {
-                w = juce::jlimit (kMinCellW, kMaxCellW, w);
-                if (w == cellW_)
-                    return;
-                cellW_ = w;
-                refresh();
-            }
-
             void setRowHeight (int h)
             {
                 h = juce::jlimit (kMinRowH, kMaxRowH, h);
@@ -195,7 +181,6 @@ namespace osui
                 refresh();
             }
 
-            int cellWidth() const noexcept { return cellW_; }
             int rowHeight() const noexcept { return rowH_; }
 
             // A note's box, for the page: the inspector anchors itself on it.
@@ -225,15 +210,12 @@ namespace osui
             //  only rounding in the file is the snap, and the user owns that.
             double tickAtX (int x) const noexcept
             {
-                return (double) (x - kKeysW)
-                     * (double) errasynth::NotePattern::kTicksPerStep
-                     / (double) juce::jmax (1, cellW_);
+                return owner_.timeline_.tickAtX (x);
             }
 
             int xForTick (double t) const noexcept
             {
-                return kKeysW + juce::roundToInt (t * (double) cellW_
-                            / (double) errasynth::NotePattern::kTicksPerStep);
+                return owner_.timeline_.xForTick (t);
             }
 
             int pitchAtY (int y) const noexcept
@@ -252,9 +234,12 @@ namespace osui
             // snapped to, which is the one thing the grid is for.
             juce::Rectangle<int> noteRect (const errasynth::Note& n) const
             {
-                const int x = xForTick ((double) n.start);
-                const int w = juce::jmax (3, xForTick ((double) n.start
-                                                       + (double) juce::jmax (1, n.length)) - x);
+                // Keep a subpixel attack at the very end visible inside the grid.
+                const auto& timeline = owner_.timeline_;
+                const int x = n.start >= timeline.ticks() ? timeline.fullWidth()
+                    : juce::jmin (timeline.fullWidth() - 1, xForTick (n.start));
+                const int end = juce::jmin (timeline.ticks(), n.start + juce::jmax (1, n.length));
+                const int w = juce::jmax (1, xForTick (end) - x);
                 return { x, yForPitch (n.pitch), w, juce::jmax (4, rowH_ - 1) };
             }
 
@@ -270,8 +255,16 @@ namespace osui
             juce::Rectangle<int> hitRect (const errasynth::Note& n) const
             {
                 const auto r = noteRect (n);
+                // A 12px pad could erase a dozen neighbours in an overview.
+                if (owner_.timeline_.stepWidth() < 8.0) return r;
                 const int grown = juce::jmax (0, 12 - r.getWidth());
                 return r.expanded (grown / 2 + 2, 0);
+            }
+
+            int resizeGrip (int width) const noexcept
+            {
+                const int wanted = juce::jlimit (5, 24, int (owner_.timeline_.stepWidth() / 4));
+                return width >= 2 * wanted ? juce::jmin (wanted, width / 3) : 0;
             }
 
             // The note under a point, searching from the top of the list down:
@@ -283,10 +276,19 @@ namespace osui
                 if (p.x < kKeysW)
                     return -1;
                 const auto& pat = proc_.notePattern();
+                int nearest = -1, distance = 0;
                 for (int i = pat.count - 1; i >= 0; --i)
-                    if (hitRect (pat.notes[i]).contains (p))
-                        return i;
-                return -1;
+                {
+                    const auto& n = pat.notes[i];
+                    if (! hitRect (n).contains (p)) continue;
+                    // At overview scale, a neighbour's padding can cover
+                    // the whole note. Prefer a real hit to padded targets.
+                    const auto r = noteRect (n);
+                    const int d = juce::jmax (0, r.getX() - p.x, p.x - r.getRight() + 1);
+                    if (d == 0) return i;
+                    if (nearest < 0 || d < distance) { nearest = i; distance = d; }
+                }
+                return nearest;
             }
 
             // ---- snapping -----------------------------------------------------
@@ -302,11 +304,12 @@ namespace osui
                 return div == 0 ? 1 : errasynth::NotePattern::kTicksPerStep / div;
             }
 
-            int snapTick (double t) const
+            int snapTick (double t, int q, bool endPoint = false) const
             {
-                const int q = snapUnit();
-                return juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1,
-                                     juce::roundToInt (t / (double) q) * q);
+                // An onset rounded to the loop end disappears on reload.
+                // A sustain is allowed to reach or cross that boundary.
+                const int limit = endPoint ? errasynth::NotePattern::kMaxTicks : owner_.timeline_.ticks() - 1;
+                return juce::jlimit (0, limit / q, juce::roundToInt (t / q)) * q;
             }
 
             // Pitch snapping only happens with the scale-snap switch on, and
@@ -473,7 +476,6 @@ namespace osui
             // the pan is absolute rather than a sum of deltas that drift.
             juce::Point<int> panFrom_, panView_;
 
-            int  cellW_ = 24;
             int  rowH_  = kRowH;
 
             // Play a pitch the way the port's `note` command does - through the
@@ -493,13 +495,9 @@ namespace osui
             //  FL: "hold Alt to temporarily set snap to none". The one modifier
             //  the tick model exists to honour - with it, a note lands exactly
             //  where the pointer was, which no step grid could express.
-            int snapFor (const juce::MouseEvent& e) const
+            int snapFor (const juce::MouseEvent& e, bool endPoint = false) const
             {
-                const double t = tickAtX (e.x);
-                if (e.mods.isAltDown())
-                    return juce::jlimit (0, errasynth::NotePattern::kMaxTicks - 1,
-                                         juce::roundToInt (t));
-                return snapTick (t);
+                return snapTick (tickAtX (e.x), e.mods.isAltDown() ? 1 : snapUnit(), endPoint);
             }
 
             // ---- the placement blip ---------------------------------------------
@@ -587,7 +585,7 @@ namespace osui
                 const juce::Colour ink = findColour (juce::TextButton::textColourOffId);
                 const juce::String text = getButtonText();
 
-                if (text.isEmpty())
+                if (text.isEmpty() || getWidth() <= 34)
                 {
                     roll::paintGlyph (g, glyph_, r.toFloat(), ink);
                     return;
@@ -597,12 +595,58 @@ namespace osui
 
                 g.setColour (ink);
                 g.setFont (osui::valueFont (11.0f));
-                g.drawText (text, r.withTrimmedRight (5),
-                            juce::Justification::centredLeft, false);
+                g.drawFittedText (text, r.withTrimmedRight (5),
+                                  juce::Justification::centredLeft, 1, .8f);
             }
 
         private:
             roll::Glyph glyph_ = roll::Glyph::none;
+        };
+
+        class ProjectPlay final : public juce::Button
+        {
+        public:
+            ProjectPlay() : juce::Button ("Play PROJECT") {}
+
+            // A host takeover between mouse-down and mouse-up must never
+            // turn a click on STOP into a new PLAY request.
+            void mouseDown (const juce::MouseEvent& e) override
+            {
+                playOnPress_ = ! getToggleState();
+                juce::Button::mouseDown (e);
+            }
+            void mouseUp (const juce::MouseEvent& e) override
+            {
+                juce::Button::mouseUp (e);
+                playOnPress_.reset();
+            }
+            bool wantsPlay() const { return playOnPress_.value_or (! getToggleState()); }
+
+            void paintButton (juce::Graphics& g, bool over, bool down) override
+            {
+                ostheme::SectionScope scope (*this);
+                const bool stop = getToggleState();
+                auto face = juce::Colour (stop ? kDanger : kAccentOsc.base);
+                if (! isEnabled()) face = kHeadingBg;
+                else if (down) face = face.darker (.14f);
+                else if (over) face = face.brighter (.09f);
+                g.setColour (face);
+                g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0, 1), 4.f);
+                g.setColour (ostheme::inkOn (face, juce::Colours::white));
+                const float y = getHeight() * .5f;
+                if (stop) g.fillRect (12.f, y - 4.f, 8.f, 8.f);
+                else
+                {
+                    juce::Path triangle;
+                    triangle.addTriangle (12.f, y - 5.f, 12.f, y + 5.f, 21.f, y);
+                    g.fillPath (triangle);
+                }
+                g.setFont (valueFont (12.f));
+                g.drawText (stop ? "STOP" : "PLAY", getLocalBounds().withTrimmedLeft (27),
+                            juce::Justification::centredLeft, false);
+            }
+        private:
+            std::optional<bool> playOnPress_;
         };
 
         // ---- a scroll-and-zoom bar --------------------------------------------
@@ -746,11 +790,8 @@ namespace osui
 
             void mouseUp (const juce::MouseEvent&) override
             {
-                if (grab_ == Grab::Low || grab_ == Grab::High)
-                {
-                    if (vertical_) owner_.commitRowHeight();
-                    else           owner_.commitCellWidth();
-                }
+                if (vertical_ && (grab_ == Grab::Low || grab_ == Grab::High))
+                    owner_.commitRowHeight();
                 grab_ = Grab::None;
                 repaint();
             }
@@ -824,7 +865,7 @@ namespace osui
                 // With nothing to scroll there is no middle to grab, so the whole
                 // bar is the zoom - and that is the state the roll starts in.
                 if (fits())
-                    return Grab::Low;
+                    return p.x < thumb.getCentreX() ? Grab::Low : Grab::High;
 
                 if (! thumb.contains (p))
                     return Grab::Track;
@@ -867,12 +908,13 @@ namespace osui
                 geometry (track, thumb);
 
                 const int span = juce::jmax (1, vertical_ ? track.getHeight() : track.getWidth());
-                const int p    = (vertical_ ? e.y - track.getY() : e.x - track.getX());
-                const double f = juce::jlimit (0.0, 1.0, (double) p / (double) span);
+                const int delta = vertical_ ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX();
+                const double f = (grab_ == Grab::High ? startHighF_ : startLowF_) + double (delta) / span;
 
                 // The other end stays put: dragging the right end pulls the right
                 // end, not the whole window.
-                const double kMinVisF = 0.05;
+                const double kMinVisF = vertical_ ? 0.05
+                    : double (owner_.viewport_.getViewWidth()) / owner_.timeline_.maxFullWidth();
                 double low  = startLowF_;
                 double high = startHighF_;
 
@@ -902,22 +944,10 @@ namespace osui
                 }
                 else
                 {
-                    const int steps = juce::jmax (1, owner_.proc_.notePattern().clampedLength()
-                                                     / errasynth::NotePattern::kTicksPerStep);
                     const int visW  = juce::jmax (1, owner_.viewport_.getViewWidth());
-
-                    // What the whole content has to measure for this fraction to be
-                    // the visible one, then the step width that produces it.
-                    const double wantW = (double) visW / visF;
-                    const int newW = juce::jlimit (kMinCellW, kMaxCellW,
-                                                   juce::roundToInt ((wantW - (double) kKeysW) / (double) steps));
-
-                    owner_.manualCellW_ = newW;
-                    owner_.grid_->setCellWidth (newW);
-                    owner_.refreshRuler();
-
-                    const double realW = (double) kKeysW + (double) steps * (double) newW;
-                    owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
+                    owner_.timeline_.zoomToWidth (juce::roundToInt (visW / visF));
+                    owner_.applyCellWidth();
+                    owner_.viewport_.setViewPosition (juce::roundToInt (low * owner_.timeline_.fullWidth()),
                                                       owner_.viewport_.getViewPosition().y);
                 }
 
@@ -930,28 +960,13 @@ namespace osui
                 juce::Rectangle<int> track, thumb;
                 geometry (track, thumb);
 
-                const int span = juce::jmax (1, vertical_ ? track.getHeight() : track.getWidth());
-                const double dF = (double) (vertical_ ? e.getDistanceFromDragStartY()
-                                                      : e.getDistanceFromDragStartX()) / (double) span;
-
-                const double visF = juce::jmax (0.05, startHighF_ - startLowF_);
-                const double low  = juce::jlimit (0.0, juce::jmax (0.0, 1.0 - visF), startLowF_ + dF);
-
-                if (vertical_)
-                {
-                    const int rows = kHighestPitch - kLowestPitch + 1;
-                    const double realH = (double) rows * (double) juce::jmax (1, owner_.grid_->rowHeight());
-                    owner_.viewport_.setViewPosition (owner_.viewport_.getViewPosition().x,
-                                                      juce::roundToInt (low * realH));
-                }
-                else
-                {
-                    const double realW = (double) juce::jmax (1, owner_.grid_->getWidth());
-                    owner_.viewport_.setViewPosition (juce::jmax (0, juce::roundToInt (low * realW)),
-                                                      owner_.viewport_.getViewPosition().y);
-                }
-
-                refresh();
+                const int travel = vertical_ ? track.getHeight() - thumb.getHeight()
+                                             : track.getWidth() - thumb.getWidth();
+                const int delta = vertical_ ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX();
+                // The thumb has a minimum pixel size even when < 5% is visible.
+                const double range = 1.0 - (startHighF_ - startLowF_);
+                if (range > 0.0 && travel > 0)
+                    scrollToFraction (startLowF_ / range + double (delta) / travel);
             }
 
             PianoRollPage& owner_;
@@ -1134,11 +1149,38 @@ namespace osui
         void setSwing (float amount);
         void clearPattern();
         void updateButtons();
+        void setProjectRunning (bool play);
+        void updateProjectPlay();
+        bool projectRolling() const
+        {
+            return proc_.projectPreviewActive() || (proc_.legacyPatternMix() && proc_.transportPlaying());
+        }
         juce::String projectSource() const
         {
-            juce::String label = proc_.legacyPatternMix() ? "LEGACY MIX" : proc_.hostClockAvailable() ? "HOST ONLY" : "";
+            const bool preview = proc_.projectPreviewActive();
+            juce::String label = preview ? "PREVIEW" : proc_.legacyPatternMix() ? "LEGACY MIX"
+                                        : proc_.hostClockAvailable() ? "HOST ONLY" : "";
             if (const int n = proc_.notePattern().wheel.count)
             {
+                if (preview)
+                {
+                    // Preserve the active source first. Collapse the lane
+                    // details to fit the actual font and available space.
+                    const auto fits = [this] (const juce::String& text)
+                    {
+                        return juce::GlyphArrangement::getStringWidthInt (readout_.getFont(), text)
+                            <= readout_.getWidth() - readout_.getBorderSize().getLeftAndRight();
+                    };
+                    const auto lane = label + " CC1";
+                    const auto points = lane + " " + juce::String (n);
+                    if (proc_.projectWheelManual())
+                    {
+                        if (fits (points + " (manual)")) return points + " (manual)";
+                        if (fits (lane + " manual")) return lane + " manual";
+                    }
+                    if (fits (points)) return points;
+                    return fits (lane) ? lane : label;
+                }
                 label << (label.isEmpty() ? "CC1 " : "  CC1 ") << n;
                 if (proc_.projectWheelManual()) label << " (manual)";
             }
@@ -1207,7 +1249,6 @@ namespace osui
         void setRowHeightAnchored (int h, int anchorY);
         void dragRowHeight (int h);            // from the right grip, anchored at the top
         void commitRowHeight();                // remember it once the drag ends
-        void commitCellWidth();
         void openInspectorFor (const errasynth::NoteId& id);
         void closeInspector();
         void syncInspector();                  // re-read the note the box is on
@@ -1271,6 +1312,7 @@ namespace osui
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RollViewport)
         };
 
+        roll::Timeline timeline_;
         RollViewport   viewport_ { *this };
         std::unique_ptr<Grid> grid_;
         roll::Ruler    ruler_;
@@ -1288,13 +1330,11 @@ namespace osui
         DropMenu      drop_;
         roll::NoteInspector inspector_;
 
-        // The trigger row: six controls, and no transport. A host drives the
-        // pattern's clock whenever one is connected, so a PLAY button in a DAW
-        // is a second, disagreeing transport that can never be clicked - and in
-        // the standalone, where it is the only transport, it lives in MORE
-        // rather than spending a button's width of the bar on something a
-        // session touches once.
-        //
+        // PLAY auditions the project without changing the host's transport
+        // or the stored HOST ONLY / LEGACY MIX routing.
+        ProjectPlay projectPlay_;
+        juce::String playHint_;
+
         // Four of these carry a value and two do not, which is exactly the
         // split: the value ones hold a glyph and their current value, the others
         // a glyph alone. Snap lives on FL's own toolbar too - it is the one
@@ -1336,13 +1376,6 @@ namespace osui
         // Which dropdown is open, so a second click on the same button toggles
         // it closed rather than stacking two panels.
         int   dropOwner_ = -1;
-        // 0 means "derive the step width from the page's width", which is the
-        // behaviour a fresh install opens with. A zoom sets these and the
-        // derivation stands down - session only, since a wheel gesture writes
-        // dozens of values a second and the settings file is not a place for
-        // that. The ruler and the grid agree on them because only one code
-        // path, applyCellWidth, ever hands either number out.
-        int   manualCellW_ = 0;
         int   manualRowH_  = 0;
         // Which note the inspector is on. An identity rather than an index for
         // the same reason the selection is: editing the note may move it.
@@ -1383,10 +1416,9 @@ namespace osui
         // the wheel over the grid did nothing at all.
         viewport_.setScrollBarsShown (false, false, true, true);
 
-        // The sizes the grips last left behind, or 0 for the defaults - the same
-        // "0 means unset" that applyCellWidth() reads.
+        // Row height is a preference. Horizontal zoom belongs to this phrase
+        // and editor only, never to a pixel width saved by another project.
         manualRowH_  = UiSettings::get().rollRowHeight();
-        manualCellW_ = UiSettings::get().rollCellWidth();
 
         // The ruler is the playhead's control: click it and the pattern starts
         // from there. It reports a tick; whether anything comes of it is the
@@ -1473,6 +1505,18 @@ namespace osui
         moreBtn_.setComponentID ("rollMore");
         moreBtn_.setTooltip ("Actions on the whole pattern");
         moreBtn_.onClick = [this] { openDropMenu (4); };
+        projectPlay_.setComponentID ("rollProjectPlay");
+        projectPlay_.setWantsKeyboardFocus (false);
+        projectPlay_.setMouseClickGrabsKeyboardFocus (false);
+        projectPlay_.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        projectPlay_.setTooltip ("Play PROJECT while the host is stopped. Starting the host ends the preview.");
+        projectPlay_.onClick = [this]
+        {
+            if (! isVisible() || ! projectPlay_.isVisible() || ! projectPlay_.isEnabled()
+                || copyPrompt_.isVisible() || savePrompt_.isVisible()) return;
+            setProjectRunning (projectPlay_.wantsPlay());
+        };
+        addAndMakeVisible (projectPlay_);
         addAndMakeVisible (chip_);
         saveProject_.setComponentID ("rollProjectSave");
         saveProject_.setWantsKeyboardFocus (false);
@@ -1523,6 +1567,7 @@ namespace osui
             syncHistory();
             demo_.stopPreview();
             grid_->retireGesture();
+            timeline_.fit();
             const auto before = proc_.notePattern();
             if (before.toString() != target.toString())
             {
@@ -1554,7 +1599,7 @@ namespace osui
         lastRev_ = proc_.notePatternRevision();
         historyRev_ = proc_.patternHistoryRevision();
         undoStack_.push_back (proc_.notePattern());   // the bottom of the undo trail
-        grid_->refresh();
+        applyCellWidth();
         updateButtons();
         updateReadout();
 
@@ -1578,7 +1623,7 @@ namespace osui
         // Remove the editable viewport from hit testing and keyboard focus.
         // Its selection, scroll position and undo stacks remain intact.
         juce::Component* project[] = { &viewport_, &ruler_, &rowBar_, &topBar_, &cornerGrip_,
-            &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_, &chip_, &readout_, &hint_ };
+            &projectPlay_, &gridBtn_, &snapBtn_, &stampBtn_, &scaleBtn_, &set_, &moreBtn_, &chip_, &readout_, &hint_ };
         for (auto* item : project) item->setVisible (! show);
         saveProject_.setVisible (! show);
         demo_.setVisible (show);
@@ -1586,6 +1631,7 @@ namespace osui
         projectTab_.setVisible (demo_.available());
         dress (demoTab_, show);
         dress (projectTab_, ! show);
+        if (! show) updateProjectPlay();
         if (show)
         {
             demo_.poll();
@@ -1604,6 +1650,7 @@ namespace osui
         updateButtons();
         dress (demoTab_, demo_.isVisible());
         dress (projectTab_, ! demo_.isVisible());
+        projectPlay_.repaint();
         saveProject_.repaint();
         savePrompt_.refreshColours();
         copyPrompt_.refreshColours();
@@ -1667,20 +1714,19 @@ namespace osui
             b.removeFromLeft (12);
         }
 
-        // Six controls, left to right: the four setting menus, the sheet, and
-        // the overflow. The transport button is not among them - in a host it
-        // could never be clicked, and off-host it is in the overflow (see the
-        // note on the members).
-        //
-        // Reserve a separate action for a preset copy. MIDI still exports
-        // just the notes. Keep room for the source readout with both tabs.
-        gridBtn_.setBounds  (b.removeFromLeft (134));
+        // Keep PLAY beside PROJECT. At narrow widths collapse menu labels
+        // before losing the source readout, export actions or transport.
+        projectPlay_.setBounds (b.removeFromLeft (72));
+        b.removeFromLeft (osui::metrics::kGapGroup);
+        const int room = b.getWidth();
+        const bool compact = room < 860;
+        gridBtn_.setBounds  (b.removeFromLeft (room < 590 ? 34 : compact ? 108 : 134));
         b.removeFromLeft (osui::metrics::kGapHair);
-        snapBtn_.setBounds  (b.removeFromLeft (80));
+        snapBtn_.setBounds  (b.removeFromLeft (room < 635 ? 34 : compact ? 72 : 80));
         b.removeFromLeft (osui::metrics::kGapHair);
-        stampBtn_.setBounds (b.removeFromLeft (108));
+        stampBtn_.setBounds (b.removeFromLeft (room < 690 ? 34 : compact ? 86 : 108));
         b.removeFromLeft (osui::metrics::kGapHair);
-        scaleBtn_.setBounds (b.removeFromLeft (108));
+        scaleBtn_.setBounds (b.removeFromLeft (room < 755 ? 34 : compact ? 86 : 108));
         b.removeFromLeft (osui::metrics::kGapGroup);
 
         // The two icon-only buttons are square-ish: a glyph alone does not need
@@ -1721,6 +1767,10 @@ namespace osui
             && (! pendingDrag_ || lastRev_ == proc_.notePatternRevision()))) return false;
         historyRev_ = revision;
         pendingDrag_ = false;
+        // Local edits already own their revision. A different history means
+        // a new PROJECT, even when the replacement has the same tick count.
+        timeline_.fit();
+        applyCellWidth();
         closeInspector();
         closeDropMenu();
         grid_->retireGesture();
@@ -1760,7 +1810,6 @@ namespace osui
         lastRev_ = proc_.notePatternRevision();
         syncHistory();
         applyCellWidth();             // a shorter pattern means wider steps
-        grid_->refresh();
         updateButtons();
         updateReadout();
     }
@@ -1829,41 +1878,14 @@ namespace osui
         pushEdit (false, true);
     }
 
-    // The step width is derived, not fixed.
-    //
-    //  A 16-step pattern at a fixed 24px is 384px of grid on a 1060px page: the
-    //  right half of the ROLL tab is empty, and it reads as a half-built page
-    //  rather than as a four-bar loop. Growing the steps to fill the width is
-    //  also the one fix that does not touch a layout constant - the plan's §3.2
-    //  rule, and the reason kMinCellW is a floor rather than kCellW a value.
-    //
-    //  Until the user zooms, that is. A zoom sets manualCellW_ and this stands
-    //  down: a width the user chose loses to nothing, least of all to the very
-    //  resize that happened to follow it.
+    // The hidden native scrollbars take no space. Keep the key gutter outside
+    // the musical span, and use the full viewport even before the grid grows.
     inline void PianoRollPage::applyCellWidth()
     {
-        const auto& pat = proc_.notePattern();
-        const int steps = juce::jmax (1, (pat.clampedLength()
-                            + errasynth::NotePattern::kTicksPerStep - 1)
-                            / errasynth::NotePattern::kTicksPerStep);
-
-        if (manualCellW_ > 0)
-            grid_->setCellWidth (manualCellW_);
-        else
-        {
-            const int avail = juce::jmax (kMinCellW * steps,
-                                          viewport_.getMaximumVisibleWidth() - kKeysW);
-            grid_->setCellWidth (avail / steps);
-        }
-
-        if (manualRowH_ > 0)
-            grid_->setRowHeight (manualRowH_);
-        else
-            grid_->setRowHeight (kRowH);
-
-        refreshRuler();
-        rowBar_.refresh();      // the content just changed size
-        topBar_.refresh();
+        timeline_.layout (viewport_.getMaximumVisibleWidth(), proc_.notePattern().clampedLength());
+        grid_->setRowHeight (manualRowH_ > 0 ? manualRowH_ : kRowH);
+        grid_->refresh();
+        rulerScrolled();
     }
 
     inline void PianoRollPage::Grip::paint (juce::Graphics& g)
@@ -1893,11 +1915,7 @@ namespace osui
     // numbers cannot slide out from under the notes they label.
     inline void PianoRollPage::refreshRuler()
     {
-        ruler_.setMetrics (kKeysW, grid_->cellWidth(),
-                           errasynth::NotePattern::kTicksPerStep,
-                           proc_.notePattern().clampedLength(),
-                           errasynth::NotePattern::kBeatsPerBar,
-                           viewport_.getViewPositionX());
+        ruler_.setMetrics (timeline_, viewport_.getViewPositionX());
     }
 
     // One notch of Ctrl+wheel, anchored on the pointer: the tick under the hand
@@ -1905,18 +1923,10 @@ namespace osui
     // from sliding away under the note being reached for.
     inline void PianoRollPage::zoomCellWidth (int direction, int anchorX)
     {
-        const double tick = (double) (anchorX - kKeysW)
-                          * (double) errasynth::NotePattern::kTicksPerStep
-                          / (double) juce::jmax (1, grid_->cellWidth());
-
-        manualCellW_ = juce::jlimit (kMinCellW, kMaxCellW, grid_->cellWidth() + direction * 2);
-        grid_->setCellWidth (manualCellW_);
-        refreshRuler();
-
-        const int newX = kKeysW + juce::roundToInt (tick * (double) manualCellW_
-                          / (double) errasynth::NotePattern::kTicksPerStep);
-        const juce::Point<int> view = viewport_.getViewPosition();
-        viewport_.setViewPosition (juce::jmax (0, view.x + (newX - anchorX)), view.y);
+        const auto view = viewport_.getViewPosition(); // before JUCE clamps a shrinking grid
+        const int x = timeline_.zoomAt (direction, anchorX, view.x);
+        applyCellWidth();
+        viewport_.setViewPosition (x, view.y);
     }
 
     inline void PianoRollPage::setRowHeightAnchored (int h, int anchorY)
@@ -1946,11 +1956,6 @@ namespace osui
         // Written once, on the way out of the gesture: save() touches a file, and
         // a drag reports every frame.
         UiSettings::get().setRollRowHeight (manualRowH_);
-    }
-
-    inline void PianoRollPage::commitCellWidth()
-    {
-        UiSettings::get().setRollCellWidth (manualCellW_);
     }
 
     // The note inspector. Anchored on the note, clamped to the page, and pushed
@@ -2097,9 +2102,56 @@ namespace osui
         pushEdit();
     }
 
+    inline void PianoRollPage::setProjectRunning (bool play)
+    {
+        if (! play)
+            proc_.stopProjectPreview();
+        else if (! proc_.projectPreviewActive() && ! proc_.projectHostBusy() && proc_.notePattern().count > 0)
+        {
+            // Cancel the shared DEMO request, including any pending retry.
+            // Only an explicit click can start PROJECT. Polling never does.
+            demo_.stopPreview();
+            hint_.setText ({}, juce::dontSendNotification);
+            if (! proc_.startProjectPreview())
+            {
+                const char* reason = proc_.projectHostBusy() ? "Stop host to play"
+                                    : ! proc_.audioPrepared() || proc_.isSuspended() || proc_.isNonRealtime()
+                                        ? "Check live audio" : "Retry after notes fade";
+                hint_.setText (reason, juce::dontSendNotification);
+            }
+        }
+        updateProjectPlay();
+    }
+
+    inline void PianoRollPage::updateProjectPlay()
+    {
+        const bool local = proc_.projectPreviewActive();
+        const bool hostPlaying = proc_.projectHostBusy();
+        const bool empty = proc_.notePattern().count == 0;
+        projectPlay_.setEnabled (local || (! hostPlaying && ! empty));
+        if (projectPlay_.getToggleState() != local)
+        {
+            projectPlay_.setToggleState (local, juce::dontSendNotification);
+            projectPlay_.setName (local ? "Stop PROJECT" : "Play PROJECT");
+            projectPlay_.setTooltip (local ? "Stop PROJECT (Esc)"
+                                          : "Play PROJECT while the host is stopped. Starting the host ends the preview.");
+            baseReadout_ = projectSource();
+            readout_.setText (baseReadout_, juce::dontSendNotification);
+            lastPlayX_ = -1;
+            grid_->repaint();
+        }
+        // Leave feedback from edits, imports and exports alone.
+        const juce::String text = local ? "Playing PROJECT" : hostPlaying ? "Stop host to play"
+                                  : empty ? "Add notes first" : proc_.hostClockAvailable() ? "PLAY to preview" : "";
+        if (hint_.getText().isEmpty() || hint_.getText() == playHint_)
+            hint_.setText (text, juce::dontSendNotification);
+        playHint_ = text;
+    }
+
     inline void PianoRollPage::updateButtons()
     {
         const auto& pat = proc_.notePattern();
+        updateProjectPlay();
 
         dress (set_, settingsOpen());
 
@@ -2198,7 +2250,7 @@ namespace osui
         const int margin = 30;
 
         int nx = vx, ny = vy;
-        const int stepX = juce::jmax (8, grid_->cellWidth() / 2);
+        const int stepX = juce::jlimit (8, 48, int (timeline_.stepWidth() / 2));
         const int stepY = juce::jmax (8, grid_->rowHeight() * 2);
 
         if (p.x - vx < margin)                nx -= stepX;
@@ -2233,15 +2285,14 @@ namespace osui
             pendingDrag_ = false;
             lastRev_ = rev;
             applyCellWidth();      // the port or a project load may have changed the length
-            grid_->refresh();
             updateButtons();
             updateReadout();
             syncInspector();       // the note it is on may have moved or gone
         }
 
         // Only show a moving head and sounding notes when the project plays.
-        if (proc_.hostClockAvailable() && ! proc_.legacyPatternMix()) return;
-        if (proc_.transportPlaying())
+        updateProjectPlay();
+        if (projectRolling())
         {
             const int x = grid_->playheadX();
             if (x != lastPlayX_)
@@ -2257,13 +2308,11 @@ namespace osui
                 followPlayhead (x);
             }
         }
-        else
+        else if (! proc_.hostClockAvailable() || lastPlayX_ >= 0)
         {
-            // Stopped. The head is still on screen - dim - because a locate has
-            // to be visible when the transport is not rolling, so a move here
-            // needs the same repaint the rolling path gets. The last outline
-            // comes off with it, which is what this branch used to do alone.
-            const int x = grid_->playheadX();
+            // Standalone keeps a dim locate line. A stopped host gets no
+            // playhead, even if it is still reporting a moving PPQ.
+            const int x = proc_.hostClockAvailable() ? -1 : grid_->playheadX();
             if (x != lastPlayX_)
             {
                 lastPlayX_ = x;
@@ -2495,13 +2544,10 @@ namespace osui
             items.push_back ({ kMoreClear, "clear the pattern" });
             items.push_back ({ kMoreReset, "reset length and swing" });
 
-            // The transport, off the bar but not gone. With a host connected
-            // there is nothing for it to do - the host's own transport drives the
-            // pattern - and without one it is the *only* way to stop the internal
-            // clock, so it is listed exactly when it means something.
+            // Keep the existing standalone shortcut in MORE.
             if (! proc_.hostClockAvailable())
                 items.push_back ({ kMoreClock,
-                                   juce::String (proc_.internalRunning() ? "stop" : "start")
+                                   juce::String (proc_.projectPreviewActive() ? "stop" : "start")
                                        + " the internal clock" });
         }
 
@@ -2582,8 +2628,8 @@ namespace osui
                 proc_.notePattern().wheel.count = 0;
                 pushEdit();
             }
-            else if (which == 4 && id == kMoreClock)
-                proc_.setInternalRunning (! proc_.internalRunning());
+            else if (which == 4 && id == kMoreClock && ! proc_.hostClockAvailable())
+                setProjectRunning (! proc_.projectPreviewActive());
             else
                 return;               // a heading, or an id this menu never made
 
@@ -2726,11 +2772,7 @@ namespace osui
 
     inline void PianoRollPage::Grid::refresh()
     {
-        const auto& pat = proc_.notePattern();
-        const int steps = juce::jmax (1, (pat.clampedLength()
-                              + errasynth::NotePattern::kTicksPerStep - 1)
-                              / errasynth::NotePattern::kTicksPerStep);
-        const int w = kKeysW + steps * cellW_;
+        const int w = owner_.timeline_.fullWidth();
         const int h = (kHighestPitch - kLowestPitch + 1) * rowH_;
         if (getWidth() != w || getHeight() != h)
             setSize (w, h);
@@ -2785,10 +2827,10 @@ namespace osui
         // one: the position used to come from the engine's free-running clock,
         // so the line swept across a stopped project.)
         {
-            const bool rolling = proc_.transportPlaying();
+            const bool rolling = owner_.projectRolling();
             const bool ourOwnClock = ! proc_.hostClockAvailable();
 
-            if (ourOwnClock || (rolling && proc_.legacyPatternMix()))
+            if (ourOwnClock || rolling)
             {
                 g.setColour (kDanger.withAlpha (rolling ? 0.85f : 0.35f));
                 g.fillRect (playheadX(), 0, rolling ? 2 : 1, getHeight());
@@ -2799,10 +2841,8 @@ namespace osui
     inline void PianoRollPage::Grid::paintGrid (juce::Graphics& g)
     {
         const auto& pat = proc_.notePattern();
-        const int steps = juce::jmax (1, (pat.clampedLength()
-                              + errasynth::NotePattern::kTicksPerStep - 1)
-                              / errasynth::NotePattern::kTicksPerStep);
-        const int gridW = steps * cellW_;
+        const auto& timeline = owner_.timeline_;
+        const int gridW = timeline.width();
         const int rowH  = juce::jmax (1, rowH_);
         const float gain = PianoRollPage::contrastGain();
 
@@ -2911,8 +2951,7 @@ namespace osui
         const int unit = snapUnit();
         if (unit > 0 && unit < errasynth::NotePattern::kTicksPerStep)
         {
-            const double pxPerTick = (double) cellW_
-                                   / (double) errasynth::NotePattern::kTicksPerStep;
+            const double pxPerTick = double (gridW) / timeline.ticks();
             if ((double) unit * pxPerTick >= 4.0)
             {
                 g.setColour (kBody.withAlpha (stepAlpha * 0.5f));
@@ -2920,16 +2959,17 @@ namespace osui
                 {
                     if ((t % errasynth::NotePattern::kTicksPerStep) == 0)
                         continue;                     // a step line is already there
-                    const int x = kKeysW + juce::roundToInt ((double) t * pxPerTick);
+                    const int x = xForTick (t);
                     g.fillRect (x, 0, 1, getHeight());
                 }
             }
         }
 
-        for (int s = 0; s <= steps; ++s)
+        const int stride = timeline.gridTicks();
+        for (int t = 0; t < timeline.ticks(); t += stride)
         {
-            const int x = kKeysW + s * cellW_;
-            const bool beat = (s % errasynth::NotePattern::kStepsPerBeat) == 0;
+            const int x = xForTick (t);
+            const bool beat = (t % errasynth::NotePattern::kPpq) == 0;
             g.setColour (kBody.withAlpha ((twoWeights && beat) ? beatAlpha : stepAlpha));
             g.fillRect (x, 0, 1, getHeight());
         }
@@ -2998,13 +3038,13 @@ namespace osui
 
         // Which note the playhead is inside, while the transport rolls: the same
         // test the ear makes, and one outline is the whole of the feedback.
-        const bool performs = ! proc_.hostClockAvailable() || proc_.legacyPatternMix();
-        const int ph = performs && proc_.transportPlaying() ? playheadX() : -1;
+        const int ph = owner_.projectRolling() ? playheadX() : -1;
 
         for (int i = 0; i < pat.count; ++i)
         {
             const auto& n = pat.notes[i];
-            auto r = noteRect (n).reduced (1, 1).toFloat();
+            const auto box = noteRect (n);
+            auto r = box.reduced (box.getWidth() < 3 ? 0 : 1, 1).toFloat();
 
             if (shadow)
             {
@@ -3167,9 +3207,7 @@ namespace osui
             // resize it - the note could not be moved at all. Below twice the
             // grip the grip gives up: a note that small is resized in the
             // inspector, not through a two-pixel target.
-            const int gripWanted = juce::jmax (5, cellW_ / 4);
-            const bool hasGrip = r.getWidth() >= gripWanted * 2;
-            const int grip = hasGrip ? juce::jmin (gripWanted, r.getWidth() / 3) : 0;
+            const int grip = resizeGrip (r.getWidth());
 
             // Ctrl adds to the selection and starts nothing: a toggle, not a
             // gesture, so the band that follows a Ctrl press adds too.
@@ -3208,8 +3246,8 @@ namespace osui
             }
 
             // The right-hand quarter of a note is its length grip - when the
-            // note is wide enough to have one (see hasGrip above).
-            if (hasGrip && e.x >= r.getRight() - grip)
+            // note is wide enough to have one.
+            if (grip > 0 && e.x >= r.getRight() - grip)
             {
                 // A single note resizes; a selection of them moves, because
                 // resizing a chord by its top note's grip would stretch every
@@ -3349,7 +3387,7 @@ namespace osui
             const int at = pat.indexOf (drawStart_, drawPitch_);
             if (at >= 0)
             {
-                const int len = juce::jmax (1, snapFor (e) - drawStart_);
+                const int len = juce::jmax (1, snapFor (e, true) - drawStart_);
                 pat.setLength (at, len);
                 owner_.dragReadout (&pat.notes[at]);
                 owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
@@ -3394,7 +3432,7 @@ namespace osui
 
         if (drag_ == Drag::resize && dragIndex_ >= 0 && dragIndex_ < pat.count)
         {
-            const int len = juce::jmax (1, snapFor (e) - pat.notes[dragIndex_].start);
+            const int len = juce::jmax (1, snapFor (e, true) - pat.notes[dragIndex_].start);
             pat.setLength (dragIndex_, len);
             owner_.dragReadout (&pat.notes[dragIndex_]);
             owner_.pushEdit (false);   // one undo entry per gesture, filed at mouseUp
@@ -3539,7 +3577,7 @@ namespace osui
         // On empty space, the first press of the double-click has already
         // placed a note (mouseDown ran before this did), so this half only
         // opens the box on it - which reads as one gesture, not two.
-        const int start = snapTick (tickAtX (e.x));
+        const int start = snapFor (e);
         const int pitch = snapPitch (pitchAtY (e.y));
         const int placed = proc_.notePattern().indexOf (start, pitch);
         if (placed >= 0)
@@ -3600,6 +3638,11 @@ namespace osui
 
         if (k.isKeyCode (juce::KeyPress::escapeKey))
         {
+            if (proc_.projectPreviewActive())
+            {
+                owner_.setProjectRunning (false);
+                return true;
+            }
             clearSelection();
             owner_.closeInspector();
             repaint();
@@ -3667,8 +3710,8 @@ namespace osui
                 // promise a resize that a press would refuse to start. A narrow
                 // note has no grip, so it shows the plain cursor.
                 const auto r = noteRect (proc_.notePattern().notes[at]);
-                const int gripWanted = juce::jmax (5, cellW_ / 4);
-                if (r.getWidth() >= gripWanted * 2 && e.x >= r.getRight() - gripWanted)
+                const int grip = resizeGrip (r.getWidth());
+                if (grip > 0 && e.x >= r.getRight() - grip)
                     cursor = juce::MouseCursor::LeftRightResizeCursor;
             }
         }
@@ -3708,7 +3751,8 @@ namespace osui
         if (ghosts_.size() >= kGhostMax)
             ghosts_.erase (ghosts_.begin());
 
-        ghosts_.push_back ({ noteRect (n).reduced (1, 1).toFloat(), 0.0f });
+        const auto box = noteRect (n);
+        ghosts_.push_back ({ box.reduced (box.getWidth() < 3 ? 0 : 1, 1).toFloat(), 0.0f });
 
         if (! isTimerRunning())
             startTimerHz (60);
@@ -3750,31 +3794,21 @@ namespace osui
     // The eraser's sweep. A drag reports its pointer once a frame, and a quick
     // one jumps tens of pixels between frames, so deleting "the note under the
     // pointer" would leave every note it skipped over standing and the stroke
-    // would come out dotted. The segment is walked instead, at three pixels -
-    // under the narrowest hit box hitRect() will ever produce - so nothing
-    // between two samples can be stepped over.
+    // would come out dotted. Intersect pixel centres with each box directly,
+    // including when a long overview has one-pixel notes.
     inline int PianoRollPage::Grid::eraseSwept (juce::Point<int> from, juce::Point<int> to)
     {
         auto& pat = proc_.notePattern();
         std::vector<errasynth::NoteId> hit;
 
-        const int dx = to.x - from.x, dy = to.y - from.y;
-        const int span = (int) std::ceil (std::sqrt ((double) (dx * dx + dy * dy)) / 3.0);
-        const int steps = juce::jmax (1, span);
-
-        for (int s = 0; s <= steps; ++s)
+        const juce::Line<float> stroke (from.toFloat().translated (0.5f, 0.5f),
+                                        to.toFloat().translated (0.5f, 0.5f));
+        for (int i = 0; i < pat.count; ++i)
         {
-            const juce::Point<int> p (from.x + dx * s / steps, from.y + dy * s / steps);
-            for (int i = 0; i < pat.count; ++i)
+            if (hitRect (pat.notes[i]).toFloat().intersects (stroke))
             {
-                const auto id = errasynth::idOf (pat.notes[i]);
-                if (std::find (hit.begin(), hit.end(), id) != hit.end())
-                    continue;
-                if (hitRect (pat.notes[i]).contains (p))
-                {
-                    noteVanished (pat.notes[i]);   // before it stops existing
-                    hit.push_back (id);
-                }
+                noteVanished (pat.notes[i]);   // before it stops existing
+                hit.push_back (errasynth::idOf (pat.notes[i]));
             }
         }
 
@@ -3841,7 +3875,7 @@ namespace osui
             loT = juce::jmin (loT, o.start);   hiT = juce::jmax (hiT, o.start);
             loP = juce::jmin (loP, o.pitch);   hiP = juce::jmax (hiP, o.pitch);
         }
-        dT = juce::jlimit (-loT, errasynth::NotePattern::kMaxTicks - 1 - hiT, dT);
+        dT = juce::jlimit (-loT, juce::jmax (0, owner_.timeline_.ticks() - 1 - hiT), dT);
         dP = juce::jlimit (-loP, 127 - hiP, dP);
 
         // Every frame starts again from the pattern the gesture began with.
@@ -4033,7 +4067,7 @@ namespace osui
     {
         const juce::Point<int> p = getMouseXYRelative();
         if (p.x >= kKeysW && p.y >= 0 && p.y < getHeight())
-            return snapTick (tickAtX (p.x));
+            return snapTick (tickAtX (p.x), snapUnit());
         return 0;
     }
 

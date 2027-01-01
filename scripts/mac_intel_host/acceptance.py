@@ -230,6 +230,8 @@ def validate_report(work, summary, lock, arch):
                        'PASS offline native update channel ' + arch,
                        'PASS POSIX prompt, JSON, target identity and bundle paths']),
             ('live-demo', [
+                'PASS Mist default and embedded skin without an external directory',
+                'PASS PROJECT preview, swing, stop, seek, host and DEMO handover',
                 'PASS same-key host, CC64 and keyboard',
                 'PASS two instances and idle worker reclamation',
                 'PASS concurrent project restore and UI stop x12',

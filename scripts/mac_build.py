@@ -361,7 +361,7 @@ def live_demo(work, binary):
     # This test writes presets in its working directory. Never run in a user library.
     folder = work / 'live-demo'
     env = probe_environment(folder)
-    env.update(ERRA_LIVE_TEST='private', HOME=str(folder))
+    env.update(ERRA_LIVE_TEST='private', HOME=str(folder), ERRA_SYNTH_SETTINGS_DIR=str(folder / 'settings'))
     log = work / 'report/live-demo.log'
     with log.open('wb') as out:
         subprocess.run([binary], check=True, env=env, cwd=folder, timeout=600,

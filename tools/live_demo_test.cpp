@@ -12,6 +12,7 @@
 #include "ui/PresetDemoRoll.h"
 #include "ui/DemoProjectCopy.h"
 #include "ui/ControlWidgets.h"
+#include "ui/Theme.h"
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -1451,6 +1452,142 @@ void projectDemoCopy()
     REQUIRE (std::abs (p.presetDemo()->bpm - host.clock.bpm) < .001);
     std::puts ("PASS host BPM and portable multi-zone copy");
 }
+// Run in an empty private profile even on Linux and macOS, where a user
+// can launch the instrument without copying any skin files first.
+void factorySkin()
+{
+    const auto missing = local ("No external skins");
+    REQUIRE (! missing.exists());
+    const auto name = osui::UiSettings::get().themeName();
+    REQUIRE (name == "Mist" && ostheme::listSkins (missing).contains (name));
+    const auto result = ostheme::applyByName (name, missing);
+    REQUIRE (result.ok && result.name == name);
+    REQUIRE (ostheme::table()[(size_t) ostheme::ColorId::background].getARGB() == 0xffe3ebedu);
+    REQUIRE (ostheme::table()[(size_t) ostheme::ColorId::headingText].getARGB() == 0xff172e3bu);
+    ostheme::resetToDefaults();
+    std::puts ("PASS Mist default and embedded skin without an external directory");
+}
+
+// Explicit PROJECT auditions are transient and must yield audio ownership
+// on the first block of host playback, live performance or offline render.
+void projectPlayback()
+{
+    using namespace errasynth;
+    for (bool cc : {false, true})
+        for (bool reversed : {false, true})
+            for (int first : {36, 47})
+                for (int cue : {0, 46, 47, 48, 59, 60, 72, 155})
+                {
+                    auto pat = std::make_unique<NotePattern>();
+                    pat->length = 384;
+                    pat->swing = 1.f;
+                    pat->place ({first, 60, .4f, 96});
+                    pat->place ({48, 60, .8f, 48});
+                    if (reversed) std::swap (pat->notes[0], pat->notes[1]);
+                    if (cc) REQUIRE (pat->wheel.add (0, 85));
+                    auto seq = std::make_unique<NoteSequencer>();
+                    seq->publish (*pat);
+                    juce::MidiBuffer buf;
+                    int on = 0, off = 0;
+                    const int end = first + 12 + 96;
+                    const bool laterAttack = first == 47 && cue < 59;
+                    for (int tick = cue; tick <= end + 1 || tick == cue; ++tick)
+                    {
+                        buf.clear();
+                        seq->process (buf, 250, double (tick) / 96., double (tick+1) / 96.,
+                                      true, 0, false, false, true);
+                        for (auto e : buf)
+                        {
+                            const auto msg = e.getMessage();
+                            REQUIRE (! msg.isAllNotesOff());
+                            if (msg.isNoteOn())
+                            {
+                                const int at = on ? 59 : std::max (48, cue);
+                                const int velocity = first == 36 || at < 59 ? 102 : 51;
+                                REQUIRE (tick == at && ! e.samplePosition && msg.getVelocity() == velocity);
+                                ++on;
+                            }
+                            if (msg.isNoteOff())
+                            {
+                                REQUIRE (tick == end && ! e.samplePosition);
+                                ++off;
+                            }
+                        }
+                    }
+                    // Two distinct attacks can overlap, sharing the later end.
+                    REQUIRE (on == int (cue < end) + int (laterAttack) && off == int (cue < end));
+                }
+    for (int cue : {0, 47, 48, 72})
+    {
+        auto chord = std::make_unique<NotePattern>();
+        chord->swing = 1.f;
+        chord->length = 384;
+        for (int pitch : {71, 60, 67})
+            chord->place ({36, pitch, .5f, pitch == 71 ? 16 : 96});
+        chord->place ({48, 71, .8f, 48});
+        auto seq = std::make_unique<NoteSequencer>();
+        seq->publish (*chord);
+        const auto sorted = seq->lastPublished();
+        std::vector<int> order, actual;
+        for (int j = 0; j < sorted.count; ++j)
+            if (std::find (order.begin(), order.end(), sorted.notes[j].pitch) == order.end())
+                order.push_back (sorted.notes[j].pitch);
+        juce::MidiBuffer buf;
+        seq->process (buf, 512, double (cue) / 96., 1., true, 0, false, false, true);
+        for (auto e : buf)
+            if (e.getMessage().isNoteOn())
+                actual.push_back (e.getMessage().getNoteNumber());
+        REQUIRE (order.size() == 3 && actual == order);
+    }
+    auto pat = std::make_unique<NotePattern>();
+    pat->length = 1536;
+    pat->place ({0, 60, .8f, 300});
+    {
+        Run r (512,48000,false);
+        r.load();
+        r.p.setInternalBpm (120.);
+        r.p.setNotePattern (*pat);
+        r.block();
+        for (int i = 0; i < 4; ++i)
+        {
+            REQUIRE (r.p.startProjectPreview());
+            REQUIRE (r.block() > .001f && r.held() == 1 && r.p.sequencerPpq() < .03);
+            r.p.stopProjectPreview();
+            if (i % 2 == 0) REQUIRE (r.block() < 1.e-6f && ! r.held());
+        }
+        r.p.setLocatePpq (2.);
+        REQUIRE (r.p.startProjectPreview());
+        REQUIRE (r.block() > .001f && r.held() == 1 && r.p.sequencerPpq() > 2.);
+        r.p.dismissProjectPreview();
+        REQUIRE (r.block() < 1.e-6f && ! r.held());
+        r.p.setInternalRunning (true);
+        r.p.dismissProjectPreview();
+        REQUIRE (r.p.internalRunning());
+        r.p.setInternalRunning (false);
+    }
+    for (int mode = 0; mode < 5; ++mode)
+    {
+        Run r (127);
+        r.load();
+        r.clock.ppq = 123.;
+        r.p.setNotePattern (*pat);
+        r.block();
+        REQUIRE (r.p.startProjectPreview());
+        REQUIRE (r.many (12) > .001f && r.held() == 1);
+        if (mode == 0) r.clock.running = true;
+        if (mode == 1) r.p.setNonRealtime (true);
+        if (mode == 2) r.add (M::noteOn (1, 60, .5f));
+        if (mode == 3) r.add (M::controllerEvent (1, 64, 127));
+        if (mode == 4) r.play();
+        const float level = r.block();
+        REQUIRE (! r.p.projectPreviewActive());
+        if (mode <= 1 || mode == 3) REQUIRE (level < 1.e-6f && ! r.held());
+        if (mode == 2) REQUIRE (r.held() == 1);
+        if (mode == 4) REQUIRE (r.p.demoPreviewActive() && r.held() == 1);
+    }
+    std::puts ("PASS PROJECT preview, swing, stop, seek, host and DEMO handover");
+}
+
 void project()
 {
     Run r (64,48000,false);r.load();r.p.setInternalRunning (false);
@@ -1559,6 +1696,7 @@ int main()
     std::setvbuf (stdout,nullptr,_IONBF,0);
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
+    factorySkin();
     {Run r;r.make();r.make(true);}
     presetFileActions();
     originalPerformanceCopy();
@@ -1566,6 +1704,7 @@ int main()
     oversamplingDisplay();
     projectExportEdges();
     projectWheelClock();
+    projectPlayback();
     projectExpression();
     projectWheelRecall();
     projectSaveSessions();

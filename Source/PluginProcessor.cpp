@@ -833,6 +833,19 @@ bool VitalEngine::loadStateDocument (json document, bool restoreSample)
 static unsigned int erraBootMxcsr() { static const unsigned int v = _mm_getcsr(); return v; }
 #endif
 
+#if ! ERRA_FX_ONLY
+// The editor owns the memory. The callback borrows it for one audition,
+// exactly as for a live DEMO. Never allocate or destroy delay buffers there.
+struct ErraSynthAudioProcessor::ProjectLease
+{
+    using Access = vital::LiveDemoAccess;
+    explicit ProjectLease (Access::Sizes sizes) : buffers (sizes) { access.spare = &buffers; }
+    Access::Spare buffers;
+    Access access;
+    Access::Keys held {};
+};
+#endif
+
 ErraSynthAudioProcessor::ErraSynthAudioProcessor()
 #if ERRA_FX_ONLY
     // The effect has to be fed, so the input bus is declared rather than hoped
@@ -3342,7 +3355,7 @@ const char* ErraSynthAudioProcessor::rateWaitReason() const noexcept
 {
     if (! audioPrepared()) return "not prepared";
     if (isNonRealtime()) return "offline processing";
-    if (internalRunning()) return "internal playback";
+    if (internalRunning() || projectPreviewActive()) return "internal playback";
     switch (rateUse_.load (std::memory_order_relaxed))
     {
         case RateUse::play:   return "host playing";
@@ -3423,6 +3436,9 @@ void ErraSynthAudioProcessor::releaseResources()
 {
     const juce::ScopedLock boundary (getCallbackLock());
     samplePreview_.interruptPlayback();
+    projectRequest_.store (false);
+    projectHostBusy_.store (false);
+    releaseProjectKeys();
     audioPrepared_.store (false);
    #if ERRA_FX_ONLY
     publishFxClock (false);
@@ -3720,15 +3736,94 @@ void ErraSynthAudioProcessor::replaceDemo (errasynth::demo::Data demo)
     std::atomic_store (&demo_, std::move (demo));
 }
 
+bool ErraSynthAudioProcessor::projectPreviewActive() const noexcept
+{
+    return projectRequest_.load (std::memory_order_acquire)
+           || (! hostClockAvailable() && internalRunning());
+}
+
+bool ErraSynthAudioProcessor::startProjectPreview()
+{
+   #if ERRA_FX_ONLY
+    return false;
+   #else
+    if (! vital || notePattern_.count == 0 || projectHostBusy()) return false;
+    if (demoPreviewActive()) stopDemoPreview();
+    using Access = vital::LiveDemoAccess;
+    const auto available = [this] {
+        return audioPrepared() && ! isSuspended() && ! isNonRealtime() && ! projectHostBusy()
+               && ! demoPreviewActive() && ! demoPlayer_->rateChangeBusy();
+    };
+    Access::Sizes sizes;
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+        if (projectRequest_.load()) return true;
+        // Stop followed by Play without an audio callback in between.
+        demoPlayer_->retireStopped (*this);
+        releaseProjectKeys();
+        if (! available()) return false;
+        sizes = Access::sizes (*vital->getEngine());
+    }
+    // Prepare silent FX storage outside the callback lock.
+    auto lease = std::make_unique<ProjectLease> (sizes);
+    {
+        const juce::ScopedLock lock (getCallbackLock());
+        auto& engine = *vital->getEngine();
+        if (! available() || sizes != Access::sizes (engine) || ! lease->access.claim (engine))
+            return false;
+        projectLease_.swap (lease);
+        noteSequencer_.beginProjectPreview();
+        if (hostClockAvailable())
+        {
+            // A DAW's stopped PPQ is unrelated to the start of this phrase.
+            patternPpq_ = 0.;
+            locatePpq_.store (-1.);
+        }
+        rollWheelStart_.store (vital->modulation.revision.load());
+        projectRequest_.store (true, std::memory_order_release);
+    }
+    return true;
+   #endif
+}
+
+void ErraSynthAudioProcessor::stopProjectPreview() noexcept
+{
+    dismissProjectPreview();
+    if (! hostClockAvailable()) internalRunning_.store (false, std::memory_order_release);
+}
+
+void ErraSynthAudioProcessor::releaseProjectKeys() noexcept
+{
+   #if ! ERRA_FX_ONLY
+    // Callback lock held. Retire only preview voices and their wet tail before
+    // the first host event. Do not send a channel panic or change the pedal.
+    if (! projectLease_ || ! projectLease_->access.owned || ! vital) return;
+    auto& lease = *projectLease_;
+    // Stop is not Pause. Rewind just the local audition. A deliberate ruler
+    // locate still wins on the next audio block, even after Stop then Play.
+    patternPpq_ = 0.;
+    noteSequencer_.retireRoll ([&] (int pitch)
+    {
+        if (juce::isPositiveAndBelow (pitch, 128)) lease.held[0][(size_t) pitch] = true;
+    });
+    if (lease.access.retire (*vital->getEngine(), lease.held))
+        if (auto* chain = getUserModuleChain()) chain->reset();
+    rollWheelManual_.store (false, std::memory_order_relaxed);
+   #endif
+}
+
 ErraSynthAudioProcessor::DemoStart ErraSynthAudioProcessor::tryStartDemoPreview (
     errasynth::demo::Data demo, std::optional<unsigned>& ticket, juce::String& error)
 {
+    if (demo && ! ticket && projectPreviewActive()) stopProjectPreview();
     return demoPlayer_->start (*this, std::move (demo), ticket, error);
 }
 
 ErraSynthAudioProcessor::DemoStart ErraSynthAudioProcessor::tryStartLiveDemoPreview (
     errasynth::demo::Data demo, std::optional<unsigned>& ticket, juce::String& error)
 {
+    if (demo && ! ticket && demo == presetDemo() && projectPreviewActive())
+        stopProjectPreview();
     return demoPlayer_->start (*this, std::move (demo), ticket, error, true);
 }
 
@@ -3738,6 +3833,8 @@ void ErraSynthAudioProcessor::retireLiveDemo()
     // suspendProcessing does not retain the lock after it returns. A
     // simultaneous editor Stop must not retire the same lease twice.
     const juce::ScopedLock boundary (getCallbackLock());
+    projectRequest_.store (false);
+    releaseProjectKeys();
     demoPlayer_->retireForEngineChange (*this);
    #endif
 }
@@ -6321,15 +6418,8 @@ void ErraSynthAudioProcessor::ensureFactorySkin()
     const juce::File dir = erraSynthSkinsDir();
     const juce::File target = dir.getChildFile ("NeuLight.erratheme");
 
-    // Per file, not per folder. The rule used to be "any .erratheme at all means
-    // the folder is in use, and a user who emptied it owns it" - which was right
-    // while the compiled-in table was the startup default: the shipped example
-    // was a gift. Since 2026-10-15 the startup default *is* this file
-    // (UiSettings::themeName_), and a default that can be absent is not a
-    // default: in a folder holding one skin of the author's own, the name would
-    // resolve to nothing, the loader would fall back to the stock table, and
-    // nothing on screen would say why.
-    //
+    // Keep the legacy NeuLight example on disk for existing users. Mist
+    // and the other factory looks are also available from the binary.
     // A missing example is restored. Existing versioned factory files may
     // be upgraded, with a backup alongside the original.
     // Older designers did not write a revision. Preserve those user files.
@@ -7641,23 +7731,35 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
     return report;
 }
 
-bool ErraSynthAudioProcessor::kitTargetEmpty() const
+ErraSynthAudioProcessor::KitTarget ErraSynthAudioProcessor::kitTarget() const
 {
     const auto* sample = vital != nullptr ? vital->getSample() : nullptr;
-    return sample && sample->zoneCount() == 1 && sample->zoneSampleLength (0) == 0;
+    if (! sample) return {};
+    const int zones = sample->zoneCount();
+    return { sample, sample->getBankVersion(), zones, previewEditEpoch(),
+             zones == 1 && sample->zoneSampleLength (0) == 0 };
 }
 
-bool ErraSynthAudioProcessor::publishKit (const KitDraft& draft)
+ErraSynthAudioProcessor::KitResult ErraSynthAudioProcessor::publishKit (
+    const KitDraft& draft, const KitTarget& seen, bool replaceConfirmed, bool slicesOnly)
 {
     auto* sample = vital != nullptr ? vital->getSample() : nullptr;
-    if (! sample || ! kitTargetEmpty() || draft.clips.empty() || draft.rate <= 0 || draft.firstKey < 0
-        || draft.firstKey + (int) draft.clips.size() > vital::Sample::kMaxZones)
-        return false;
+    const auto current = [&]
+    {
+        const auto now = kitTarget();
+        return ! moduleEditBusy() && now.sameBank (seen) && now.epoch == seen.epoch
+               && (now.empty || replaceConfirmed);
+    };
+    if (! current()) return KitResult::targetChanged;
+    if (draft.clips.empty() || draft.rate <= 0 || draft.firstKey < 0 || draft.firstKey >= 128
+        || draft.clips.size() > (size_t) juce::jmin (128 - draft.firstKey, (int) vital::Sample::kMaxZones))
+        return KitResult::invalid;
     std::vector<vital::Sample::ZoneSpec> specs;
+    specs.reserve (draft.clips.size());
     for (const auto& clip : draft.clips)
     {
         if (clip.getNumChannels() < 1 || clip.getNumSamples() < 8
-            || clip.getNumSamples() > 1764000) return false; // Vital clamps longer zones
+            || clip.getNumSamples() > 1764000) return KitResult::invalid; // Vital clamps longer zones
         vital::Sample::ZoneSpec spec;
         spec.name = osslice::pieceName ((int) specs.size(), (int) draft.clips.size()).toStdString();
         spec.low_key = spec.high_key = spec.root = draft.firstKey + (int) specs.size();
@@ -7668,14 +7770,37 @@ bool ErraSynthAudioProcessor::publishKit (const KitDraft& draft)
         spec.sample_rate = draft.rate;
         specs.push_back (spec);
     }
-    // Final message-thread recheck. Vital builds a complete Bank then publishes once.
-    // Leave user level, routing and enable state untouched.
-    if (! kitTargetEmpty() || sample->replaceZones (specs) != (int) specs.size()) return false;
+    // Prepare all clips before touching the old zones. A single gesture restores
+    // the bank and the playback switches together, including the previous layers.
+    if (! current()) return KitResult::targetChanged;
+    UndoScope gesture (*this);
+    if (! seen.sameBank (kitTarget())) return KitResult::targetChanged;
+    if (sample->replaceZones (specs) != (int) specs.size()) return KitResult::invalid;
     sample->setName (draft.label.toStdString());
     sample->setLastBrowsedFile (draft.source.getFullPathName().toStdString());
+
+    const auto& controls = vital->getControls();
+    const auto setIfChanged = [&] (const char* name, float value)
+    {
+        auto it = controls.find (name);
+        if (it != controls.end() && it->second->value() != value)
+            setControlValue (name, value);
+    };
+    setIfChanged ("sample_loop", 0.0f);
+    setIfChanged ("sample_bounce", 0.0f);
+    setIfChanged ("sample_random_phase", 0.0f);
+    auto level = controls.find ("sample_level");
+    if (level != controls.end() && level->second->value() <= 0.0f)
+        setIfChanged ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
+    if (slicesOnly)
+    {
+        for (const auto* layer : { "osc_1_on", "osc_2_on", "osc_3_on", "legato" })
+            setIfChanged (layer, 0.0f);
+    }
+    setIfChanged ("sample_on", 1.0f);
     setImportMessage ("Applied kit: " + draft.label);
     refreshGui();
-    return true;
+    return KitResult::ok;
 }
 
 //  The render, separated from the numbers taken off it. See the declaration for
@@ -8126,6 +8251,8 @@ void ErraSynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& bu
     juce::ScopedNoDenormals noDenormals;
     samplePreview_.interruptPlayback();
     vital->zoneInput.clear();
+    projectRequest_.store (false);
+    releaseProjectKeys();
     demoPlayer_->beginLive (*this, midi, true, 0);
     demoPlayer_->mix (buffer, getSampleRate(), true); // existing non-blocking interruption
 
@@ -8287,9 +8414,43 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
         const double rate    = juce::jmax (1.0, AudioProcessor::getSampleRate());
         const double blockPpq = (double) totalSamples * bpm / 60.0 / rate;
-        const bool   playing = hostBpm > 0.0
-                                   ? hostPlaying
-                                   : internalRunning_.load (std::memory_order_acquire);
+        // FL and other hosts continue to report a tempo and a stationary
+        // PPQ while stopped. An explicit PROJECT audition uses its own clock.
+        // A transport edge wins even when the host supplies no tempo.
+        const bool busy = rawPlaying || hostRecording || isNonRealtime();
+        projectHostBusy_.store (busy, std::memory_order_relaxed);
+        bool preview = projectRequest_.load (std::memory_order_acquire);
+       #if ! ERRA_FX_ONLY
+        if (preview)
+        {
+            auto& engine = *vital->getEngine();
+            auto& access = projectLease_->access;
+            bool interrupt = busy || demoPreviewActive() || ! access.owned
+                             || access.noteId (engine) != access.through;
+            // MIDI transport clocks may continue even while the DAW is stopped.
+            // Notes, pedals and panic must go to the real player immediately.
+            for (const auto event : events)
+            {
+                if (event.numBytes < 1) continue;
+                const int type = event.data[0] & 0xf0;
+                if (type == 0x80 || type == 0x90
+                    || (type == 0xb0 && event.numBytes >= 2
+                        && (event.data[1] == 64 || event.data[1] == 66 || event.data[1] >= 120)))
+                {
+                    interrupt = true;
+                    break;
+                }
+            }
+            if (interrupt)
+            {
+                projectRequest_.store (false, std::memory_order_release);
+                preview = false;
+            }
+        }
+        if (! preview) releaseProjectKeys();
+       #endif
+        const bool playing = preview || (hostBpm > 0.0 ? hostPlaying
+                                         : internalRunning_.load (std::memory_order_acquire));
 
         //  Where the pattern is, as opposed to what time it is.
         //
@@ -8301,7 +8462,7 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         //  to the engine and never jumps; patternPpq_ belongs to the sequencer
         //  and jumps whenever the user asks it to.
         double ppq0;
-        if (hostBpm > 0.0)
+        if (hostBpm > 0.0 && ! preview)
         {
             // The host owns the position: it may loop, seek or restart between
             // any two blocks, so follow it exactly - and drop a locate queued
@@ -8342,14 +8503,15 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
         // A host clock is not permission to perform a newly authored roll.
         // Standalone retains its explicit local transport.
-        if (hostBpm <= 0.0 || legacyMix_.load())
+        if (preview || hostBpm <= 0.0 || legacyMix_.load())
         {
            #if ! ERRA_FX_ONLY
             const auto revision = vital->modulation.revision.load();
             const bool manual = vital->modulation.touched.load()
-                             || (hostBpm <= 0. && revision != rollWheelStart_.load());
+                             || ((preview || hostBpm <= 0.) && revision != rollWheelStart_.load());
             noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing, revision, manual,
-                                    playing && ! noteSequencer_.wheel.running && vital->getEngine()->getNumPressedNotes() > 0);
+                                    playing && ! noteSequencer_.wheel.running && vital->getEngine()->getNumPressedNotes() > 0,
+                                    preview);
            #else
             noteSequencer_.process (events, totalSamples, ppq0, ppq1, playing);
            #endif
@@ -8402,7 +8564,17 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     if (demoFrames == totalSamples && totalSamples > 0) demoPlayer_->endLive (*this, buffer);
     if (demoFrames < totalSamples)
     {
-        demoPlayer_->observeUser (*this, buffer);
+        if (projectLease_ && projectLease_->access.owned)
+        {
+            // Mark what was actually played before the next callback can
+            // hand control to the host, even if Stop was clicked mid-block.
+            auto& engine = *vital->getEngine();
+            auto& access = projectLease_->access;
+            access.mark (engine);
+            access.effectsUsed |= access.activeEffects (engine);
+        }
+        else
+            demoPlayer_->observeUser (*this, buffer);
         demoPlayer_->finishStop (buffer, events, isNonRealtime());
     }
     // Diagnostic only. Never change the clock, defer MIDI or drop a block.
