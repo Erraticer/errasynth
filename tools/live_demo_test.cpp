@@ -13,6 +13,7 @@
 #include "ui/PresetSaveTarget.h"
 #include "ui/PresetFolder.h"
 #include "ui/PresetDemoRoll.h"
+#include "ui/PianoRollPage.h"
 #include "ui/DemoProjectCopy.h"
 #include "ui/ControlWidgets.h"
 #include "ui/Theme.h"
@@ -135,6 +136,66 @@ struct Run
     void add (M m) { midi.addEvent (m,0); }
     int held() { return p.engine().getEngine()->getNumPressedNotes(); }
 };
+
+void projectPitchView()
+{
+    using Pattern = errasynth::NotePattern;
+    const auto phrase = [] (std::initializer_list<int> pitches)
+    {
+        Pattern p;
+        p.length = 24 * Pattern::kTicksPerStep;
+        for (int pitch : pitches)
+        {
+            p.notes[p.count] = { p.count * 4 * Pattern::kTicksPerStep, pitch, .7f, Pattern::kTicksPerStep };
+            ++p.count;
+        }
+        return p;
+    };
+    const auto bass = phrase ({ 41, 40, 39, 38, 37, 36 });
+    Run r;
+    osui::PianoRollPage page (r.p);
+    page.setSize (1000, 640);
+    juce::Viewport* view = nullptr;
+    for (auto* child : page.getChildren())
+        if (auto* v = dynamic_cast<juce::Viewport*> (child)) view = v;
+    REQUIRE (view && view->getViewedComponent());
+    auto* grid = view->getViewedComponent();
+    const auto visible = [&]
+    {
+        const int h = grid->getHeight() / 128;
+        const int y = view->getViewPositionY();
+        const auto& p = r.p.notePattern();
+        int count = 0;
+        for (int i = 0; i < p.count; ++i)
+        {
+            const int top = (127 - p.notes[i].pitch) * h;
+            if (top >= y && top + h <= y + view->getViewHeight()) ++count;
+        }
+        std::printf ("pitch rows=%d/%d row=%d y=%d height=%d\n", count, p.count, h, y, view->getViewHeight());
+        return count == p.count && h >= 1;
+    };
+    r.p.setNotePattern (bass);
+    page.syncFromEngine();
+    REQUIRE (visible());
+    for (auto phraseToLoad : { phrase ({ 0, 3 }), phrase ({ 126, 127 }), phrase ({ 127, 36, 0 }) })
+    {
+        r.p.setNotePattern (phraseToLoad);
+        page.syncFromEngine();
+        REQUIRE (visible());
+        page.setSize (900, 365);
+        REQUIRE (visible());
+        page.setSize (1000, 640);
+        REQUIRE (visible());
+    }
+    r.p.setNotePattern (bass);
+    page.syncFromEngine();
+    REQUIRE (visible());
+    view->setViewPosition (0, 80);
+    page.syncFromEngine();
+    page.setSize (1000, 525);
+    REQUIRE (view->getViewPositionY() == 80);
+    std::puts ("PASS PROJECT pitch framing on replacement, resize and manual scroll");
+}
 
 void aiSampleHistory()
 {
@@ -2063,6 +2124,7 @@ int main()
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
     midiKeyLabels();
+    projectPitchView();
     factorySkin();
     {Run r;r.make();r.make(true);}
     presetFileActions();
