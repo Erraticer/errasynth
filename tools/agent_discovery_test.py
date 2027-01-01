@@ -42,7 +42,7 @@ class Discovery(unittest.TestCase):
         result = bridge._discovery(cli=True) if cli else json.loads(bridge.tool_list_instances({}))
         self.assertEqual((result["state"], result["count"], result["instances"]), ("no_instance", 0, []))
         self.assertEqual(result["diagnostics"], dict(cardsSeen=seen, probes=probes, **failures))
-        self.assertIn("TEST CONNECTION", result["next"])
+        self.assertIn("TEST CONNECTION" if bridge.sys.platform == "win32" else "Python path", result["next"])
         self.assertNotIn("instanceDir", result)
         for value in (MARK, self.root.name, "49001", "54321", "sessionArgs", "editTarget"):
             self.assertNotIn(value, json.dumps(result))

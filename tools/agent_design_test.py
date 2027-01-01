@@ -91,7 +91,8 @@ class LocalConnection(unittest.TestCase):
             self.assertEqual((rc, result["code"]), (2, code))
             self.assertNotIn("tools", result)
             self.assertNotIn("MCP", result["next"])
-            self.assertIn("Stop" if code == "STALE_INSTANCE" else "TEST CONNECTION", result["next"])
+            hint = "TEST CONNECTION" if bridge.sys.platform == "win32" else "Python path"
+            self.assertIn("Stop" if code == "STALE_INSTANCE" else hint, result["next"])
             if code == "TIMEOUT":
                 self.assertEqual(result["phase"], "connection")
             if code == "UNAUTHORIZED":

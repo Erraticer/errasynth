@@ -1,6 +1,14 @@
 # ErraSynth 外部 Agent 快速接入
 
-在本机检查连接无需配置 MCP。在目标插件的 AI → External Agent 点击 TEST CONNECTION，再点 COPY PROMPT。Windows 用户可在本机 PowerShell 中只运行提示里以 `&` 开头的命令。
+在目标实例打开 **AI → External Agent**。使用能运行本机命令的桌面助手时，无需先配置 MCP。
+
+- **Windows 乐器**　有「检查并复制 / CHECK & COPY」时，点击后等本机核验通过，再粘给 Codex。使用 0.4.29 或 Windows FX 时，先点 TEST CONNECTION，再点 COPY PROMPT。也可在本机 PowerShell 中只运行提示里以 `&` 开头的命令。
+- **Linux 实验版**　0.4.23 的独立版和 VST3 已附 Python Bridge。请保留整个目录，在外部助手面板复制 MCP 配置，核对脚本路径后合并到本机客户端。移动插件后要更新配置。
+- **macOS 实验版**　0.4.15 Beta 1 的成品不带脚本。如需手动接入，从同版源码包取出完整项目，用本机 Python 3 启动项目的 `tools/errasynth_mcp.py`。请把脚本的绝对路径作为单独的参数，不要套用 Windows 路径。
+
+新构建如果附带 Python Bridge，可在面板中核对脚本和解释器，使用 COPY PROMPT 或 COPY MCP CONFIG。由本机客户端按提示运行，插件不会替你注册或启动它。Python 版没有 Windows Skill 注册和离线 Draft 助手。
+
+本机核验只确认当前端口和实例 ID，不能证明外部客户端已经连上。先请助手只读报告实例、类型和版本，核对后再改音色。重开实例后重新复制，切勿使用别人的端口或旧会话。
 
 从 Windows 0.4.29 乐器安装器起，仅选 VST3 也会随包安装并更新 Agent Bridge。独立程序和个人 Skill 注册仍可选。FX 安装器不单独提供 Bridge。插件和 Bridge 可以装在不同盘。
 
@@ -90,7 +98,7 @@ MCP 写操作需要额外传 `instance="port:端口"` 和刚查到的 `instanceI
 
 ## 第一次调用
 
-MCP 先用 `list_instances()`。命令行先用 `ErraSynthBridge.exe --discover`。两者都只读。Bridge 1.8 起按返回的 state 选择下一步。
+已有当前实例的提示时，直接使用其中的 `--session` 命令。否则，MCP 先用 `list_instances()`，命令行可用 `--discover` 列出本机实例。Windows 用已安装的 Bridge 程序，Python 版用同一解释器、启动参数和脚本路径。这些检查均只读。Bridge 1.8 起按返回的 state 选择下一步。
 
 单个可验证实例可以直接编辑。多开时核对版本、类型、端口和预设，不能按启动顺序猜目标。支持 `editTarget` 的 MCP 用所选项的 `target` 读取，每次修改将同一项的 `editTarget` 原样传给 `instance`。模块操作仍需 `instanceId`。Bridge 命令行复用 `sessionArgs`，源码命令行用 `--port 端口 --instance-id 实例ID`。唯一 PID 仍按当前实例解析，跨调用时建议使用端口和 ID。
 

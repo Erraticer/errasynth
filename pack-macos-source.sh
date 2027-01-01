@@ -159,6 +159,8 @@ stage_opensynth() {   # <destination directory>
             --exclude='opensynth/third_party/wasmtime/lib/*.lib' \
             --exclude='opensynth/third_party/wasmtime/lib/*.dll' \
             opensynth | tar -xf - -C "$dst"
+        # The build-* exclusion also matches the source entry point.
+        cp "$HERE/build-macos.sh" "$dst/opensynth/build-macos.sh"
     else
         ok "source: commit $HASH - disk edits and gitignored paths excluded"
         # Pathspec exclusions, because git archive has no --exclude and both of these
@@ -181,7 +183,12 @@ stage_opensynth() {   # <destination directory>
 # its VERSION.txt and would otherwise stamp the build "unknown".
 write_meta() {        # <destination directory>
     local dst="$1"
-    cp "$HERE/build-macos.sh" "$dst/build-macos.sh"
+    # Use the staged revision for both launchers and for the bridge check.
+    local tool
+    for tool in pack_agent_bridge.py errasynth_mcp.py; do
+        [ -s "$dst/opensynth/tools/$tool" ] || die "Missing opensynth/tools/$tool in staged source"
+    done
+    cp "$dst/opensynth/build-macos.sh" "$dst/build-macos.sh"
     chmod +x "$dst/build-macos.sh"
     cat > "$dst/.revision.txt" <<EOF
 commit: $HASH

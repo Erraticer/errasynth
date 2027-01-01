@@ -40,7 +40,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 # archive it sends, and BUILD-ON-MAC.txt points the reader at that copy - so
 # step into opensynth/ rather than fail with a message about the wrong folder.
 if [ ! -f "$HERE/CMakeLists.txt" ] && [ -f "$HERE/opensynth/CMakeLists.txt" ]; then
-    exec "$HERE/opensynth/build-macos.sh" "$@"
+    exec bash "$HERE/opensynth/build-macos.sh" "$@"
 fi
 
 BUILD_DIR="$ROOT/build-macos"
@@ -125,6 +125,13 @@ scripts/setup-vital.sh applies patches/vital-errasynth.patch to it, and that is
 what produces the engine this plugin compiles against."
 ok "vital-src: $ROOT/vital-src"
 
+if [ "$DO_PACKAGE" = 1 ]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required to package AgentBridge"
+    for tool in pack_agent_bridge.py errasynth_mcp.py; do
+        [ -s "$HERE/tools/$tool" ] || die "Missing tools/$tool in the packaging source"
+    done
+fi
+
 ok "factory modules: $(ls -d "$HERE/faust/out/"*/ 2>/dev/null | wc -l | tr -d ' ') in faust/out/"
 
 # ---------------------------------------------------------- 3. wasmtime lib
@@ -189,7 +196,7 @@ if [ -d "$ROOT/vital/src" ]; then
 else
     printf '    applying patches/vital-errasynth.patch to vital-src ...\n'
     VITAL_SRC="$ROOT/vital-src" VITAL_DST="$ROOT/vital" \
-        "$HERE/scripts/setup-vital.sh" >"$ROOT/.setup-vital.log" 2>&1 \
+        bash "$HERE/scripts/setup-vital.sh" >"$ROOT/.setup-vital.log" 2>&1 \
         || die "scripts/setup-vital.sh failed. Its output:
 
 $(tail -30 "$ROOT/.setup-vital.log")"
@@ -259,19 +266,15 @@ rm -rf "$PKG"
 mkdir -p "$PKG"
 
 copy_bundle() {   # <source bundle> <destination directory> <name>
-    local src="$1" dest="$2" name="$3" alt=""
-    if [ ! -e "$src" ]; then
-        # Bundle names come from PRODUCT_NAME, which for the FX product contains
-        # a space.  If that ever changes, take the only other bundle of the same
-        # kind in that folder rather than failing a run that already compiled.
-        alt="$(ls -d "$(dirname "$src")"/*."${src##*.}" 2>/dev/null | head -1 || true)"
-        [ -n "$alt" ] && [ -e "$alt" ] && {
-            printf '    note: no %s, using %s\n' "$(basename "$src")" "$(basename "$alt")"
-            src="$alt"
-        }
-    fi
-    [ -e "$src" ] || die "the build did not produce $1 - check the artefact names
-in $(dirname "$1") and tell whoever asked for this build what is actually there."
+    local src="$1" dest="$2" name="$3" part
+    # Never substitute another product or write through a linked resource directory.
+    for part in "$src" "$src/Contents" "$src/Contents/MacOS" "$src/Contents/Resources"; do
+        [ ! -L "$part" ] || die "Unexpected bundle symlink: $part"
+    done
+    [ -s "$src/Contents/Info.plist" ] && [ -s "$src/Contents/MacOS/${name%.*}" ] \
+        || die "Missing or incomplete bundle: $src"
+    part="$src/Contents/Resources/AgentBridge"
+    [ ! -e "$part" ] && [ ! -L "$part" ] || die "Stale AgentBridge in $src. Rebuild in a fresh tree."
     mkdir -p "$dest"
     cp -R "$src" "$dest/$name"
     ok "$name"
@@ -285,7 +288,8 @@ copy_bundle "$ART/VST3/ErraSynth.vst3"       "$PKG" "ErraSynth.vst3"
 copy_bundle "$ART/AU/ErraSynth.component"    "$PKG" "ErraSynth.component"
 copy_bundle "$ART/Standalone/ErraSynth.app"  "$PKG" "ErraSynth.app"
 
-BUNDLES=("$PKG/ErraSynth.vst3" "$PKG/ErraSynth.component" "$PKG/ErraSynth.app")
+SYNTH_BUNDLES=("$PKG/ErraSynth.vst3" "$PKG/ErraSynth.component" "$PKG/ErraSynth.app")
+BUNDLES=("${SYNTH_BUNDLES[@]}")
 
 FX_ART="$BUILD_DIR/ErraSynthFX_artefacts/Release"
 FX_FOLDER="ErraSynth FX"
@@ -329,6 +333,19 @@ if ls -d "$HERE/faust/out/"*/ >/dev/null 2>&1; then
 else
     printf '    note: no factory modules in faust/out/ - the build still works\n'
 fi
+
+# Stage the Python bridge on the three instrument copies only. Any final
+# bundle signing must follow ALL resource writes, including this loop.
+for bundle in "${SYNTH_BUNDLES[@]}"; do
+    bridge="$bundle/Contents/Resources/AgentBridge"
+    mkdir -p "$bundle/Contents/Resources"
+    python3 -B "$HERE/tools/pack_agent_bridge.py" "$bundle/Contents/Resources/AgentBridge" \
+        || die "AgentBridge packaging failed for $bundle"
+    for script in errasynth_mcp.py errasynth_client.py agent_draft.py agent_feedback.py; do
+        [ -s "$bridge/tools/$script" ] || die "Incomplete AgentBridge in $bundle: missing tools/$script"
+    done
+    ok "AgentBridge in $(basename "$bundle")"
+done
 
 mkdir -p "$PKG/licences"
 copy_licence() {
@@ -379,6 +396,7 @@ products:     $PRODUCTS_LINE
 signed:       NO - unsigned, unnotarised test build (see README.txt)
 modules:      $MODULE_COUNT factory module(s), inside each bundle as
               Contents/MacOS/Modules/ - keep them there
+AgentBridge:  instrument only, Contents/Resources/AgentBridge/tools/errasynth_mcp.py
 LICENCES:     see licences/ and SOURCE.md
 EOF
 

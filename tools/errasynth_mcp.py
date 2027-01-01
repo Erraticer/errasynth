@@ -90,12 +90,16 @@ import agent_draft as draft  # noqa: E402
 import agent_feedback as feedback  # noqa: E402
 
 SERVER_NAME = "errasynth"
-SERVER_VERSION = "1.15.1"
+SERVER_VERSION = "1.15.2"
+NATIVE_WINDOWS = sys.platform == "win32" and getattr(sys, "frozen", False)
 FIRST_READ_SECONDS = 2.0
 PARTIAL_HINT = ("The instance answered, but the patch is incomplete. Wait for the host UI "
                 "to respond, then verify this same target with get_status before editing.")
 LOCAL_HINT = ("Keep the intended plug-in open. Run AI > External Agent > TEST CONNECTION "
-              "and use a fresh COPY PROMPT in the same local user session. Do not guess another port.")
+              "and use a fresh COPY PROMPT in the same local user session. Do not guess another port."
+              if sys.platform == "win32" else
+              "Keep the intended plug-in open. In AI > External Agent, copy a fresh prompt or review "
+              "the Python path. Run the Bridge locally as the same user. Do not guess another port.")
 PROFILE_HINT = ("Windows reports different roaming folders to this Bridge. Check the local "
                 "agent environment and the current plug-in's Bridge path without sharing private paths. ")
 
@@ -3292,7 +3296,9 @@ def run_session(argv):
                     "Reuse this exact command prefix including port and ID. The patch is included. Append get_status for full details.",
                     "Append --describe TOOL for JSON arguments, or --guide design|frames|wavetable|feedback|full for instructions.",
                     "Append TOOL --stdin and pipe one UTF-8 JSON object, or append TOOL --file PATH to a UTF-8 JSON file.",
-                    "PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin",
+                    ("PowerShell example: '{\"action\":\"status\"}' | & '...ErraSynthBridge.exe' --session PORT ID wavetable --stdin"
+                     if NATIVE_WINDOWS else
+                     "Example: pipe a JSON object such as '{\"action\":\"status\"}' to the same Python command with wavetable --stdin appended."),
                     "For WAVs from supported audition, phrase or grid calls, add wavDir (existing absolute directory). For a WAV plus preset use export_result (pauses audio).",
                     "Success is exit code 0. Instance is pinned automatically. Keep existing work; make changes only when requested. No live capture.",
                 ],
@@ -3378,14 +3384,18 @@ def main() -> int:
         print(json.dumps(_discovery(cli=True)))
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--skill" and sys.argv[2] in ("install", "remove", "status"):
+        if not NATIVE_WINDOWS:
+            print(json.dumps({"ok": False, "error": "Skill registration requires the packaged Windows Bridge."}))
+            return 2
         import agent_skill
         return agent_skill.main(sys.argv[2])
     if sys.argv[1:] and sys.argv[1] in ("--skill", "--discover"):
-        print("Use --discover or --skill install|status|remove", file=sys.stderr)
+        print("Use --discover" + (" or --skill install|status|remove" if NATIVE_WINDOWS else ""), file=sys.stderr)
         return 2
     if sys.argv[1:] in (["--help"], ["-h"]):
         print(f"ErraSynth Agent Bridge {SERVER_VERSION}. No arguments starts stdio MCP. --version prints Bridge version. "
-              "Start with --discover for instances and the single-target patch, --skill install|status|remove for Codex. "
+              "Start with --discover for instances and the single-target patch. "
+              + ("Use --skill install|status|remove for Codex. " if NATIVE_WINDOWS else "")
               + ("Use --draft --file PLAN.json for a new offline sound. " if draft.worker_path() else "")
               + "For temporary access open AI > External Agent > Copy Prompt. "
               "Use --session PORT INSTANCE_ID to inspect the target. Append --monitor 30 to time callbacks.")
