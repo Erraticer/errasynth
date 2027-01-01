@@ -141,8 +141,46 @@ namespace osui
 
             setSource (RecordSource::out);
             setLimit (UiSettings::get().recLimitSeconds());
+            context_ = proc_.recordingContext();
+            auto draft = std::exchange (proc_.recordingDraft(), {});
+            if (draft.context == context_)
+            {
+                takeNumber_ = draft.take;
+                silentTake_ = draft.silent;
+                peakDb_ = draft.peakDb;
+                lastFile_ = draft.lastFile;
+                if (draft.audio.ok())
+                    view_->setTake (std::move (draft.audio.buffer), draft.audio.sampleRate,
+                                    "Take " + juce::String (takeNumber_), draft.edit);
+                // Only a take started by this REC session may claim a result
+                // that finished while the host had the editor closed.
+                rolling_ = draft.pending;
+                if (rolling_)
+                {
+                    if (recorder_.isRecording())
+                        publishLiveTake();
+                    else
+                    {
+                        rolling_ = false;
+                        finishTake();
+                    }
+                }
+            }
             applyRollingState();
-            updateInfo();
+            if (! rolling_) updateInfo();
+        }
+
+        ~RecordingPage() override
+        {
+            if (context_ != proc_.recordingContext()) return;
+            auto& draft = proc_.recordingDraft();
+            draft.context = context_;
+            draft.pending = rolling_;
+            draft.take = takeNumber_;
+            draft.peakDb = peakDb_;
+            draft.silent = silentTake_;
+            draft.lastFile = lastFile_;
+            view_->detachTake (draft.audio, draft.edit);
         }
 
         void audioDropRefused()
@@ -159,6 +197,17 @@ namespace osui
         //  that may call into a component.
         void syncFromEngine()
         {
+            if (const auto current = proc_.recordingContext(); current != context_)
+            {
+                context_ = current;
+                rolling_ = silentTake_ = false;
+                takeNumber_ = 0;
+                lastFile_ = {};
+                peakDb_ = -100.0f;
+                view_->clearTake();
+                applyRollingState();
+                updateInfo();
+            }
             const bool rolling = recorder_.isRecording();
 
             // The picture goes out before the view is asked to sync, because
@@ -495,6 +544,7 @@ namespace osui
 
         void toggleRecording()
         {
+            if (context_ != proc_.recordingContext()) syncFromEngine();
             if (rolling_ || recorder_.isRecording())
             {
                 recorder_.stop();
@@ -661,7 +711,8 @@ namespace osui
                     .withMessage (targetLabel (target) + "\n" + name
                                   + (silentTake_ ? "\n\nThis take is silent." : "")
                                   + "\n\nReplace this zone's audio and edits with "
-                                  + view_->takeName() + "? Its key range and root will stay the same.")
+                                  + view_->takeName() + "? Its key range and root will stay the same."
+                                  + (target.count > 1 ? "\nThe kit keeps its level, routing and on/off state." : ""))
                     .withButton ("Replace")
                     .withButton ("Cancel")
                     .withAssociatedComponent (this),
@@ -700,7 +751,7 @@ namespace osui
             const auto out = ErraSynthAudioProcessor::generatedAudioDir()
                                  .getNonexistentChildFile (stem, "_edit.wav", false);
             juce::String whyNot;
-            if (! sampleedit::writeBakedFile (pcm, view_->edit(), out, whyNot))
+            if (! sampleedit::writeBakedFile (pcm, view_->edit(), out, whyNot, sampleedit::WavTarget::createNew))
             {
                 setInfo ("could not write the take: " + whyNot);
                 if (moddrag::traceEnabled())
@@ -728,7 +779,8 @@ namespace osui
 
         bool takeReady() const
         {
-            return ! rolling_ && ! recorder_.isRecording() && view_->hasTake();
+            return context_ == proc_.recordingContext()
+                && ! rolling_ && ! recorder_.isRecording() && view_->hasTake();
         }
 
         void applyRollingState()
@@ -839,6 +891,7 @@ namespace osui
 
         RecordSource source_ = RecordSource::out;
         int limit_ = 5;
+        std::uint64_t context_ = 0;
         bool rolling_ = false;
         bool inputNotice_ = false;
         Target displayedTarget_;

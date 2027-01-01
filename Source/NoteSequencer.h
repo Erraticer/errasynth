@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "NotePattern.h"
+#include "ExportFile.h"
 
 // ============================================================================
 //  NoteSequencer.h — the piano roll's audio half.
@@ -123,45 +124,54 @@ namespace errasynth
         return mf.writeTo (stream);
     }
 
-    inline bool writePatternMidi (const NotePattern& pat, const juce::File& out, juce::String& whyNot)
+    inline bool writePatternMidi (const NotePattern& pat, const juce::File& out, juce::String& whyNot,
+                                  exportfile::Policy mode = exportfile::Policy::createNew)
     {
+        whyNot.clear();
         if (pat.count <= 0)
         {
             whyNot = "the pattern is empty";
             return false;
         }
 
-        juce::TemporaryFile temp (out);
-        if (auto os = std::unique_ptr<juce::FileOutputStream> (temp.getFile().createOutputStream()))
-        {
-            whyNot.clear();
-            const bool wrote = writePatternMidiStream (pat, *os, 0, &whyNot);
-            os->flush();
-
-            // The stream has to go before the swap. Windows will not rename a
-            // file that is still open, so leaving `os` alive here makes
-            // overwriteTargetFileWithTemporary() fail - and the failure looks
-            // like "the MIDI writer refused", which is not what happened. This
-            // is the reset() in JUCE's own example (juce_TemporaryFile.h:59).
-            const bool flushed = os->getStatus().wasOk();
-            os.reset();
-            if (! wrote && whyNot.isNotEmpty()) return false;
-
-            if (wrote && flushed && temp.overwriteTargetFileWithTemporary())
-                return true;
-        }
-
-        whyNot = "could not write " + out.getFullPathName();
+        juce::MemoryOutputStream bytes;
+        if (writePatternMidiStream (pat, bytes, 0, &whyNot)
+            && exportfile::writeBytes (out, bytes.getData(), bytes.getDataSize(), mode))
+            return true;
+        if (whyNot.isEmpty()) whyNot = "could not write " + out.getFullPathName();
         return false;
     }
 
-    // The name an export gets: timestamped, so an export is never something the
-    // user silently loses to a later one. One naming rule, both callers.
-    inline juce::File patternMidiFile (const juce::File& dir)
+    inline juce::File patternMidiFile (juce::File dir)
     {
-        return dir.getChildFile ("pattern_"
-                                 + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S")
-                                 + ".mid");
+        const auto stem = "pattern_" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+        return dir.getNonexistentChildFile (stem, ".mid", false);
+    }
+
+    // A drag and a Bridge export can both receive the same suggested name.
+    // Never replace a previous export. Retry only a genuine name collision.
+    inline juce::File exportPatternMidi (const NotePattern& pat, const juce::File& dir, juce::String& whyNot)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            auto out = patternMidiFile (dir);
+            if (writePatternMidi (pat, out, whyNot)) return out;
+            if (! out.exists()) break;
+        }
+        return {};
+    }
+
+    inline bool saveSelectedMidi (const NotePattern& pat, juce::File& selected, juce::String& whyNot,
+                                  exportfile::Policy mode = exportfile::Policy::createNew)
+    {
+        const auto dest = exportfile::midiDestination (selected, mode);
+        if (dest.file == juce::File{})
+        {
+            whyNot = "Choose a MIDI filename ending in .mid or .midi.";
+            return false;
+        }
+        selected = dest.file;
+        return writePatternMidi (pat, selected, whyNot, dest.mode);
     }
 
     class NoteSequencer

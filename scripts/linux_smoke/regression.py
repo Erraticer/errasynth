@@ -35,6 +35,9 @@ if __name__ == "__main__":
     index = check(build, run, "ErraLinuxIndex", [
         "HTTPS available", "index roots=4", "index control", "index manual-reread=bravo", "index ordinary edit"])
     demo = check(build, run, "ErraLiveDemoTest", [
+        "WAV export retains the selected take, protects existing files and resolves concurrent writes",
+        "MIDI export preserves selected extensions, original bytes and previous drags",
+        "live REC ignores bounce, stops and restarts cleanly",
         "Mist default and embedded skin without an external directory", "PROJECT preview, swing, stop, seek, host and DEMO handover",
         "same-key host", "two instances", "concurrent project restore and UI stop x12",
         "stop, bypass", "standalone PROJECT", "MPE master pedal", "live demo"])
