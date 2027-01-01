@@ -74,7 +74,7 @@ apply_engine_patch() {
 from pathlib import Path
 import sys
 patch = Path(sys.argv[1]).read_bytes()
-tail = b'         current_size = upsampled_size;\n       }\n-\n+\n@@ -261,95 +262,822 @@'
+tail = b'         current_size = upsampled_size;\n       }\n-\n+\n@@ -261,95 +262,849 @@'
 if patch.count(tail) == 1:
     patch = patch.replace(tail, tail.replace(b'\n-\n+\n', b'\n \n'))
 sys.stdout.buffer.write(patch)

@@ -1,4 +1,5 @@
 #include "TranscribePage.h"
+#include "MidiKeyLabels.h"
 #include "ExportDialog.h"
 #include "UiSettings.h"
 #if ! JUCE_MAC
@@ -70,30 +71,6 @@ constexpr int kBelowRows = osui::metrics::kGap + kSelRowH
                          + osui::metrics::kGap + kStatusRowH;
 
 const char* const kChooserPattern = "*.wav;*.mp3;*.flac;*.ogg;*.aiff;*.aif;*.m4a";
-
-juce::String noteName (int pitch)
-{
-    static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-
-    if (pitch < 0 || pitch > 127)
-        return "?";
-
-    return juce::String (names[pitch % 12]) + juce::String (pitch / 12 - 1);
-}
-
-//  A kit's keys are named the way the zone table names them, not the way this
-//  page names notes.
-//
-//  Those two are an octave apart on purpose, and the table's is the one a user
-//  can check by eye: it asks the on-screen keyboard, which spells MIDI 36 "C1"
-//  because its octaveNumForMiddleC is 3 (SampleZoneOverlay.h:2247 records the
-//  day the table and the keys disagreed). A result line here saying "C2-A#4"
-//  for the same rows would be wrong by an octave two inches below the table it
-//  is sending the user to - the exact drift that comment was written about.
-juce::String keyName (int key)
-{
-    return juce::MidiMessage::getMidiNoteName (key, true, true, 3);
-}
 
 bool isAudioFile (const juce::File& f)
 {
@@ -460,7 +437,7 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
                            "quiet pieces between the obvious hits stop counting");
     addAndMakeVisible (fewerHits_);
 
-    baseKey_.setButtonText ("start at C2");
+    baseKey_.setButtonText ("start at " + midiKey::label (48));
     dress (baseKey_, false);
     baseKey_.onClick = [this]
     {
@@ -886,7 +863,9 @@ void TranscribePage::resized()
 
         //  The label is the action, not the state: "start at C2" while the kit
         //  starts at C1. Pressing it is what moves the start.
-        baseKey_.setButtonText (cutFirstKey_ == 36 ? "start at C2" : "start at C1");
+        const int nextKey = cutFirstKey_ == 36 ? 48 : 36;
+        baseKey_.setButtonText ("start at " + midiKey::label (nextKey));
+        baseKey_.setTooltip ("Start at " + midiKey::withNumber (nextKey));
     }
 
     if (forceVisible)
@@ -1335,7 +1314,7 @@ void TranscribePage::layoutPads()
         key.setEnabled (key.index < kitPieces_);
         key.setName ("Slice " + juce::String (key.index + 1));
         key.setTooltip (key.isEnabled() ? "Play slice " + juce::String (key.index + 1) + "   "
-                        + keyName (kitFirstKey_ + key.index) : juce::String());
+                        + midiKey::withNumber (kitFirstKey_ + key.index) : juce::String());
         key.repaint();
     }
 }
@@ -2000,7 +1979,7 @@ void TranscribePage::finishJob (const ostr::EngineResult& result,
 
     notesPlaced_  = (int) notes.size() - droppedFull;
     notesDropped_ = result.droppedOver + result.droppedFull + droppedFull;
-    rangeText_    = noteName (lo) + "-" + noteName (hi);
+    rangeText_    = midiKey::label (lo) + "-" + midiKey::label (hi);
 
     state_ = State::done;
 
@@ -2937,7 +2916,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             const juce::String noun = kitSounds_ > 0 ? "sound" : "slice";
 
             g.drawFittedText (juce::String (kitPieces_) + " " + noun + (kitPieces_ == 1 ? "" : "s") + "   "
-                            + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
+                            + midiKey::label (kitFirstKey_) + "-" + midiKey::label (kitLastKey_)
                             + "    MIDI " + juce::String (kitFirstKey_) + "-" + juce::String (kitLastKey_)
                             + (editable() ? "     " + juce::String (sourceEnd_ / (double) kit_.rate, 2) + " s" : ""),
                         r.removeFromTop (20).withTrimmedRight (kOpenKitW + 118 + (applied_ ? 0 : kLayersW + kKitBtnGap)),

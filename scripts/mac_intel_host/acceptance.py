@@ -230,6 +230,10 @@ def validate_report(work, summary, lock, arch):
                        'PASS offline native update channel ' + arch,
                        'PASS POSIX prompt, JSON, target identity and bundle paths']),
             ('live-demo', [
+                'PASS editor key labels across all 128 MIDI notes and slice pad numbers',
+                'PASS zone replacement undo, empty slot recall and real silence',
+                'PASS AI sample undo restores tuning and pan and protects later edits',
+                'PASS zone edit and direct Agent slice preserve PROJECT and the redo branch',
                 'PASS WAV export retains the selected take, protects existing files and resolves concurrent writes',
                 'PASS MIDI export preserves selected extensions, original bytes and previous drags',
                 'PASS live REC ignores bounce, stops and restarts cleanly',

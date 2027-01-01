@@ -2134,6 +2134,10 @@ namespace osui
         {
             projectPlay_.setToggleState (local, juce::dontSendNotification);
             projectPlay_.setName (local ? "Stop PROJECT" : "Play PROJECT");
+            // JUCE exposes the button text to assistive clients, independently of its name.
+            projectPlay_.setButtonText (projectPlay_.getName());
+            if (auto* handler = projectPlay_.getAccessibilityHandler())
+                handler->notifyAccessibilityEvent (juce::AccessibilityEvent::titleChanged);
             projectPlay_.setTooltip (local ? "Stop PROJECT (Esc)"
                                           : "Play PROJECT while the host is stopped. Starting the host ends the preview.");
             baseReadout_ = projectSource();
@@ -2230,7 +2234,7 @@ namespace osui
         const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
         const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
         juce::String extra;
-        extra << noteName (n->pitch)
+        extra << midiKey::withNumber (n->pitch)
               << "  " << bar << '.' << beat
               << "  len " << juce::String ((double) n->length
                             / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"

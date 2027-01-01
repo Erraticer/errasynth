@@ -979,6 +979,7 @@ namespace
         state->data = Json { { "name", s->getName() }, { "file", s->getLastBrowsedFile() },
             { "zone", z.name }, { "low", z.low_key }, { "high", z.high_key },
             { "root", z.root }, { "gain", z.gain }, { "rate", s->sampleRate() },
+            { "fine_tune_cents", z.fine_tune_cents }, { "pan_offset", z.pan_offset },
             { "stereo", stereo }, { "length", n },
             { "edit", Json::array ({ e.in, e.out, e.fade_in, e.fade_out, e.level_db,
                                       e.curve_in, e.curve_out }) } }.dump();
@@ -1005,12 +1006,14 @@ namespace
         spec.high_key = d.at ("high").get<int>();
         spec.root = d.at ("root").get<int>();
         spec.gain = d.at ("gain").get<float>();
+        spec.fine_tune_cents = d.at ("fine_tune_cents").get<float>();
+        spec.pan_offset = d.at ("pan_offset").get<float>();
         const auto e = d.at ("edit").get<std::vector<float>>();
         if (e.size() != 7) return false;
         spec.edit = { e[0], e[1], e[2], e[3], e[4], e[5], e[6] };
         const auto name = d.at ("name").get<std::string>();
         const auto file = d.at ("file").get<std::string>();
-        p.beginUndoGesture();
+        p.beginSampleGesture();
         const juce::ScopeGuard end { [&] { p.endUndoGesture(); } };
         p.stopSamplePreview();
         if (s->replaceZones ({ spec }) != 1) return false;
