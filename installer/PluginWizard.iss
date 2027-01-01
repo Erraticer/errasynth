@@ -1,6 +1,9 @@
 // Common to synth and FX. Each product keeps its existing AppId and VST2 key.
 var
   HostLoaded: String;
+#ifdef HasBridge
+  SkillDefaultShown: Boolean;
+#endif
 #ifdef NoVst2
   LegacyBase: String;
 #else
@@ -479,6 +482,33 @@ begin
     MsgBox(CustomMessage('OpenFailed'), mbInformation, MB_OK);
 end;
 
+#ifdef HasBridge
+// Inno normally carries every task selection forward from the last install.
+// Offer just this per-user integration again when the interactive task page
+// first appears. Never change an unattended installation or explicit choices.
+function ExplicitSetupTasks: Boolean;
+var
+  I: Integer;
+  Arg: String;
+begin
+  Result := True;
+  for I := 1 to ParamCount do
+  begin
+    Arg := Uppercase(ParamStr(I));
+    if (Pos('/TASKS=', Arg) = 1) or (Pos('/MERGETASKS=', Arg) = 1) or
+       (Pos('/LOADINF=', Arg) = 1) then Exit;
+  end;
+  Result := False;
+end;
+
+procedure OfferAgentSkill(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or SkillDefaultShown or WizardSilent then Exit;
+  SkillDefaultShown := True;
+  if not ExplicitSetupTasks then WizardSelectTasks('agentskill');
+end;
+#endif
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   Memo: TNewMemo;
@@ -487,6 +517,7 @@ var
   Text: String;
 begin
 #ifdef HasBridge
+  OfferAgentSkill(CurPageID);
   if (CurPageID = wpFinished) and not BridgeVerified then
   begin
     WizardForm.FinishedHeadingLabel.Caption := CustomMessage('BridgeIncomplete');

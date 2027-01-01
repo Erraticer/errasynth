@@ -1,4 +1,6 @@
 #include "TranscribePage.h"
+#include "ExportDialog.h"
+#include "UiSettings.h"
 #include "Transcribe/TranscribePaths.h"
 
 #include "ModDrag.h"     // ERRA_SYNTH_TRACE_DRAG breadcrumbs: a press that does
@@ -46,6 +48,7 @@ constexpr int kScopeAllW = 84;
 //  offers: one leaves for the kit, the other changes what the kit is. Widths are
 //  what the words need at the size a 20 px button gets, plus a little.
 constexpr int kOpenKitW  = 148;
+constexpr int kLayersW   = 100;
 constexpr int kMoreHitsW = 84;      //  "more sounds" is the wider of the two labels
 constexpr int kFewerHitsW = 94;     //  "fewer sounds"
 constexpr int kBaseKeyW  = 76;
@@ -96,6 +99,148 @@ bool isAudioFile (const juce::File& f)
 }
 
 } // namespace
+
+// A child of the page, so no extra native window can outlive the plug-in.
+// It consumes hits over the draft only. Changing tab cancels the question.
+class TranscribePage::ReplacePrompt final : public juce::Component
+{
+public:
+    ReplacePrompt (TranscribePage& owner, KitTarget target, std::uint64_t version)
+        : page (owner), seen (target), draft (version)
+    {
+        setComponentID ("sliceReplace");
+        setWantsKeyboardFocus (true);
+        const bool zh = UiSettings::get().factLanguage().equalsIgnoreCase ("zh");
+        const auto tr = [zh] (const char* en, const char* cn)
+        {
+            return juce::String::fromUTF8 (zh ? cn : en);
+        };
+        title = tr ("Replace the contents of SAMPLE?", "替换 SAMPLE 中的采样？");
+        const auto count = (int) page.kit_.clips.size();
+        if (zh)
+            body = tr ("", "将现有的 ") + juce::String (seen.zones) + tr ("", " 个分区替换为 ")
+                 + juce::String (count) + tr ("", " 个切片。原音频文件不变。");
+        else
+            body = "Replace " + juce::String (seen.zones) + (seen.zones == 1 ? " zone with " : " zones with ")
+                 + juce::String (count) + (count == 1 ? " slice. " : " slices. ") + "Source files stay intact.";
+        detail = page.slicesOnly_ ? tr ("SAMPLE on. Turn off oscillators and legato.", "启用 SAMPLE，关闭振荡器和连奏。")
+                                  : tr ("SAMPLE on. Keep oscillators and legato as set.", "启用 SAMPLE，保留振荡器和连奏设置。");
+        no.setButtonText (tr ("No, keep", "否，保留"));
+        yes.setButtonText (tr ("Yes, replace", "是，替换"));
+        no.setComponentID ("sliceKeep");
+        yes.setComponentID ("sliceReplaceYes");
+        page.dress (no, false);
+        page.dress (yes, true);
+        no.onClick = [this] { page.cancelReplace(); };
+        yes.onClick = [this]
+        {
+            if (! isShowing()) return;
+            page.cancelReplace();
+            if (page.draftVersion_ == draft) page.applyKit (seen, true);
+        };
+        addAndMakeVisible (no);
+        addAndMakeVisible (yes);
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::escapeKey || k == juce::KeyPress::returnKey)
+            page.cancelReplace();
+        return true;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.34f));
+        auto r = box();
+        g.setColour (kCardBg);
+        g.fillRoundedRectangle (r.toFloat(), 10.0f);
+        g.setColour (kBorder);
+        g.drawRoundedRectangle (r.toFloat(), 10.0f, 1.0f);
+        r = r.reduced (22, 14);
+        g.setColour (kHeadingText);
+        g.setFont (osui::labelFont (19.0f));
+        g.drawFittedText (title, r.removeFromTop (34), juce::Justification::centredLeft, 1);
+        g.setColour (kBodyText);
+        g.setFont (osui::labelFont (15.0f));
+        g.drawFittedText (body, r.removeFromTop (36), juce::Justification::centredLeft, 2);
+        g.setColour (kOffText);
+        g.drawFittedText (detail, r.removeFromTop (30), juce::Justification::centredLeft, 2);
+    }
+
+    void resized() override
+    {
+        auto row = box().reduced (22, 16).removeFromBottom (32);
+        yes.setBounds (row.removeFromRight (134));
+        row.removeFromRight (10);
+        no.setBounds (row.removeFromRight (110));
+    }
+
+private:
+    juce::Rectangle<int> box() const { return getLocalBounds().withSizeKeepingCentre (juce::jmin (506, getWidth() - 12), 176); }
+    TranscribePage& page;
+    const KitTarget seen;
+    const std::uint64_t draft;
+    juce::String title, body, detail;
+    juce::TextButton no, yes;
+};
+
+void TranscribePage::cancelReplace()
+{
+    if (replace_ && replace_->isVisible())
+    {
+        replace_->setVisible (false);
+        if (isShowing()) focusDraft();
+    }
+}
+
+void TranscribePage::checkAppliedBank()
+{
+    if (applied_ && ! sentBank_.sameBank (proc_.kitTarget()))
+    {
+        applied_ = false;
+        kitNotice_ = "SAMPLE changed. Your slice draft is still here.";
+        resized();
+        repaint();
+    }
+}
+
+void TranscribePage::requestKitTransfer()
+{
+    if (state_ != State::done || kind_ != Kind::kit || kit_.clips.empty()
+        || moving_ >= 0 || (replace_ && replace_->isVisible())) return;
+    if (applied_)
+    {
+        checkAppliedBank();
+        if (applied_ && onKitReady) onKitReady();
+        return;
+    }
+    const auto target = proc_.kitTarget();
+    if (target.empty) { applyKit (target, false); return; }
+    stopAudition();
+    replace_ = std::make_unique<ReplacePrompt> (*this, target, draftVersion_);
+    replace_->setBounds (getLocalBounds());
+    addAndMakeVisible (*replace_);
+    replace_->toFront (true);
+    if (replace_->isShowing()) replace_->grabKeyboardFocus();
+}
+
+void TranscribePage::applyKit (KitTarget target, bool confirmed)
+{
+    if (state_ != State::done || kind_ != Kind::kit || applied_ || ! isShowing()) return;
+    stopAudition();
+    using Result = ErraSynthAudioProcessor::KitResult;
+    kitNotice_.clear();
+    const auto result = proc_.publishKit (kit_, target, confirmed, slicesOnly_);
+    applied_ = result == Result::ok;
+    if (applied_) sentBank_ = proc_.kitTarget();
+    else if (result == Result::targetChanged)
+        kitNotice_ = "SAMPLE changed or is busy. Check it and send again.";
+    else
+        kitNotice_ = "Cannot send. Check the slice lengths and MIDI range.";
+    resized();
+    repaint();
+}
 
 // ============================================================================
 //  The worker. One inference at a time, on its own thread, reporting back with
@@ -332,25 +477,16 @@ TranscribePage::TranscribePage (ErraSynthAudioProcessor& p)
     dress (send_, false);
     send_.onClick = [this] { sendMidi(); };
     addChildComponent (send_);
-    openKit_.onClick = [this]
+    openKit_.setComponentID ("sliceSend");
+    openKit_.onClick = [this] { requestKitTransfer(); };
+    layers_.setComponentID ("sliceLayers");
+    layers_.onClick = [this]
     {
-        if (! applied_)
-        {
-            stopAudition();
-            if (! proc_.kitTargetEmpty()) { resized(); return; }
-            applied_ = proc_.publishKit (kit_);
-            if (! applied_)
-            {
-                hint_ = "Cannot apply. Shorten long slices.";
-            }
-            resized();
-            repaint();
-            return;
-        }
-        if (onKitReady != nullptr)
-            onKitReady();
+        slicesOnly_ = ! slicesOnly_;
+        resized();
+        repaint();
     };
-    openKit_.setTooltip ("Go to SAMPLE, where the kit is playable, and open its zone table");
+    addAndMakeVisible (layers_);
     addAndMakeVisible (openKit_);
 
     resized();
@@ -371,9 +507,7 @@ TranscribePage::~TranscribePage()
 
 void TranscribePage::syncFromEngine()
 {
-    //  Nothing to poll: the job reports through callAsync and the file is read
-    //  on this thread. The running animation is driven by this page's own timer,
-    //  which only exists while a job does.
+    checkAppliedBank();
 }
 
 void TranscribePage::timerCallback()
@@ -540,6 +674,7 @@ void TranscribePage::placeZones()
 
 void TranscribePage::resized()
 {
+    if (replace_) replace_->setBounds (getLocalBounds());
     osui::moddrag::trace ("transcribe resize h " + juce::String (getHeight())
                           + "  wave " + waveArea().toString()
                           + "  sel " + selectionRow().toString()
@@ -600,10 +735,15 @@ void TranscribePage::resized()
     fewerHits_.setVisible (kitVisible);
     baseKey_.setVisible (kitVisible);
     openKit_.setVisible (kitVisible);
-    const bool empty = kitVisible && proc_.kitTargetEmpty();
-    openKit_.setEnabled (empty || applied_);
-    openKit_.setButtonText (applied_ ? "Open in SAMPLE" : empty ? "Fill empty slot" : "SAMPLE protected");
-    openKit_.setTooltip ("Apply only to a single empty slot. Existing samples and zones are protected.");
+    openKit_.setEnabled (kitVisible && ! kit_.clips.empty());
+    openKit_.setButtonText (applied_ ? "Open in SAMPLE" : "Send to SAMPLE");
+    openKit_.setTooltip (applied_ ? "Open the mapped zones in SAMPLE"
+                                 : "Map one slice per MIDI key. Existing zones require confirmation. Undo restores the previous sound.");
+    layers_.setVisible (kitVisible && ! applied_);
+    layers_.setButtonText (slicesOnly_ ? "Slices only" : "Keep OSCs");
+    layers_.setTooltip (slicesOnly_ ? "Send with oscillators and legato off. Click to keep those layers."
+                                   : "Keep oscillators and legato. Click for just the slices.");
+    dress (layers_, slicesOnly_);
     const bool edit = editable();
     if (kitVisible && midi_.count > 0) send_.setButtonText ("Export...");
     const bool handEdited = edit && (! undo_.empty() || method_ != Method::attacks);
@@ -632,6 +772,8 @@ void TranscribePage::resized()
     auto buttons = statusRow().removeFromTop (22);
     if (kitVisible) buttons.removeFromRight (kOpenKitW + 6);
     send_.setBounds (buttons.removeFromRight (102));
+    buttons.removeFromRight (kKitBtnGap);
+    layers_.setBounds (buttons.removeFromRight (kLayersW));
 
     //  The refusal's offer obeys the same rule from the other side: it exists
     //  only while the sentence it answers to is on screen, and only when the
@@ -1374,6 +1516,8 @@ int TranscribePage::endOf (int i) const
 
 void TranscribePage::refreshSequence()
 {
+    cancelReplace();
+    kitNotice_.clear();
     ++draftVersion_;
     midi_.reset();
     if (cutOnePerSound_ || kit_.rate <= 0) return;
@@ -1545,6 +1689,7 @@ void TranscribePage::tapCut()
 
 bool TranscribePage::keyPressed (const juce::KeyPress& key)
 {
+    if (replace_ && replace_->isVisible()) return replace_->keyPressed (key);
     if (! editable() || moving_ >= 0) return false;
     const auto mods = key.getModifiers();
     const int code = key.getKeyCode();
@@ -1584,8 +1729,10 @@ bool TranscribePage::keyPressed (const juce::KeyPress& key)
 
 void TranscribePage::visibilityChanged()
 {
-    if (! isShowing())
+    if (isShowing()) checkAppliedBank();
+    else
     {
+        cancelReplace();
         stopAudition();
         moving_ = -1;
         grab_ = Grab::none;
@@ -1596,6 +1743,8 @@ void TranscribePage::visibilityChanged()
 
 void TranscribePage::discardDraft()
 {
+    cancelReplace();
+    kitNotice_.clear();
     stopAudition();
     ++draftVersion_;
     undo_.clear();
@@ -1615,11 +1764,14 @@ void TranscribePage::discardDraft()
 
 // Export the exact faded clips and matching key numbers without touching SAMPLE.
 // Build beside the target and rename only after the complete archive is flushed.
-bool TranscribePage::saveBundle (const juce::File& target) const
+bool TranscribePage::saveBundle (const juce::File& target, errasynth::exportfile::Policy mode) const
 {
     if (! target.hasFileExtension ("zip") || kind_ != Kind::kit || midi_.count <= 0
         || midi_.count != (int) kit_.clips.size() || kit_.rate <= 0)
         return false;
+    using errasynth::exportfile::Policy;
+    if (target.isDirectory() || (mode == Policy::createNew && target.exists())) return false;
+    if (! target.exists()) mode = Policy::createNew;
     juce::TemporaryFile archive (target);
     juce::TemporaryFile notes (target.getSiblingFile ("groove.mid"));
     juce::String reason;
@@ -1627,22 +1779,13 @@ bool TranscribePage::saveBundle (const juce::File& target) const
     std::vector<std::unique_ptr<juce::TemporaryFile>> waves;
     juce::ZipFile::Builder builder;
     builder.addFile (notes.getFile(), 0, "Groove.mid");
-    juce::WavAudioFormat format;
     for (size_t i = 0; i < kit_.clips.size(); ++i)
     {
         const auto& clip = kit_.clips[i];
         const auto name = "Key-" + juce::String (kit_.firstKey + (int) i) + ".wav";
         auto temp = std::make_unique<juce::TemporaryFile> (target.getSiblingFile (name));
-        auto stream = temp->getFile().createOutputStream();
-        if (! stream || ! stream->openedOk()) return false;
-        {
-            std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
-                stream.get(), kit_.rate, (unsigned) clip.getNumChannels(), 24, {}, 0));
-            if (! writer) return false;
-            stream.release();
-            if (! writer->writeFromAudioSampleBuffer (clip, 0, clip.getNumSamples())
-                || ! writer->flush()) return false;
-        }
+        if (! sampleedit::writeWav (temp->getFile(), clip, kit_.rate, 24, Policy::createNew))
+            return false;
         builder.addFile (temp->getFile(), 0, name);
         waves.push_back (std::move (temp));
     }
@@ -1651,7 +1794,12 @@ bool TranscribePage::saveBundle (const juce::File& target) const
     output->flush();
     if (output->getStatus().failed()) return false;
     output.reset();
-    return archive.overwriteTargetFileWithTemporary();
+    {
+        const juce::ZipFile check (archive.getFile());
+        if (check.getNumEntries() != 1 + midi_.count || check.getEntry ("Groove.mid") == nullptr)
+            return false;
+    }
+    return errasynth::exportfile::commit (archive.getFile(), target, mode);
 }
 
 void TranscribePage::sendMidi()
@@ -1661,19 +1809,35 @@ void TranscribePage::sendMidi()
     const auto bpm = midiBpm_;
     juce::PopupMenu menu;
     menu.addSectionHeader ("Draft at " + juce::String (bpm, 2) + " BPM");
-    menu.addItem (1, "Send to empty ROLL / PROJECT",
-                  proc_.notePattern().count == 0 && std::abs (currentBpm() - bpm) < 0.01);
+    const auto revision = proc_.notePatternRevision();
+    const auto history = proc_.patternHistoryRevision();
+    const auto epoch = proc_.previewEditEpoch();
+    const auto& roll = proc_.notePattern();
+    const bool empty = roll.count == 0 && roll.wheel.count == 0;
+    const bool inTime = std::abs (currentBpm() - bpm) < 0.01;
+    menu.addItem (1, ! empty ? (roll.count ? "PROJECT already has notes" : "PROJECT already has CC1")
+                             : ! inTime ? "Match the PROJECT tempo first" : "Send to empty ROLL / PROJECT",
+                  empty && inTime);
     menu.addItem (2, "Save MIDI...");
     const auto version = draftVersion_;
     if (kind_ == Kind::kit) menu.addItem (3, "Save slices + MIDI (.zip)...");
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&send_),
-        [safe = juce::Component::SafePointer<TranscribePage> (this), copy, bpm, version] (int id)
+        [safe = juce::Component::SafePointer<TranscribePage> (this), copy, bpm, version, revision, history, epoch] (int id)
         {
             if (! safe || ! id || version != safe->draftVersion_ || safe->state_ != State::done || ! (safe->midi_ == *copy)) return;
             if (id == 1)
             {
                 auto& pat = safe->proc_.notePattern();
-                if (pat.count || std::abs (safe->currentBpm() - bpm) >= 0.01) return;
+                // A popup can outlive an edit, an undo or a preset change.
+                // CC1 alone is authored data even when there are no notes.
+                if (pat.count || pat.wheel.count || revision != safe->proc_.notePatternRevision()
+                    || history != safe->proc_.patternHistoryRevision() || epoch != safe->proc_.previewEditEpoch()
+                    || ! (std::abs (safe->currentBpm() - bpm) < 0.01))
+                {
+                    safe->hint_ = "PROJECT or tempo changed. Open Export again.";
+                    safe->repaint();
+                    return;
+                }
                 pat = *copy;
                 safe->proc_.notePatternChanged();
                 safe->send_.setButtonText ("Sent / MIDI");
@@ -1682,19 +1846,25 @@ void TranscribePage::sendMidi()
             const bool pack = id == 3;
             const auto target = errasynth::patternMidiFile (ErraSynthAudioProcessor::generatedMidiDir());
             safe->chooser_ = std::make_unique<juce::FileChooser> (pack ? "Save kit" : "Save MIDI",
-                pack ? target.withFileExtension ("zip") : target, pack ? "*.zip" : "*.mid");
+                pack ? target.withFileExtension ("zip") : target, pack ? "*.zip" : "*.mid;*.midi");
             safe->chooser_->launchAsync (juce::FileBrowserComponent::saveMode
-                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+                                      | juce::FileBrowserComponent::canSelectFiles,
                 [safe, copy, pack, version] (const juce::FileChooser& fc)
                 {
-                    const auto file = fc.getResult();
-                    if (! safe || file == juce::File()) return;
-                    if (version != safe->draftVersion_) return;
-                    juce::String reason;
-                    const bool ok = pack ? safe->saveBundle (file)
-                                         : file.hasFileExtension ("mid;midi") && errasynth::writePatternMidi (*copy, file, reason);
-                    safe->hint_ = ok ? "Saved " + file.getFileName() : "Save failed. Check file extension and permissions.";
-                    safe->repaint();
+                    if (! safe || safe->chooser_.get() != &fc || version != safe->draftVersion_) return;
+                    auto file = fc.getResult();
+                    if (file == juce::File()) return;
+                    confirmExport (*safe, file, pack ? "zip" : "mid;midi",
+                        [safe, copy, pack, version, file, chooser = &fc] (auto mode) mutable
+                        {
+                            if (! safe || safe->chooser_.get() != chooser || version != safe->draftVersion_) return;
+                            juce::String reason;
+                            const bool ok = pack ? safe->saveBundle (file, mode)
+                                                 : errasynth::saveSelectedMidi (*copy, file, reason, mode);
+                            safe->hint_ = ok ? "Saved " + file.getFileName()
+                                             : reason.isNotEmpty() ? reason : "Save failed. Check file extension and permissions.";
+                            safe->repaint();
+                        });
                 });
         });
 }
@@ -2753,8 +2923,9 @@ void TranscribePage::paintStatus (juce::Graphics& g)
 
             g.drawFittedText (juce::String (kitPieces_) + " " + noun + (kitPieces_ == 1 ? "" : "s") + "   "
                             + keyName (kitFirstKey_) + "-" + keyName (kitLastKey_)
+                            + "    MIDI " + juce::String (kitFirstKey_) + "-" + juce::String (kitLastKey_)
                             + (editable() ? "     " + juce::String (sourceEnd_ / (double) kit_.rate, 2) + " s" : ""),
-                        r.removeFromTop (20).withTrimmedRight (kOpenKitW + 118),
+                        r.removeFromTop (20).withTrimmedRight (kOpenKitW + 118 + (applied_ ? 0 : kLayersW + kKitBtnGap)),
                         juce::Justification::centredLeft, 1);
 
             //  The second line is only for what the first one does not already
@@ -2767,7 +2938,7 @@ void TranscribePage::paintStatus (juce::Graphics& g)
             //  reads exactly like a normal one (these are 64 windows of a
             //  continuous sound, not 64 of its 280 hits), and hits that fell
             //  past the last key, which are silently missing from the kit.
-            juce::String dim = applied_ ? "Applied" : "Draft    Double-click to split    Drag a cut to listen    Shift-drag to reselect";
+            juce::String dim = applied_ ? "Mapped. Keys outside this range do not trigger slices." : "Draft    Double-click to split    Drag a cut to listen    Shift-drag to reselect";
             dim << "   ";
 
             //  Where the keys came from, when that is not the same number as the
@@ -2810,9 +2981,10 @@ void TranscribePage::paintStatus (juce::Graphics& g)
                 dim = "Outside ROLL timing limits. Adjust the selection.";
             if (kitDropped_ > 0 && (cutOnePerSound_ || sourceEnd_ < kit_.sourceAudio.getNumSamples()))
                 dim = "Key limit: " + juce::String (kitDropped_) + " hits omitted. Shorten selection.";
+            if (kitNotice_.isNotEmpty()) dim = kitNotice_;
             if (dim.isNotEmpty())
             {
-                g.setColour (kOffText.withAlpha (0.85f));
+                g.setColour (kitNotice_.isNotEmpty() ? kDanger : kOffText.withAlpha (0.85f));
                 g.setFont (osui::labelFont (13.0f));
                 g.drawFittedText (dim, r.withTrimmedTop (2).withTrimmedRight ((moreHits_.isVisible() ? kKitKnobsW : kBaseKeyW) + 10),
                                   juce::Justification::centredLeft, 1);

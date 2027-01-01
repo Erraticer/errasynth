@@ -5,6 +5,7 @@
 #include <functional>
 
 #include "../NotePattern.h"
+#include "PianoRollTimeline.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 
@@ -395,25 +396,19 @@ namespace osui::roll
 
         // Called by the page whenever any of these move: a resize, a zoom, a
         // scroll, an edit that changed the pattern length.
-        void setMetrics (int keysW, int cellW, int ticksPerStep,
-                         int lengthTicks, int beatsPerBar, int offsetX)
+        void setMetrics (const Timeline& timeline, int offsetX)
         {
-            if (keysW == keysW_ && cellW == cellW_ && ticksPerStep == ticksPerStep_
-                && lengthTicks == lengthTicks_ && beatsPerBar == beatsPerBar_
+            if (timeline.width() == timeline_.width() && timeline.ticks() == timeline_.ticks()
                 && offsetX == offsetX_)
                 return;
-            keysW_ = keysW;  cellW_ = cellW;  ticksPerStep_ = ticksPerStep;
-            lengthTicks_ = lengthTicks;  beatsPerBar_ = beatsPerBar;  offsetX_ = offsetX;
+            timeline_ = timeline;
+            offsetX_ = offsetX;
             repaint();
         }
 
         int tickAtX (int x) const noexcept
         {
-            if (cellW_ <= 0 || ticksPerStep_ <= 0)
-                return 0;
-            const int rx = x + offsetX_ - keysW_;
-            const double t = (double) rx * (double) ticksPerStep_ / (double) cellW_;
-            return juce::jmax (0, juce::roundToInt (t));
+            return juce::jlimit (0, timeline_.ticks() - 1, juce::roundToInt (timeline_.tickAtX (x + offsetX_)));
         }
 
         void paint (juce::Graphics& g) override;
@@ -425,8 +420,8 @@ namespace osui::roll
                 onLocate (tickAtX (e.x));
         }
 
-        int keysW_ = 46, cellW_ = 24, ticksPerStep_ = 24, lengthTicks_ = 384;
-        int beatsPerBar_ = 4, offsetX_ = 0;
+        Timeline timeline_;
+        int offsetX_ = 0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Ruler)
     };
@@ -436,21 +431,14 @@ namespace osui::roll
         const auto bounds = getLocalBounds();
         g.fillAll (kFieldBgDeep);
 
-        const int barTicks = ticksPerStep_ * 4 * beatsPerBar_;
-        if (barTicks <= 0 || cellW_ <= 0)
-            return;
+        constexpr int barTicks = errasynth::NotePattern::kTicksPerBar;
+        constexpr int beatTicks = errasynth::NotePattern::kPpq;
+        const int stepTicks = timeline_.gridTicks();
+        const int labelTicks = barTicks * timeline_.labelBars();
 
-        const double pxPerTick = (double) cellW_ / (double) ticksPerStep_;
-
-        // Bars first, then beats, then the sixteenths - widest first, so a
-        // narrow zoom simply never draws the finer ones instead of drawing them
-        // on top of each other into a smear.
-        const int stepTicks = ticksPerStep_;
-        const int beatTicks = ticksPerStep_ * 4;
-
-        for (int t = 0; t <= lengthTicks_; t += stepTicks)
+        for (int t = 0; t <= timeline_.ticks(); t += stepTicks)
         {
-            const int x = keysW_ + (int) std::lround ((double) t * pxPerTick) - offsetX_;
+            const int x = timeline_.xForTick (t) - offsetX_;
             if (x < -40 || x > bounds.getWidth() + 40)
                 continue;
 
@@ -465,7 +453,7 @@ namespace osui::roll
             g.setColour (kBody.withAlpha (a));
             g.fillRect (x, bounds.getBottom() - h, 1, h);
 
-            if (isBar)
+            if (t % labelTicks == 0)
             {
                 // The number is the bar, counted from one - a ruler that started
                 // at zero would be correct and unreadable.

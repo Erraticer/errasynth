@@ -14,6 +14,7 @@
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "NotePattern.h"
+#include "../ExportFile.h"
 #include "PluginProcessor.h"
 #include "Transcribe/TranscribeEngine.h"
 
@@ -242,10 +243,20 @@ private:
     ErraSynthAudioProcessor::KitDraft kit_;
     errasynth::NotePattern midi_;
     double kitStart_ = 0, midiBpm_ = 0;
-    bool applied_ = false;
+    using KitTarget = ErraSynthAudioProcessor::KitTarget;
+    class ReplacePrompt;
+    std::unique_ptr<ReplacePrompt> replace_;
+    KitTarget sentBank_;
+    bool applied_ = false, slicesOnly_ = true;
+    juce::String kitNotice_;
+    juce::TextButton layers_;
+    void requestKitTransfer();
+    void applyKit (KitTarget, bool confirmed);
+    void cancelReplace();
+    void checkAppliedBank();
     juce::TextButton send_;
     void sendMidi();
-    bool saveBundle (const juce::File&) const;
+    bool saveBundle (const juce::File&, errasynth::exportfile::Policy) const;
     std::uint64_t draftVersion_ = 0;
     std::uint64_t clipPreview_ = 0;
     void discardDraft();

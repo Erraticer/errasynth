@@ -12,6 +12,10 @@
 #include "ui/PresetDemoRoll.h"
 #include "ui/DemoProjectCopy.h"
 #include "ui/ControlWidgets.h"
+#include "ui/Theme.h"
+#include "ui/SampleEdit.h"
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -109,6 +113,134 @@ struct Run
     void add (M m) { midi.addEvent (m,0); }
     int held() { return p.engine().getEngine()->getNumPressedNotes(); }
 };
+
+void wavExportSafety()
+{
+    namespace ed = osui::sampleedit;
+    const auto dir = juce::File::getCurrentWorkingDirectory()
+                         .getChildFile ("exports-" + juce::Uuid().toString());
+    REQUIRE (! dir.exists() && dir.createDirectory().wasOk());
+    const auto path = dir.getChildFile ("Take.2.WAV");
+    const auto other = dir.getChildFile ("Take.2.aiff");
+    const auto autoName = dir.getChildFile ("Take.2.wav");
+    const auto plain = dir.getChildFile ("untitled.wav");
+    REQUIRE (autoName.replaceWithText ("keep original"));
+    REQUIRE (plain.replaceWithText ("keep original"));
+    REQUIRE (other.replaceWithText ("keep input"));
+
+    ed::Pcm take;
+    take.buffer.setSize (1, 4097);
+    take.sampleRate = 48000;
+    for (int i = 0; i < take.length(); ++i)
+        take.buffer.setSample (0, i, .33f);
+
+    const ed::SaveAs pending (take, ed::Edit{});
+    take.buffer.clear();
+    take.sampleRate = 44100;
+    juce::String reason;
+    REQUIRE (pending.write ({}, reason) == juce::File{} && reason.isEmpty());
+    REQUIRE (pending.write (other, reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (other.loadFileAsString() == "keep input" && autoName.loadFileAsString() == "keep original");
+    REQUIRE (pending.write (dir.getChildFile ("untitled"), reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (plain.loadFileAsString() == "keep original");
+    if (path.exists()) REQUIRE (pending.write (path, reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (pending.write (path, reason, ed::WavTarget::replaceConfirmed) == path && reason.isEmpty());
+    const auto decoded = ed::load (path);
+    REQUIRE (decoded.length() == 4097 && decoded.buffer.getNumChannels() == 1 && decoded.sampleRate == 48000);
+    REQUIRE (std::abs (decoded.buffer.getSample (0, 0) - .33f) < 1.e-5f);
+
+    const auto shared = dir.getChildFile ("shared.wav");
+    std::array<std::thread, 8> writers;
+    std::atomic<int> ready { 0 }, won { 0 };
+    for (auto& worker : writers)
+        worker = std::thread ([&] {
+            ++ready;
+            while (ready.load() != (int) writers.size()) std::this_thread::yield();
+            if (ed::writeWav (shared, pending.audio, pending.rate, 24, ed::WavTarget::createNew))
+                ++won;
+        });
+    for (auto& worker : writers) worker.join();
+    REQUIRE (won == 1 && shared.hasIdenticalContentTo (path));
+    REQUIRE (dir.getNumberOfChildFiles (juce::File::findFiles, "*.tmp") == 0);
+    for (const auto& file : { shared, path, autoName, plain, other })
+        REQUIRE (! file.exists() || file.deleteFile());
+    REQUIRE (dir.deleteFile());
+    std::puts ("PASS WAV export retains the selected take, protects existing files and resolves concurrent writes");
+}
+
+void midiExportSafety()
+{
+    using namespace errasynth;
+    const auto dir = juce::File::getCurrentWorkingDirectory()
+                         .getChildFile ("midi-" + juce::Uuid().toString());
+    REQUIRE (! dir.exists() && dir.createDirectory().wasOk());
+    const auto sibling = dir.getChildFile ("groove.mid");
+    const auto other = dir.getChildFile ("groove.musicxml");
+    const auto chosen = dir.getChildFile ("groove.MiDi");
+    REQUIRE (sibling.replaceWithText ("keep sibling") && other.replaceWithText ("keep xml"));
+    REQUIRE (chosen.replaceWithText ("confirmed destination"));
+    auto pattern = std::make_unique<NotePattern>();
+    auto& p = *pattern;
+    p.length = 384;
+    p.place ({0, 58, .8f, 96});
+    juce::String why;
+    for (auto rejected : { dir.getChildFile ("groove"), other, dir, juce::File{} })
+        REQUIRE (! saveSelectedMidi (p, rejected, why) && why.isNotEmpty());
+
+    REQUIRE (! writePatternMidi (p, chosen, why));
+    REQUIRE (chosen.loadFileAsString() == "confirmed destination");
+    auto selected = chosen;
+    REQUIRE (! saveSelectedMidi (p, selected, why) && chosen.loadFileAsString() == "confirmed destination");
+    REQUIRE (saveSelectedMidi (p, selected, why, exportfile::Policy::replaceConfirmed)
+             && selected == chosen && why.isEmpty());
+    REQUIRE (sibling.loadFileAsString() == "keep sibling" && other.loadFileAsString() == "keep xml");
+
+    auto plain = dir.getChildFile ("new");
+    REQUIRE (saveSelectedMidi (p, plain, why) && plain == dir.getChildFile ("new.mid"));
+    REQUIRE (plain.hasIdenticalContentTo (chosen));
+    const auto late = exportfile::midiDestination (dir.getChildFile ("late"));
+    REQUIRE (late.mode == exportfile::Policy::createNew && late.file.replaceWithText ("late arrival"));
+    REQUIRE (! writePatternMidi (p, late.file, why, late.mode));
+    REQUIRE (late.file.loadFileAsString() == "late arrival");
+
+    const auto a = exportPatternMidi (p, dir, why);
+    p.notes[0].pitch = 70;
+    const auto b = exportPatternMidi (p, dir, why);
+    REQUIRE (a != b && a.hasIdenticalContentTo (chosen) && b.existsAsFile() && ! a.hasIdenticalContentTo (b));
+    REQUIRE (! exportfile::writeBytes (chosen, nullptr, 1, exportfile::Policy::replaceConfirmed));
+    REQUIRE (a.hasIdenticalContentTo (chosen));
+    REQUIRE (dir.getNumberOfChildFiles (juce::File::findFiles, "*.tmp") == 0);
+    for (const auto& file : { sibling, other, chosen, plain, late.file, a, b })
+        REQUIRE (file.deleteFile());
+    REQUIRE (dir.deleteFile());
+    std::puts ("PASS MIDI export preserves selected extensions, original bytes and previous drags");
+}
+
+void liveRecordingOnly()
+{
+    Run r (127);
+    auto& rec = r.p.recorder();
+    REQUIRE (rec.start (3));
+    r.block();
+    REQUIRE (rec.written() == 127);
+    r.p.setNonRealtime (true);
+    r.many (4);
+    REQUIRE (rec.isRecording() && rec.written() == 127);
+    r.p.setNonRealtime (false);
+    r.block();
+    rec.stop();
+    REQUIRE (rec.written() == 254);
+    r.block();
+    REQUIRE (rec.written() == 254);
+    REQUIRE (rec.start (1));
+    r.many (379);
+    REQUIRE (! rec.isRecording() && rec.written() == 48000);
+    REQUIRE (rec.start (3));
+    r.block();
+    rec.stop();
+    REQUIRE (rec.written() == 127);
+    std::puts ("PASS live REC ignores bounce, stops and restarts cleanly");
+}
 
 bool bounce (int wet, int n)
 {
@@ -570,7 +702,7 @@ void projectExportEdges()
             juce::String reason;
             juce::MemoryOutputStream out;
             REQUIRE (! writePatternMidiStream (p, out) && out.getDataSize() == 0);
-            REQUIRE (! writePatternMidi (p, target, reason) && reason.isNotEmpty());
+            REQUIRE (! writePatternMidi (p, target, reason, exportfile::Policy::replaceConfirmed) && reason.isNotEmpty());
             REQUIRE (target.loadFileAsString() == "untouched" && p.toString() == before);
         };
         p.place ({0, 57, .8f, 360}); reject();
@@ -586,7 +718,7 @@ void projectExportEdges()
         p.place ({0, 57, .8f, 145}); reject();
         p.notes[1].length = 144;
         juce::String why;
-        REQUIRE (writePatternMidi (p, target, why));
+        REQUIRE (writePatternMidi (p, target, why, exportfile::Policy::replaceConfirmed));
         juce::MemoryBlock raw;
         REQUIRE (target.loadFileAsData (raw));
         const auto* bytes = static_cast<const unsigned char*> (raw.getData());
@@ -991,7 +1123,10 @@ void originalPerformanceCopy()
         REQUIRE (! text.contains (juce::String::fromUTF8 (zh ? "合并" : "merge")));
         REQUIRE (text.contains (juce::String::fromUTF8 (zh ? "不复制变速" : "Tempo changes")) == changing);
         click ("rollDemoCopyCancel");
-        REQUIRE (osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source));
+        if (changing)
+            REQUIRE (! osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source));
+        REQUIRE (osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source,
+                                                  errasynth::exportfile::Policy::replaceConfirmed));
         juce::MemoryBlock saved;
         REQUIRE (local ("timing.mid").loadFileAsData (saved) && saved == juce::MemoryBlock (smf.data(), smf.size()));
         REQUIRE (r.p.engine().getControls().at ("mod_wheel")->value() == .625f);
@@ -1451,6 +1586,142 @@ void projectDemoCopy()
     REQUIRE (std::abs (p.presetDemo()->bpm - host.clock.bpm) < .001);
     std::puts ("PASS host BPM and portable multi-zone copy");
 }
+// Run in an empty private profile even on Linux and macOS, where a user
+// can launch the instrument without copying any skin files first.
+void factorySkin()
+{
+    const auto missing = local ("No external skins");
+    REQUIRE (! missing.exists());
+    const auto name = osui::UiSettings::get().themeName();
+    REQUIRE (name == "Mist" && ostheme::listSkins (missing).contains (name));
+    const auto result = ostheme::applyByName (name, missing);
+    REQUIRE (result.ok && result.name == name);
+    REQUIRE (ostheme::table()[(size_t) ostheme::ColorId::background].getARGB() == 0xffe3ebedu);
+    REQUIRE (ostheme::table()[(size_t) ostheme::ColorId::headingText].getARGB() == 0xff172e3bu);
+    ostheme::resetToDefaults();
+    std::puts ("PASS Mist default and embedded skin without an external directory");
+}
+
+// Explicit PROJECT auditions are transient and must yield audio ownership
+// on the first block of host playback, live performance or offline render.
+void projectPlayback()
+{
+    using namespace errasynth;
+    for (bool cc : {false, true})
+        for (bool reversed : {false, true})
+            for (int first : {36, 47})
+                for (int cue : {0, 46, 47, 48, 59, 60, 72, 155})
+                {
+                    auto pat = std::make_unique<NotePattern>();
+                    pat->length = 384;
+                    pat->swing = 1.f;
+                    pat->place ({first, 60, .4f, 96});
+                    pat->place ({48, 60, .8f, 48});
+                    if (reversed) std::swap (pat->notes[0], pat->notes[1]);
+                    if (cc) REQUIRE (pat->wheel.add (0, 85));
+                    auto seq = std::make_unique<NoteSequencer>();
+                    seq->publish (*pat);
+                    juce::MidiBuffer buf;
+                    int on = 0, off = 0;
+                    const int end = first + 12 + 96;
+                    const bool laterAttack = first == 47 && cue < 59;
+                    for (int tick = cue; tick <= end + 1 || tick == cue; ++tick)
+                    {
+                        buf.clear();
+                        seq->process (buf, 250, double (tick) / 96., double (tick+1) / 96.,
+                                      true, 0, false, false, true);
+                        for (auto e : buf)
+                        {
+                            const auto msg = e.getMessage();
+                            REQUIRE (! msg.isAllNotesOff());
+                            if (msg.isNoteOn())
+                            {
+                                const int at = on ? 59 : std::max (48, cue);
+                                const int velocity = first == 36 || at < 59 ? 102 : 51;
+                                REQUIRE (tick == at && ! e.samplePosition && msg.getVelocity() == velocity);
+                                ++on;
+                            }
+                            if (msg.isNoteOff())
+                            {
+                                REQUIRE (tick == end && ! e.samplePosition);
+                                ++off;
+                            }
+                        }
+                    }
+                    // Two distinct attacks can overlap, sharing the later end.
+                    REQUIRE (on == int (cue < end) + int (laterAttack) && off == int (cue < end));
+                }
+    for (int cue : {0, 47, 48, 72})
+    {
+        auto chord = std::make_unique<NotePattern>();
+        chord->swing = 1.f;
+        chord->length = 384;
+        for (int pitch : {71, 60, 67})
+            chord->place ({36, pitch, .5f, pitch == 71 ? 16 : 96});
+        chord->place ({48, 71, .8f, 48});
+        auto seq = std::make_unique<NoteSequencer>();
+        seq->publish (*chord);
+        const auto sorted = seq->lastPublished();
+        std::vector<int> order, actual;
+        for (int j = 0; j < sorted.count; ++j)
+            if (std::find (order.begin(), order.end(), sorted.notes[j].pitch) == order.end())
+                order.push_back (sorted.notes[j].pitch);
+        juce::MidiBuffer buf;
+        seq->process (buf, 512, double (cue) / 96., 1., true, 0, false, false, true);
+        for (auto e : buf)
+            if (e.getMessage().isNoteOn())
+                actual.push_back (e.getMessage().getNoteNumber());
+        REQUIRE (order.size() == 3 && actual == order);
+    }
+    auto pat = std::make_unique<NotePattern>();
+    pat->length = 1536;
+    pat->place ({0, 60, .8f, 300});
+    {
+        Run r (512,48000,false);
+        r.load();
+        r.p.setInternalBpm (120.);
+        r.p.setNotePattern (*pat);
+        r.block();
+        for (int i = 0; i < 4; ++i)
+        {
+            REQUIRE (r.p.startProjectPreview());
+            REQUIRE (r.block() > .001f && r.held() == 1 && r.p.sequencerPpq() < .03);
+            r.p.stopProjectPreview();
+            if (i % 2 == 0) REQUIRE (r.block() < 1.e-6f && ! r.held());
+        }
+        r.p.setLocatePpq (2.);
+        REQUIRE (r.p.startProjectPreview());
+        REQUIRE (r.block() > .001f && r.held() == 1 && r.p.sequencerPpq() > 2.);
+        r.p.dismissProjectPreview();
+        REQUIRE (r.block() < 1.e-6f && ! r.held());
+        r.p.setInternalRunning (true);
+        r.p.dismissProjectPreview();
+        REQUIRE (r.p.internalRunning());
+        r.p.setInternalRunning (false);
+    }
+    for (int mode = 0; mode < 5; ++mode)
+    {
+        Run r (127);
+        r.load();
+        r.clock.ppq = 123.;
+        r.p.setNotePattern (*pat);
+        r.block();
+        REQUIRE (r.p.startProjectPreview());
+        REQUIRE (r.many (12) > .001f && r.held() == 1);
+        if (mode == 0) r.clock.running = true;
+        if (mode == 1) r.p.setNonRealtime (true);
+        if (mode == 2) r.add (M::noteOn (1, 60, .5f));
+        if (mode == 3) r.add (M::controllerEvent (1, 64, 127));
+        if (mode == 4) r.play();
+        const float level = r.block();
+        REQUIRE (! r.p.projectPreviewActive());
+        if (mode <= 1 || mode == 3) REQUIRE (level < 1.e-6f && ! r.held());
+        if (mode == 2) REQUIRE (r.held() == 1);
+        if (mode == 4) REQUIRE (r.p.demoPreviewActive() && r.held() == 1);
+    }
+    std::puts ("PASS PROJECT preview, swing, stop, seek, host and DEMO handover");
+}
+
 void project()
 {
     Run r (64,48000,false);r.load();r.p.setInternalRunning (false);
@@ -1559,13 +1830,18 @@ int main()
     std::setvbuf (stdout,nullptr,_IONBF,0);
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
+    factorySkin();
     {Run r;r.make();r.make(true);}
     presetFileActions();
     originalPerformanceCopy();
+    liveRecordingOnly();
+    wavExportSafety();
+    midiExportSafety();
     projectTempoLabels();
     oversamplingDisplay();
     projectExportEdges();
     projectWheelClock();
+    projectPlayback();
     projectExpression();
     projectWheelRecall();
     projectSaveSessions();

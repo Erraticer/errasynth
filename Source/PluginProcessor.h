@@ -209,6 +209,15 @@ public:
     double demoPreviewPpq() const;
     juce::String demoPreviewStatus() const;
     bool legacyPatternMix() const { return legacyMix_.load(); }
+    // A temporary, explicit audition. It never arms playback in the host or
+    // changes the saved project source. Only the message thread starts one.
+    bool startProjectPreview();
+    void stopProjectPreview() noexcept;
+    // Closing the editor may only cancel the temporary preview. Some older
+    // projects own an independent transport that must survive the window.
+    void dismissProjectPreview() noexcept { projectRequest_.store (false, std::memory_order_release); }
+    bool projectPreviewActive() const noexcept;
+    bool projectHostBusy() const noexcept { return projectHostBusy_.load(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     // A device change takes the audio thread away mid-take, and a recorder left
@@ -430,8 +439,22 @@ public:
         juce::String label;
         juce::File source;
     };
-    bool kitTargetEmpty() const;
-    bool publishKit (const KitDraft&);
+    // A confirmation is valid only for the same SAMPLE bank and edit history.
+    struct KitTarget
+    {
+        const void* bankOwner = nullptr;
+        int version = 0, zones = 0;
+        std::uint64_t epoch = 0;
+        bool empty = false;
+        bool sameBank (const KitTarget& other) const
+        {
+            return bankOwner && bankOwner == other.bankOwner && version == other.version
+                   && zones == other.zones && empty == other.empty;
+        }
+    };
+    KitTarget kitTarget() const;
+    enum class KitResult { ok, targetChanged, invalid };
+    KitResult publishKit (const KitDraft&, const KitTarget&, bool replaceConfirmed, bool slicesOnly);
 
     struct SliceKitReport
     {
@@ -717,6 +740,21 @@ public:
     //  plugin with no editor open). See TakeRecorder.h for the threading rules.
     errasynth::TakeRecorder& recorder() { return recorder_; }
 
+    // Message-thread handoff between editors of this one instance. The draft
+    // is never serialized to a project/preset or used to drive the sampler.
+    struct RecordingDraft
+    {
+        osui::sampleedit::Pcm audio;
+        osui::sampleedit::Edit edit;
+        juce::String lastFile;
+        std::uint64_t context = 0;
+        int take = 0;
+        float peakDb = -100.0f;
+        bool silent = false, pending = false;
+    };
+    RecordingDraft& recordingDraft() { return recordingDraft_; }
+    std::uint64_t recordingContext() const noexcept { return recordingContext_.load(); }
+
     // ---- the live audio stream (`listen`) ----
     //  The ring the `listen` command reads from. Same placement and the same
     //  threading rules as recorder(): filled at the end of processBlock on the
@@ -736,7 +774,11 @@ public:
     //  Message thread only. The audio thread never sees this object; it sees the
     //  snapshot noteSequencer_ made of it (see NoteSequencer.h for the rules).
     errasynth::NotePattern& notePattern() { return notePattern_; }
-    void publishNotePattern() { noteSequencer_.publish (notePattern_); }
+    void publishNotePattern()
+    {
+        if (notePattern_.count == 0) projectRequest_.store (false);
+        noteSequencer_.publish (notePattern_);
+    }
 
     // The page's hand-off, and the port's: bump a revision so a poller can tell
     // "someone else edited this" from "nothing moved", then publish. One writer
@@ -1651,6 +1693,8 @@ private:
     // everywhere else: it is destroyed before the engine, and it holds no
     // reference to it.
     errasynth::TakeRecorder recorder_;
+    RecordingDraft recordingDraft_;
+    std::atomic<std::uint64_t> recordingContext_ { 0 };
     // The live-output ring behind `listen`. Declared next to the recorder for
     // the same reason: filled at the same point of processBlock, read by the
     // control server's connection threads rather than the page.
@@ -1721,6 +1765,13 @@ private:
     // Whether the host transport was rolling the last time processBlock looked,
     // so the grid's playhead and the sequencer agree about "playing".
     std::atomic<bool> hostPlaying_ { false };
+    std::atomic<bool> projectHostBusy_ { false };
+    std::atomic<bool> projectRequest_ { false };
+   #if ! ERRA_FX_ONLY
+    struct ProjectLease;
+    std::unique_ptr<ProjectLease> projectLease_; // swap only under the callback lock
+   #endif
+    void releaseProjectKeys() noexcept;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
 #if ERRA_FX_ONLY
     //  The effect engine's rack. Cached in prepareToPlay because

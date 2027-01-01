@@ -652,7 +652,10 @@ file(GLOB ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/branding/ErraSynth.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/presets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/tunings/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*")
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/skins/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Graphite.erratheme"
+    "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Mist.erratheme"
+    "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Porcelain.erratheme")
 list(APPEND ERRA_SYNTH_RESOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Lato-Regular.ttf"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Lato-Bold.ttf"
@@ -691,6 +694,8 @@ file(GLOB_RECURSE ERRA_AGENT_DOCS CONFIGURE_DEPENDS
 
 juce_add_binary_data(ErraSynthBinaryData SOURCES
     ${ERRA_SYNTH_RESOURCES} ${ERRA_AGENT_DOCS})
+# Fresh profiles and read-only content directories have the same factory skins.
+target_compile_definitions(ErraSynthBinaryData INTERFACE ERRA_BUNDLED_FACTORY_SKINS=1)
 
 # The table AgentKnowledge.h includes: one row per document, naming the symbol
 # juce_add_binary_data invented for it. Generated from Source/ai/agent_manifest.json

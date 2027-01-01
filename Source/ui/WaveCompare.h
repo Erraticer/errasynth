@@ -240,19 +240,22 @@ public:
             const auto guide = juce::String ("SETTINGS > AI MAY PLAY THE KEYBOARD");
             if (! canListen && header.getWidth() < 290)
             {
-                text (g, "试听已关闭   SETTINGS", header.removeFromTop (19), kWarning, true, 11);
+                text (g, "开启试听   SETTINGS", header.removeFromTop (19), kWarning, true, 11);
                 text (g, "AI MAY PLAY THE KEYBOARD", header, kWarning, false, 11);
             }
             else if (! canListen)
             {
                 if (header.getWidth() >= 510)
                     text (g, "OSC 1   波表相位弯曲", header.removeFromLeft (146), kHeadingText, true);
-                text (g, "试听已关闭   " + guide, header, kWarning, true, 12);
+                text (g, "开启试听请到   " + guide, header, kWarning, true, 12);
             }
             else
             {
                 text (g, "OSC 1   波表相位弯曲", header.removeFromLeft (146), kHeadingText, true);
-                text (g, hint.isNotEmpty() ? hint : juce::String ("先试听，再应用"), header,
+                const auto help = header.getWidth() >= 265 ? "点左侧播放键试听，听过的档位才能应用"
+                                : header.getWidth() >= 170 ? "点左侧播放键，试听后可应用"
+                                : "先试听，再应用";
+                text (g, hint.isNotEmpty() ? hint : juce::String (help), header,
                       hint.isEmpty() ? juce::Colour (kBodyText) : juce::Colour (kWarning), false, 12);
             }
             for (int i = 0; i < 4; ++i) drawRow (g, i);

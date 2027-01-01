@@ -36,6 +36,23 @@ def audit_ready_advice(text, fx, sessions=False):
         for lang in ('english', 'chinesesimplified'):
             if bool(re.search(rf'(?m)^{lang}\.{key}=\S', text)) != expected:
                 raise ValueError(f'Unexpected translation for {lang}.{key}')
+    task = re.findall(r'(?im)^\s*Name:\s*"agentskill";[^\n]*$', text)
+    if fx:
+        if task or 'OfferAgentSkill(' in text:
+            raise ValueError('FX must not register the instrument skill')
+    else:
+        if len(task) != 1 or re.search(r'(?i)\b(?:unchecked|checkedonce|components)\b', task[0]):
+            raise ValueError('Offer the skill by default for every instrument format')
+        offer = text.partition('procedure OfferAgentSkill(')[2].partition('end;')[0]
+        page = text.partition('procedure CurPageChanged(')[2].partition('end;')[0]
+        if ('OfferAgentSkill(CurPageID);' not in page
+                or 'if (CurPageID <> wpSelectTasks) or SkillDefaultShown or WizardSilent then Exit;' not in offer
+                or 'SkillDefaultShown := True;' not in offer
+                or "if not ExplicitSetupTasks then WizardSelectTasks('agentskill');" not in offer
+                or not all(f"Pos('/{key}=', Arg)" in text for key in ('TASKS', 'MERGETASKS', 'LOADINF'))):
+            raise ValueError('Offer the skill once without overriding unattended or explicit choices')
+        if re.search(r'(?im)^UsePreviousTasks\s*=\s*(no|false)\b', text):
+            raise ValueError('Preserve unrelated upgrade choices')
     body = text.split('function PersonalTaskAdvice:', 1)[-1].split('end;', 1)[0]
     if 'if not IsAdminInstallMode then Exit;' not in body:
         raise ValueError('Personal task advice must be scoped to all-users mode')

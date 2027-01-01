@@ -1,6 +1,8 @@
 #pragma once
+#include "ExportDialog.h"
 
 #include "../PluginProcessor.h"
+#include "../ExportFile.h"
 #include "PianoRollParts.h"
 #include "DemoTransport.h"
 #include "ProjectDemoSave.h"
@@ -150,9 +152,10 @@ namespace osui
 
         // Do not re-encode the 96 PPQ projection. Tempo changes, controllers
         // and the original track boundaries live only in the SMF bytes.
-        static bool writeMidi (const juce::File& dest, const Snapshot& snap)
+        static bool writeMidi (const juce::File& dest, const Snapshot& snap,
+                               errasynth::exportfile::Policy mode = errasynth::exportfile::Policy::createNew)
         {
-            return snap && snap->smf.getSize() > 0 && dest.replaceWithData (snap->smf.getData(), snap->smf.getSize());
+            return snap && errasynth::exportfile::writeBytes (dest, snap->smf.getData(), snap->smf.getSize(), mode);
         }
 
         bool keyPressed (const juce::KeyPress& key) override
@@ -175,6 +178,12 @@ namespace osui
             {
                 play_.setToggleState (busy, juce::dontSendNotification);
                 play_.setName (busy ? "Stop demo" : "Preview demo");
+                // JUCE exposes the button text to assistive clients, independently of its name.
+                play_.setButtonText (play_.getName());
+                play_.setTooltip (busy ? "Stop demo (Esc)"
+                                       : "Preview this phrase once, independently of host transport and loop length.");
+                if (auto* handler = play_.getAccessibilityHandler())
+                    handler->notifyAccessibilityEvent (juce::AccessibilityEvent::titleChanged);
             }
             const auto current = busy || error_.isEmpty() ? transport_->status() : error_;
             if (current != status_)
@@ -302,9 +311,10 @@ namespace osui
         {
             return juce::String::fromUTF8 (UiSettings::get().factLanguage() == "zh" ? zh : en);
         }
-        bool write (const juce::File& file, const Snapshot& snap)
+        bool write (const juce::File& file, const Snapshot& snap,
+                    errasynth::exportfile::Policy mode = errasynth::exportfile::Policy::createNew)
         {
-            if (writeMidi (file, snap))
+            if (writeMidi (file, snap, mode))
                 return true;
             fail (text ("Could not write MIDI.", "无法写入 MIDI 文件。"));
             return false;
@@ -324,20 +334,22 @@ namespace osui
             if (! safe) return;
             error_.clear();
             chooser_ = std::make_unique<juce::FileChooser> (text ("Save original DEMO MIDI", "保存原始 DEMO MIDI"),
-                Processor::generatedMidiDir().getChildFile (stem + ".mid"), "*.mid");
-            chooser_->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                Processor::generatedMidiDir().getChildFile (stem + ".mid"), "*.mid;*.midi");
+            chooser_->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                 [safe, snap] (const juce::FileChooser& c)
                 {
                     if (! safe || safe->retiring_ || ! safe->choosing_ || safe->chooser_.get() != &c) return;
                     safe->choosing_ = false;
                     const auto file = c.getResult();
                     if (file == juce::File() || ! safe->current (snap)) return;
-                    const auto dest = file.hasFileExtension ("mid") ? file : file.withFileExtension ("mid");
-                    // A native overwrite confirmation applies only to the path it showed.
-                    if (dest != file && dest.exists())
-                        safe->fail (text ("Choose a new MIDI filename.", "请使用新的 MIDI 文件名。"));
-                    else safe->write (dest, snap);
+                    confirmExport (*safe, file, "mid;midi", [safe, snap, file, chooser = &c] (auto mode)
+                    {
+                        if (! safe || safe->retiring_ || safe->chooser_.get() != chooser || ! safe->current (snap)) return;
+                        const auto dest = errasynth::exportfile::midiDestination (file, mode);
+                        if (dest.file == juce::File{})
+                            safe->fail (text ("Choose a .mid or .midi filename.", "请选择 .mid 或 .midi 文件名。"));
+                        else safe->write (dest.file, snap, dest.mode);
+                    });
                 });
         }
         Processor& proc_;

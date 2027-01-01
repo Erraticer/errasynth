@@ -1,5 +1,8 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#if defined (ERRA_BUNDLED_FACTORY_SKINS)
+ #include <BinaryData.h>
+#endif
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -582,16 +585,8 @@ namespace ostheme
 
     // The name of the compiled-in skin - the one that needs no file on disk.
     //
-    // NOT "Default" any more. Since 2026-10-15 the startup default is the
-    // shipped NeuLight (`UiSettings::themeName_`), and a stock look still called
-    // "Default" would be naming a role it no longer holds: the SKIN menu would
-    // tick the word next to a look that a fresh install does not open on. So the
-    // stock table was renamed - it is the look the first releases had, and it is
-    // still here, under its own name.
-    //
-    // "Default" is still *read* as this name (canonicalSkinName), which is what
-    // keeps a settings file written before the rename on exactly the look it was
-    // written with - an old "Default" must not silently become NeuLight.
+    // "Default" is a legacy alias for Classic. Changing the first-run
+    // preference to Mist must not change the look of a saved setup.
     inline const char* const kStockSkinName = "Classic";
 
     // One name for the stock table, however it was spelled. Empty means it (a
@@ -1150,18 +1145,43 @@ namespace ostheme
                                                  : page.brighter (0.06f);
     }
 
+   #if defined (ERRA_BUNDLED_FACTORY_SKINS)
+    inline constexpr const char* bundledFactoryNames[] = { "Graphite", "Mist", "NeuLight", "Porcelain" };
+
+    inline juce::String bundledFactoryText (const juce::File& file)
+    {
+        for (const auto* name : bundledFactoryNames)
+            if (file.getFileName().equalsIgnoreCase (juce::String (name) + ".erratheme"))
+            {
+                int size = 0;
+                const auto key = juce::String (name) + "_erratheme";
+                if (const auto* bytes = BinaryData::getNamedResource (key.toRawUTF8(), size))
+                    return juce::String::fromUTF8 (bytes, size);
+            }
+        return {};
+    }
+   #endif
+
     inline LoadResult loadFromFile (const juce::File& file)
     {
         LoadResult r;
 
-        if (! file.existsAsFile())
+        const bool onDisk = file.existsAsFile();
+        juce::String text;
+        if (onDisk)
+            text = file.loadFileAsString();
+       #if defined (ERRA_BUNDLED_FACTORY_SKINS)
+        else
+            text = bundledFactoryText (file);
+       #endif
+        if (! onDisk && text.isEmpty())
         {
             r.ok = false;
             r.detail = "skin not found: " + file.getFileName();
             return r;
         }
 
-        const auto parsed = juce::JSON::parse (file.loadFileAsString());
+        const auto parsed = juce::JSON::parse (text);
         auto* obj = parsed.getDynamicObject();
         if (obj == nullptr)
         {
@@ -1329,6 +1349,11 @@ namespace ostheme
             for (const auto& entry : juce::RangedDirectoryIterator (skinsDir, false, "*.erratheme"))
                 found.add (entry.getFile().getFileNameWithoutExtension());
 
+       #if defined (ERRA_BUNDLED_FACTORY_SKINS)
+        // Keep a user's spelling and contents when a factory name is already on disk.
+        for (const auto* name : bundledFactoryNames)
+            found.addIfNotAlreadyThere (name, true);
+       #endif
         found.sort (true);
         for (const auto& f : found)
             // A file that spells one of the stock table's names can never be
