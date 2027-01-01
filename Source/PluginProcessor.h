@@ -929,6 +929,7 @@ public:
     // A message-thread bridge edit must not end another control's gesture.
     bool moduleEditBusy() const { return undoGestureActive_ || applyingUndoSnapshot_ || inPresetLoad; }
     void beginUndoGesture();
+    void beginSampleGesture();
     void endUndoGesture();
     void commitUndoPoint();
     void armUndoCommit();

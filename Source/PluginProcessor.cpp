@@ -7168,15 +7168,23 @@ bool ErraSynthAudioProcessor::savePreset (const juce::File& f){
     return true;
 }
 
-// Zone table edits can publish a bank without a processor gesture. Preserve
-// those edits before replacing audio, even with an existing undo history.
+// A bank can also be published outside an editor gesture. PROJECT has its
+// own history, so take a boundary for that too before changing the bank.
 static void preserveSampleEdits (ErraSynthAudioProcessor& processor,
                                  const osundo::Snapshot* previous, vital::Sample& sample)
 {
     if (! previous || ! previous->sample) return;
     const vital::Sample::BankRead view (sample);
-    if (! previous->sample->matches (*view.operator->(), sample.getName()))
+    if (! previous->sample->matches (*view.operator->(), sample.getName())
+        || previous->pattern != juce::String (processor.notePattern().toString()))
         processor.commitUndoPoint();
+}
+
+void ErraSynthAudioProcessor::beginSampleGesture()
+{
+    beginUndoGesture();
+    if (auto* sample = vital ? vital->getSample() : nullptr)
+        preserveSampleEdits (*this, undoHistory_.current(), *sample);
 }
 
 juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
@@ -7644,6 +7652,8 @@ ErraSynthAudioProcessor::sliceBufferToKit (juce::AudioBuffer<float> audio, doubl
 
     //  The one hand-over. Everything above is offline work on this thread; this
     //  line is the only thing the audio thread ever sees change.
+    UndoScope gesture (*this);
+    preserveSampleEdits (*this, undoHistory_.current(), *sample);
     report.replacedZones = sample->zoneCount();
     const int built = sample->replaceZones (specs);
 
