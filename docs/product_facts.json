@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2027-01-01。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。Linux 实验版按 2026-12-26 的独立发布页核对。",
+  "_comment": "Windows 版本与发布渠道核对于 2027-01-01。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。macOS 与 Linux 实验版按各自标签核对。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.29",
-    "development_version": "0.4.30",
+    "version": "0.4.30",
+    "development_version": "0.4.31",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
     "category": "software synthesizer (VST3 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.29"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30"
   },
 
   "platforms": {
@@ -34,33 +34,39 @@
     },
     "macos": {
       "supported": "experimental",
-      "release_tag": "v0.4.15-macos-beta.1",
-      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1",
-      "architectures": ["Apple Silicon"],
-      "arch": "arm64",
+      "release_tag": "v0.4.30-macos-beta.1",
+      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1",
+      "architectures": ["Apple Silicon", "Intel"],
+      "arch": "arm64 / x86_64",
       "formats": ["Standalone", "VST3", "AU"],
       "vst2": false,
-      "status": "Apple Silicon 公开实验版。未做 Developer ID 签名和 Apple 公证，真实宿主验证有限。不含 Windows Agent Bridge 安装器和音频转 MIDI。"
+      "status": "0.4.30 Beta 1 按架构分包。乐器与 FX 均有三种格式。临时本机签名，未使用 Developer ID 或 Apple 公证。外部控制采用乐器包脚本与本机 Python 3.10+。",
+      "previous_release": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1",
+      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1",
+      "versions": "macOS 13.0+",
+      "guide": "docs/MACOS_BUILD.md",
+      "unverified": "真实 DAW、AU 注册、实体音频和 MIDI 设备。"
     },
     "linux": {
       "supported": "experimental",
-      "release_tag": "v0.4.23-linux-pilot.1",
-      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1",
-      "source": "https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f",
+      "release_tag": "v0.4.30-linux-pilot.1",
+      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1",
+      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1",
       "guide": "docs/LINUX.md",
       "versions": "Ubuntu 24.04 x86_64",
       "arch": "x86_64",
       "formats": ["Standalone", "VST3"],
       "vst2": false,
-      "status": "0.4.23 Linux Pilot 1 公开实验版，仅含独立乐器和 VST3 乐器。未签名，无安装器或自动更新，不含 FX 插件、旋律转录或额外 Sessions 音色库。",
-      "verification": "在 Xvfb、ALSA 空设备和 JUCE 测试宿主下验证了启动、MIDI 发声、状态恢复和五实例离线渲染。",
-      "unverified": "真实 DAW、实体音频与 MIDI、桌面 X11、XWayland、原生 Wayland、JACK、直接 PipeWire 和其他发行版。"
+      "status": "0.4.30 Linux Pilot 1，独立乐器和 VST3 乐器。两种下载均带 Bridge 1.15.2，外部控制可用 Ubuntu 系统 Python 3.12。带库版含 1,616 个 Sessions 预设。已有完整库可仅下载程序。未签名，无安装器、FX 或转录。",
+      "verification": "测试范围以本版验收记录为准。Xvfb、ALSA 空设备和 JUCE 测试宿主不代表真实 DAW 或硬件。",
+      "unverified": "真实 DAW、实体音频与 MIDI、桌面 X11、XWayland、原生 Wayland、JACK、直接 PipeWire 和其他发行版。",
+      "previous_release": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1"
     }
   },
 
   "requirements": {
-    "os": "Windows 10/11 x64 正式版，或 Apple Silicon macOS 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
-    "host": "Windows 0.4.29 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
+    "os": "Windows 10/11 x64 正式版，或 macOS 13+ Apple Silicon / Intel 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
+    "host": "Windows 0.4.30 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
     "account": false,
     "internet": "手动演奏可离线。在线更新检查、远程模型及远程音频生成需要网络。",
     "ilok": false,
@@ -178,10 +184,11 @@
   },
 
   "external_agent": {
-    "windows_instrument": "随乐器安装和更新 Agent Bridge 1.15.1，个人 Skill 注册可选。使用本地命令或 stdio MCP，无须在合成器内配置模型密钥。",
+    "windows_instrument": "乐器安装器更新 Bridge 1.15.2，个人 Skill 可选。仅 Windows 乐器提供 CHECK & COPY 实例核对。FX 使用乐器桥。外部客户端需有本机命令或 stdio MCP 权限。",
     "guide": "docs/AGENT_QUICKSTART_ZH.md",
     "target": "同时核对产品类型、端口和实例 ID。",
-    "audio": "音频接收能力取决于客户端和模型。参数回读与音频测量不能替代听音。"
+    "audio": "音频接收能力取决于客户端和模型。参数回读与音频测量不能替代听音。",
+    "experimental": "macOS 与 Linux 使用外部 Python，不提供 Windows 乐器的 CHECK & COPY。"
   },
 
   "ai_page": {
@@ -199,7 +206,7 @@
     "install_admin": "C:\\Program Files\\ErraSynth",
     "install_per_user": "%LOCALAPPDATA%\\Programs\\ErraSynth",
     "vst3": "公共 VST3 目录下的 ErraSynth.vst3（bundle，插件在自己旁边找 Modules\\）",
-    "vst2": "旧版目录由用户指定。Windows 0.4.29 不分发 VST2。",
+    "vst2": "旧版目录由用户指定。Windows 0.4.30 不分发 VST2。",
     "third_party_libs": {
       "serum1": "文档\\Xfer\\Serum Presets",
       "serum2": "Serum 2 自己的库（S2 Tables 子目录）",
@@ -237,7 +244,7 @@
   "do_not_say": [
     "不要说 772 或 ~770 个参数（旧文档里的过时数字，真值是 855 / 877）",
     "Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64 试用，不要承诺正式支持、其他发行版兼容或真实 DAW 与声卡已验证",
-    "macOS 仅提供 Apple Silicon 实验包，不能承诺 Intel 兼容、与 Windows 同步或已完成真实 DAW 验证",
+    "macOS 两个架构分包，不承诺与 Windows 功能相同或已通过真实 DAW 验证",
     "不要把端口写死成 9765 当唯一答案（多开会变）",
     "不要承诺发布日期或「下个版本会加」",
     "不要说音色和 Serum 一模一样（导入是有损的）",

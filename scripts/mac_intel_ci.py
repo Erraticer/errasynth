@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
-LOCK = '2dd4f1aaef6c911d570d0e668956fe5eb49515431fa610d539c2cdb4d50a6750'
+LOCK = 'ea984394f8bc809a72aa8f45227659a0df6a85b7b9b3622b1785353b5a7a7128'
 JUCE = '51a8a6d7aeae7326956d747737ccf1575e61e209'
 VITAL = 'errasynth-vital-source-0.4.21'
 PINS = {

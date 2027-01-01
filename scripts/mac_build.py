@@ -265,6 +265,10 @@ def stage(work, cfg, products, formats, archs, version, revision):
         '实验版，临时签名，未公证。遇到系统阻止请停止并保留安全设置。先用空白工程。\n'
         '保留完整插件包。乐器内含 Python 脚本，需另有 Python 3.10+。FX 不重复附带。\n'
         '不含音频转 MIDI、Windows 离线草稿或个人技能安装器。\n'
+        'AU 仅检查元数据，未验证真实宿主或硬件。更新提示按本机架构打开官网，不会自动安装。\n'
+        '可选的 1,616 项 Sessions 音色库需另行下载，已有完整库可直接沿用。https://errasynth.pages.dev/zh/#sessions\n'
+        '在 AI → External Agent 用 COPY PROMPT 让同机同账户的助手先只读核对实例 ID、类型和版本。\n'
+        '可选 COPY MCP CONFIG。FX 可先经乐器配置 MCP，再从目标 FX 复制提示。重开实例后重新复制。\n'
         'Experimental, ad hoc signed, not notarized. Stop if blocked. Keep bundles intact.\n'
         'Test in an empty project. Remove only the test copies to uninstall.\n'
         'Use the .app directly. VST3 and AU user locations are ~/Library/Audio/Plug-Ins/VST3/ '
@@ -276,6 +280,11 @@ def stage(work, cfg, products, formats, archs, version, revision):
         'If needed, use a working Python 3.10+ absolute path in the client. Keep -I -B -X utf8. '
         'Use --discover only for your own local instances. Do not share its output.\n'
         'No duplicate bridge in FX, transcription, Windows draft worker or skill registration.\n'
+        'AU metadata only. Real DAWs and hardware remain unverified. Updates open the page for your architecture.\n'
+        'The optional 1,616 Sessions presets are separate. Reuse your existing library or visit https://errasynth.pages.dev/#sessions\n'
+        'In AI → External Agent choose COPY PROMPT. Have a trusted assistant on the same computer and account '
+        'confirm the instance ID, type and version before editing. COPY MCP CONFIG is optional. For FX, configure '
+        'the instrument Bridge and copy the target FX prompt. Copy again after reopening.\n'
         'See licences/ and the matching source archive for this build.\n', encoding='utf8')
     run('ditto', '-c', '-k', '--norsrc', '--noextattr', '--noacl', '--keepParent', out, work / (out.name + '.zip'))
     print('Internal staging:', out)
@@ -533,7 +542,7 @@ def execute(report):
             'ErraPresetAssetsProbe', 'ErraOfflineProbe', 'ErraFactoryProbe', 'ErraReliabilityTest', 'ErraAgentProbe',
             'ErraUpdateCheckProbe')
         feed = work / 'version-test.json'
-        feed.write_text(json.dumps(dict(version='0.4.30', platform='macos-' + platform.machine())), encoding='utf8')
+        feed.write_text(json.dumps(dict(version='0.4.31', platform='macos-' + platform.machine())), encoding='utf8')
         updates = dict(env)
         updates.pop('ERRA_SYNTH_UPDATE_URL', None)
         run(build / 'ErraUpdateCheckProbe', feed.name, cwd=work, env=updates, timeout=60)

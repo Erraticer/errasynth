@@ -108,7 +108,7 @@ def exercise(call, pid, previous, check_mcp=None):
     session = ["--session", str(item["port"]), item["instanceId"]]
     ident = session[2]
     need(item["sessionArgs"] == session and item["pid"] == pid and item["pluginKind"] == "instrument"
-         and item["version"] == "0.4.30" and "token" not in item
+         and item["version"] == "0.4.31" and "token" not in item
          and re.fullmatch("[0-9a-f]{32}", ident) and ident != "0" * 32 and ident != previous,
          "identity mismatch")
     hello = call(*session)
@@ -145,7 +145,7 @@ def run(host, files, mac, work):
     env = mac.probe_environment(profile)
     env.update(HOME=str(profile), CFFIXED_USER_HOME=str(profile), ERRA_SYNTH_SPLASH="0",
                PYTHONDONTWRITEBYTECODE="1")
-    (profile / "offline.json").write_text('{"version":"0.4.30"}', encoding="utf8")
+    (profile / "offline.json").write_text('{"version":"0.4.31"}', encoding="utf8")
     entries = {}
     python = panel_python()
     for fmt in mac.FORMATS:

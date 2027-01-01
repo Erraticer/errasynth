@@ -1,3 +1,53 @@
+> Historical release information for 0.4.30. For this macOS 0.4.31 experiment see [the included source guide](MACOS_BUILD.md).
+> 以下为 0.4.30 发布时的资料。本次 macOS 0.4.31 实验版见[配套构建说明](MACOS_BUILD.md)。
+
+# ErraSynth 0.4.30 · Ubuntu 24.04 x86_64 · Pilot 1
+
+[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md) · [Release notes](https://errasynth.pages.dev/changelog/#linux) · [更新日志](https://errasynth.pages.dev/zh/changelog/#linux)
+
+This unsigned pilot contains the Standalone and VST3 **instruments** and Bridge 1.15.2. The two downloads use identical programs. There is no FX, VST2, transcription or offline draft worker. The update check uses system HTTPS and does not install updates.
+
+两种下载均含独立乐器、VST3 乐器和 Bridge 1.15.2。程序相同，选一份即可。未签名，无 FX、VST2、音频转 MIDI 或离线草稿进程。更新检查依赖系统 libcurl 和 CA 证书，不自动安装。
+
+| Download / 下载 | Intended use / 适用情况 | SHA-256 |
+| --- | --- | --- |
+| [With Sessions / 带音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-with-sessions.tar.gz) · 193.4 MiB | 1,616 presets with MIDI demos / 420 个常规音色、1,196 个预览音色，均含示范 MIDI | [Full / 带库版](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS-With-Sessions.txt) |
+| [Program only / 仅程序](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4.tar.gz) · 42.9 MiB | Keep your library / 已有完整库无需重下 | [Program and sources / 程序与源码](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS) |
+
+## First launch / 首次使用
+
+1. Compare `sha256sum` for the archive with the corresponding entry above. Extract to a fresh writable directory. As a regular user, run `sha256sum -c SHA256SUMS` there. Start the full download with `./Start-with-Sessions.sh` to try its library on a fresh profile. Saved content preferences and an existing `ERRA_SYNTH_CONTENT_DIR` take priority. Use `./Standalone/ErraSynth` for normal startup.
+2. Keep the whole VST3 bundle with Modules and AgentBridge. Scan a single copy in a blank project. For VST3, choose the extracted `Sessions` directory in **SETTINGS → CONTENT**. This preference persists. If using a personal library, back it up and copy only missing files from `Sessions/Presets/ErraSynth Sessions` into `Presets/ErraSynth Sessions` under your existing content folder. Keep the categories.
+3. Clear filters, use **PRESETS → Options → Refresh library** and try **Acrylic Racket**. Back up edits and restore your previous content location before removing the extracted folder.
+
+1. 先比对下载文件与对应校验表的摘要，解压到新的可写目录。在解压目录用普通账户运行 `sha256sum -c SHA256SUMS`。首次体验带库版可运行 `./Start-with-Sessions.sh`。已保存的内容目录和已有的 `ERRA_SYNTH_CONTENT_DIR` 设置优先。常规启动请用 `./Standalone/ErraSynth`。
+2. 宿主只扫描一个完整的 VST3 包，保留 Modules 和 AgentBridge。使用 VST3 时可以在 **SETTINGS → CONTENT** 选择解压后的 `Sessions`。程序会保存这个选择。希望继续使用个人库时，请先备份，再将 `Sessions/Presets/ErraSynth Sessions` 中缺少的文件按原分类补到原内容目录的 `Presets/ErraSynth Sessions` 下。
+3. 清除筛选，在 **PRESETS → Options** 刷新，搜索 **Acrylic Racket** 并试听。移除解压目录前请备份个人改动，并恢复之前的内容目录。
+
+## External control / 外部控制
+
+Optional control uses Ubuntu’s system Python 3.12 and the standard library. With Standalone running, a trusted local client can run `python3 -I -B Standalone/AgentBridge/tools/errasynth_mcp.py --discover`. The VST3 script is under `Contents/Resources/AgentBridge/tools/`. Do not share instance listings.
+
+Keep the instrument open. In **AI → External Agent**, use **COPY PROMPT**. Ask a trusted local assistant on the same account to run the read-only check in the prompt. Verify the product, version, port and instance ID before edits. Copy a fresh prompt after reopening. If the test fails, check Python 3.10+, the script path and listener first. **COPY MCP CONFIG** is optional for local MCP clients.
+
+演奏无需运行脚本。用同账户下的本机助手时，在 **AI → External Agent** 点击 **COPY PROMPT**，让助手先执行提示里的只读检查。修改前核对产品、版本、端口及实例 ID，重开后重新复制。测试失败时先核对 Python 3.10 或更高版本、脚本路径和监听状态。支持 MCP 的客户端也可使用 **COPY MCP CONFIG**。Windows 乐器的 CHECK & COPY 不适用于此包。
+
+## Rebuild and test / 构建与验证
+
+Follow the [paired-source instructions](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md#from-the-paired-source-archives) or [中文指南](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_ZH.md). Use the release tag above in place of any moving test branch. Verify both source archives and their inner manifests. Set `ERRA_PATCHED_SOURCE` to the absolute path of the matching patched-source directory. From project-source run `bash scripts/linux_smoke/pilot.sh`. Do not reapply the JUCE or Vital patches.
+
+使用对应实验标签，勿套用 Windows 主线构建步骤。先校验两份源码，再按说明构建。Xvfb、ALSA 空设备和 JUCE 测试宿主仅用于自动化检查。真实 DAW、实体音频和 MIDI 硬件、Wayland 与其他发行版需独立验证。
+
+## Earlier release / 历史版本
+
+[0.4.23 Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Original guide / 旧版完整说明](https://github.com/Erraticer/errasynth/blob/bcde8b5c7e20feb545cbc36294b2df0036323451/docs/LINUX.md) · [Original source / 原始源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f)
+
+<details>
+<summary>Archive only · 0.4.23 Ubuntu Pilot 1 · 历史记录，不适用于 0.4.30</summary>
+
+> These earlier instructions do not apply to the current packages. Keep platform security protections enabled.
+> 以下内容仅供旧版查阅。请勿按旧步骤改变安全设置。
+
 # ErraSynth 0.4.23 · Linux Pilot 1
 
 **Ubuntu 24.04 x86_64** · [Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Source / 源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f) · [Feedback / 反馈](https://github.com/Erraticer/errasynth/issues/1)
@@ -165,3 +215,5 @@ Audio / 音频        Device, backend, sample rate, buffer, MIDI
 Steps / 操作        Steps, instance count, save and reopen
 Result / 结果       Expected, actual, first error or exit code (redacted / 已脱敏)
 ```
+
+</details>

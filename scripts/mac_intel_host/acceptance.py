@@ -194,7 +194,7 @@ def bundles(work, mac, arch, extracted=None):
             need(bundle.is_dir() and not bundle.is_symlink() and bundle.resolve().is_relative_to(work.resolve()),
                  'Missing or external bundle')
             with contextlib.redirect_stdout(io.StringIO()):
-                exe = mac.check_info(bundle, product, fmt, '0.4.30')
+                exe = mac.check_info(bundle, product, fmt, '0.4.31')
             need(exe.resolve().is_relative_to(bundle.resolve()), 'External executable')
             digest, signing = inspect_executable(exe, fmt, arch)
             extra = ''
@@ -211,7 +211,7 @@ def bundles(work, mac, arch, extracted=None):
 
 def validate_report(work, summary, lock, arch):
     need(summary['result'] == 'passed' and summary['manifest_sha256'] == lock
-         and summary['version'] == '0.4.30' and summary['base'] == 'f6e6496d8a3ea16f94016c8153ca2cdc5aece6bf'
+         and summary['version'] == '0.4.31' and summary['base'] == 'f6e6496d8a3ea16f94016c8153ca2cdc5aece6bf'
          and summary['system'] == 'Darwin' and summary['machine'] == arch
          and summary['architectures'] == [arch] and summary['config'] == 'Release'
          and summary['products'] == ['ErraSynth', 'ErraSynthFX']
@@ -231,6 +231,7 @@ def validate_report(work, summary, lock, arch):
                        'PASS POSIX prompt, JSON, target identity and bundle paths']),
             ('live-demo', [
                 'PASS editor key labels across all 128 MIDI notes and slice pad numbers',
+                'PASS PROJECT pitch framing on replacement, resize and manual scroll',
                 'PASS zone replacement undo, empty slot recall and real silence',
                 'PASS AI sample undo restores tuning and pan and protects later edits',
                 'PASS zone edit and direct Agent slice preserve PROJECT and the redo branch',
@@ -293,7 +294,7 @@ def render(work, kit, mac, files, known, arch):
         profile = work / ('audio-' + test)
         env = mac.probe_environment(profile)
         env.update(HOME=str(profile), CFFIXED_USER_HOME=str(profile), ERRA_SYNTH_SPLASH='0')
-        (profile / 'offline.json').write_text('{"version":"0.4.30"}', encoding='utf8')
+        (profile / 'offline.json').write_text('{"version":"0.4.31"}', encoding='utf8')
         proc = sp.run([host, product, files[(product, 'VST3')]], cwd=profile, env=env,
                       capture_output=True, timeout=180)
         reason = {3: 'bundle', 4: 'class', 5: 'instance', 6: 'channels', 7: 'audio'}.get(proc.returncode, 'process')

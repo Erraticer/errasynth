@@ -30,7 +30,7 @@ def inventory(folder, mac):
 
 
 def unpack(work, mac, arch, lock):
-    stem = mac.package_name("0.4.30", [arch])
+    stem = mac.package_name("0.4.31", [arch])
     archive = work / (stem + ".zip")
     before = mac.sha(archive)
     origin = work / stem
@@ -88,7 +88,7 @@ def source(kit, dest, lock):
 
 def collect(kit, work, dest, arch, lock, mac, tested):
     dest.mkdir()
-    stem = mac.package_name("0.4.30", [arch])
+    stem = mac.package_name("0.4.31", [arch])
     candidate = stem + "-experiment"
     binary = dest / (candidate + ".zip")
     shutil.copyfile(work / (stem + ".zip"), binary)

@@ -1,14 +1,14 @@
-name: macOS native ROLL and Mist checks
+name: macOS 0.4.31 native Beta 1
 "on":
   push:
-    branches: [ci/macos-0431-roll]
+    branches: [ci/macos-0431-release]
 permissions: {}
 jobs:
   native:
     if: >-
       github.repository == 'Erraticer/errasynth' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/ci/macos-0431-roll' &&
+      github.ref == 'refs/heads/ci/macos-0431-release' &&
       github.event.forced == false && github.event.deleted == false
     strategy:
       fail-fast: false
@@ -48,5 +48,25 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 tools/piano_roll_timeline_test.cpp -o "$RUNNER_TEMP/roll-test"
           "$RUNNER_TEMP/roll-test"
-          python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH"
+          grep -Fxq 'project(ErraSynth VERSION 0.4.31)' CMakeLists.txt
+          python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH" --output "$RUNNER_TEMP/export-$EXPECTED_ARCH"
+          cd "$RUNNER_TEMP/export-$EXPECTED_ARCH"
+          stem="ErraSynth-0.4.31-macOS-$EXPECTED_ARCH-experiment"
+          for file in "$stem.zip" "$stem-source.tar.gz" SHA256SUMS; do
+            test -f "$file" && test ! -L "$file" || exit 1
+          done
+          shasum -a 256 -c SHA256SUMS
           echo "PASS native Mist, ROLL and PROJECT for $EXPECTED_ARCH" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep only verified candidates and corresponding sources for one day
+        if: success() && contains(github.event.head_commit.message, '[macos-artifacts]')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment
+          path: |
+            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment.zip
+            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment-source.tar.gz
+            ${{ runner.temp }}/export-${{ matrix.arch }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
+          compression-level: 0
