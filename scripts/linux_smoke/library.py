@@ -122,13 +122,23 @@ def check_sound(c, content, key, name, client):
     notes, cc1, bpm = SAMPLES[key]
     require(before == after["data"] and demo["notes"] == notes and demo["cc1"] == cc1
             and abs(demo["bpm"] - bpm) < 0.01 and demo["seconds"] > 0, "wrong_demo_or_project")
-    for attempt in range(4):
+    # Keep the native snapshot and audio checks. A null PCM does not pace the
+    # callback like a real device. Only extend retries for a missed callback lock.
+    prepared = c.hello()["oversamplingStatus"]["prepared"] is True
+    sample = tuple(SAMPLES).index(key) + 1
+    for attempt in range(1, 13):
         try:
             audio = c.analyze(seconds=0.5, isolated=True)
             break
         except client.ErraSynthError as err:
-            if err.code not in ("AUDIO_NOT_READY", "CALLBACK_BUSY", "PATCH_BUSY") or attempt == 3:
-                raise
+            allowed = ("AUDIO_NOT_READY", "CALLBACK_BUSY", "PATCH_BUSY", "SNAPSHOT_UNAVAILABLE",
+                       "INSTANCE_CLOSING", "STALE_INSTANCE", "TIMEOUT", "BAD_ARGUMENT", "UNAUTHORIZED",
+                       "COMMAND_FAILED", "PROTOCOL", "UNREACHABLE", "TOO_MANY_CLIENTS")
+            code = err.code if err.code in allowed else "OTHER"
+            print("isolated", sample, "prepared_before", prepared, "attempt", attempt, code, flush=True)
+            limit = 12 if code == "CALLBACK_BUSY" else 4 if code in ("AUDIO_NOT_READY", "PATCH_BUSY") else 1
+            if attempt >= limit:
+                raise smoke.Failed("isolated_" + code) from None
             time.sleep(0.5)
     require(audio["renderer"] == "isolated" and math.isfinite(audio["fullPeak"])
             and audio["fullPeak"] > 1e-5, "no_sound")
