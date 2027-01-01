@@ -33,6 +33,7 @@
 // ============================================================================
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "json/json.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -564,51 +565,85 @@ namespace diagnostics
                       : juce::String ("settings-RAW.json");
     }
 
-    //  settings.json, with anything that looks like a credential blanked out when
-    //  `redact` is set. Included at all because a bug report is very often about
-    //  a *path* or an endpoint, and the alternative - "attach your settings" - is
-    //  the kind of instruction nobody follows.
-    //
-    //  With redact off this returns the file byte for byte. That is a deliberate
-    //  hole in the usual rule, and the only reason it is allowed to exist is that
-    //  the bundle states in three places that it was opened: the checkbox is off
-    //  by default, SUMMARY.txt names the file "settings-RAW.json", and the
-    //  README's "what is in here" section carries the warning.
+    // Only explicit RAW exports include the original text. Both report paths
+    // use this function, including when the log directory is absent.
+    inline void redactSettingsTree (nlohmann::json& node)
+    {
+        if (node.is_string())
+        {
+            // Endpoints and labels can both contain URLs. A query, fragment or
+            // userinfo can carry credentials even when the field name is benign.
+            const auto& text = node.get_ref<const std::string&>();
+            const auto first = text.find ("//");
+            if (first == std::string::npos) return;
+            bool hide = text.find_first_of ("?#", first + 2) != std::string::npos;
+            for (auto pos = first; ! hide && pos != std::string::npos; pos = text.find ("//", pos + 1))
+            {
+                const auto end = text.find_first_of ("@/\\ \t\r\n", pos + 2);
+                hide = end != std::string::npos && text[end] == '@';
+            }
+            if (hide) node = "<redacted>";
+        }
+        else if (node.is_array())
+        {
+            for (auto& child : node) redactSettingsTree (child);
+        }
+        else if (node.is_object())
+        {
+            for (auto i = node.begin(); i != node.end(); ++i)
+            {
+                std::string key;
+                for (const char c : i.key())
+                    if (c >= 'A' && c <= 'Z') key += (char) (c + 'a' - 'A');
+                    else if (c >= 'a' && c <= 'z') key += c;
+
+                bool sensitive = false;
+                for (const char* part : { "key", "token", "secret", "password", "auth",
+                                          "credential", "passphrase", "passwd", "bearer", "cookie" })
+                    if (key.find (part) != std::string::npos) { sensitive = true; break; }
+
+                if (sensitive) i.value() = "<redacted>";
+                else redactSettingsTree (i.value());
+            }
+        }
+    }
+
     inline juce::String settingsJson (bool redact)
     {
-        const juce::File f = settingsFile();
-
-        if (! f.existsAsFile())
-            return "(no settings.json)";
-
-        const auto raw = f.loadFileAsString();
-
+        const auto f = settingsFile();
         if (! redact)
-            return raw;
+            return f.existsAsFile() ? f.loadFileAsString() : juce::String ("(no settings.json)");
 
-        auto parsed = juce::JSON::parse (raw);
-        auto* obj = parsed.getDynamicObject();
-
-        if (obj == nullptr)
-            return "(settings.json did not parse)\n\n" + raw;
-
-        // Collected first, then applied: setting a property while iterating the
-        // set that holds it is a modification during traversal.
-        juce::StringArray secretNames;
-
-        for (const auto& p : obj->getProperties())
+        constexpr auto omitted = R"({"omitted":"settings unavailable or outside safe JSON limits"})";
+        try
         {
-            const auto key = p.name.toString().toLowerCase();
+            // Bound the input before allocating. Reject embedded NULs because
+            // some parsers treat them as EOF even when more input follows.
+            juce::FileInputStream in (f);
+            if (! in.openedOk()) return omitted;
+            const auto n = in.getTotalLength();
+            if (n <= 0 || n > 1024 * 1024) return omitted;
+            std::string raw ((size_t) n, '\0');
+            if (in.read (raw.data(), (int) n) != n || in.getStatus().failed()
+                || ! in.isExhausted() || raw.find ('\0') != std::string::npos)
+                return omitted;
 
-            if (key.contains ("key") || key.contains ("token") || key.contains ("secret")
-                || key.contains ("password") || key.contains ("auth"))
-                secretNames.add (p.name.toString());
+            // Stop at the parser boundary, before descending further. A false
+            // callback result alone only discards a value after it is parsed.
+            using Json = nlohmann::json;
+            struct TooDeep {};
+            auto parsed = Json::parse (raw, [] (int depth, Json::parse_event_t event, Json&)
+            {
+                if (depth >= 32 && (event == Json::parse_event_t::object_start
+                                    || event == Json::parse_event_t::array_start))
+                    throw TooDeep {};
+                return true;
+            });
+            if (! parsed.is_object()) return omitted;
+            redactSettingsTree (parsed);
+            return juce::String::fromUTF8 (parsed.dump (2).c_str());
         }
-
-        for (const auto& name : secretNames)
-            obj->setProperty (name, "<redacted>");
-
-        return juce::JSON::toString (parsed, false);
+        catch (...) { return omitted; }
     }
 
     inline juce::String readmeText (const Options& opt)
