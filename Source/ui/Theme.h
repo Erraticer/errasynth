@@ -1,5 +1,8 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_LINUX
+ #include <BinaryData.h>
+#endif
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1150,18 +1153,43 @@ namespace ostheme
                                                  : page.brighter (0.06f);
     }
 
+   #if JUCE_LINUX
+    inline constexpr const char* bundledFactoryNames[] = { "Graphite", "Mist", "NeuLight", "Porcelain" };
+
+    inline juce::String bundledFactoryText (const juce::File& file)
+    {
+        for (const auto* name : bundledFactoryNames)
+            if (file.getFileName().equalsIgnoreCase (juce::String (name) + ".erratheme"))
+            {
+                int size = 0;
+                const auto key = juce::String (name) + "_erratheme";
+                if (const auto* bytes = BinaryData::getNamedResource (key.toRawUTF8(), size))
+                    return juce::String::fromUTF8 (bytes, size);
+            }
+        return {};
+    }
+   #endif
+
     inline LoadResult loadFromFile (const juce::File& file)
     {
         LoadResult r;
 
-        if (! file.existsAsFile())
+        const bool onDisk = file.existsAsFile();
+        juce::String text;
+        if (onDisk)
+            text = file.loadFileAsString();
+       #if JUCE_LINUX
+        else
+            text = bundledFactoryText (file);
+       #endif
+        if (! onDisk && text.isEmpty())
         {
             r.ok = false;
             r.detail = "skin not found: " + file.getFileName();
             return r;
         }
 
-        const auto parsed = juce::JSON::parse (file.loadFileAsString());
+        const auto parsed = juce::JSON::parse (text);
         auto* obj = parsed.getDynamicObject();
         if (obj == nullptr)
         {
@@ -1329,6 +1357,11 @@ namespace ostheme
             for (const auto& entry : juce::RangedDirectoryIterator (skinsDir, false, "*.erratheme"))
                 found.add (entry.getFile().getFileNameWithoutExtension());
 
+       #if JUCE_LINUX
+        // Keep a user's spelling and contents when a factory name is already on disk.
+        for (const auto* name : bundledFactoryNames)
+            found.addIfNotAlreadyThere (name, true);
+       #endif
         found.sort (true);
         for (const auto& f : found)
             // A file that spells one of the stock table's names can never be

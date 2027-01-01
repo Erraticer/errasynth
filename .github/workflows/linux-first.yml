@@ -1,0 +1,116 @@
+name: ErraSynth Ubuntu instrument pilot
+"on":
+  push:
+    branches: [ci/linux-0430-bridge]
+permissions:
+  contents: read
+concurrency:
+  group: erra-linux-0430-bridge
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0430-bridge' && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_ALLOW_PROTOCOL: https
+      JOBS: '3'
+    steps:
+      - name: Prepare temporary Ubuntu runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 git curl libcurl4-openssl-dev ca-certificates binutils pkg-config \
+            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
+      - name: Check public source and parent
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          repo=$(mktemp -d "$RUNNER_TEMP/pilot-src.XXXXXXXX")
+          cd "$repo"
+          git init -q
+          git remote add origin https://github.com/Erraticer/errasynth.git
+          git fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime
+          test ! -e resources/models && test ! -e site
+          ! compgen -G 'resources/fonts/MiSans*' || exit 1
+          grep -Fxq 'project(ErraSynth VERSION 0.4.30)' CMakeLists.txt
+          test -f Source/ui/PosixAgentPanel.h
+          grep -Fq 'PosixAgentPanel.h' Source/ui/ErraSynthEditor.cpp
+          test -f tools/pack_agent_bridge.py
+          test -x /usr/bin/python3
+          /usr/bin/python3 -I -B -c 'import sys; assert sys.version_info >= (3, 10)'
+          test -s /etc/ssl/certs/ca-certificates.crt
+          echo "PILOT_SOURCE=$repo" >> "$GITHUB_ENV"
+      - name: Build, extract and exercise both instruments
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PILOT_SOURCE"
+          bash scripts/linux_smoke/pilot.sh "$RUNNER_TEMP" --disposable-ci
+          results=("$RUNNER_TEMP"/erra-pilot.*/runtime/portable.json)
+          [[ ${#results[@]} == 1 ]]
+          python3 -I -B - "${results[0]}" <<'PY'
+          import json, os, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          if not data["source_build_inaccessible"] or data["status"] != "passed":
+              raise RuntimeError("Missing portable test result")
+          data.update(commit=os.environ["GITHUB_SHA"], index="passed", demo="passed", kit="passed", posix_prompt="passed", linux_update_fixture="passed", https_libcurl="present")
+          text = json.dumps(data, indent=2) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("```json\n" + text + "```\n")
+          print("::notice title=Portable verification::" + json.dumps(data, separators=(",", ":")))
+          PY
+      - name: Prepare corresponding source and inspect the delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PILOT_SOURCE"
+          runs=("$RUNNER_TEMP"/erra-pilot.*/)
+          [[ ${#runs[@]} == 1 ]]
+          run=${runs[0]%/}
+          python3 -I -B scripts/linux_smoke/sources.py "$run" "$GITHUB_SHA"
+          cd "$run/review"
+          sha256sum -c SHA256SUMS
+          mkdir "$run/replay"
+          for f in *-source.tar.gz; do
+            tar -xzf "$f" -C "$run/replay"
+            (cd "$run/replay/${f%.tar.gz}" && sha256sum --quiet -c SHA256SUMS)
+          done
+          deps=("$run"/erra-linux-*/)
+          project=("$run"/replay/*-project-source)
+          patched=("$run"/replay/*-patched-source)
+          export ERRA_PATCHED_SOURCE="${patched[0]}"
+          cd "${project[0]}"
+          python3 -I -B scripts/linux_first.py --prepare-only --output "$run/replay" --cache "${deps[0]}"
+          python3 -I -B scripts/linux_smoke/kit_check.py "$run/replay/check-kit"
+          replay=("$run"/replay/erra-linux-*/)
+          xvfb-run -a cmake -S . -B "$run/replay/check" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DERRA_FX_PLUGIN=OFF -DERRA_FX_PROBE=OFF \
+            -DJUCE_PATH="${replay[0]}JUCE" -DVITAL_SRC="${replay[0]}vital" -DERRA_WASMTIME_DIR="${replay[0]}wasmtime"
+          python3 -B tools/pack_agent_bridge.py "$run/replay/AgentBridge"
+          python3 -B tools/pack_agent_bridge.py --check "$run/replay/AgentBridge"
+          cmp "$run/replay/AgentBridge/tools/errasynth_mcp.py" "$PILOT_SOURCE/tools/errasynth_mcp.py"
+          mkdir "$RUNNER_TEMP/pilot-checked"
+          cp "$run"/review/*.tar.gz "$run/review/SHA256SUMS" "$RUNNER_TEMP/pilot-checked/"
+      - name: Retain only the verified pilot and its sources
+        if: contains(github.event.head_commit.message, '[linux-artifacts]')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubuntu-instrument-review
+          path: |
+            ${{ runner.temp }}/pilot-checked/*.tar.gz
+            ${{ runner.temp }}/pilot-checked/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1

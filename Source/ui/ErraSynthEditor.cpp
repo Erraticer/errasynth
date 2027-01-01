@@ -3420,7 +3420,11 @@ namespace osui
         //  out of the row, SAVE BUNDLE is what the row is for. Three identical
         //  grey slabs said neither. The weight is resolved in refreshSkinColours().
         saveDiag_.getProperties().set ("primary", true);
+       #if JUCE_LINUX
+        openLogs_.setTooltip ("Open the log folder in the file manager");
+       #else
         openLogs_.setTooltip ("open the log folder in Explorer / Finder");
+       #endif
         saveDiag_.setTooltip ("write a zip with this build's version and the most recent logs");
 
         openLogs_.onClick = [this]

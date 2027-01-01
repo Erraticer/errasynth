@@ -168,7 +168,9 @@ static juce::Font faceFor (const juce::String& s, float height, bool bold)
 {
     if (needsCjkFace (s))
     {
-       #if JUCE_MAC
+       #if JUCE_LINUX
+        constexpr auto family = "Noto Sans CJK SC";
+       #elif JUCE_MAC
         constexpr auto family = "PingFang SC";
        #else
         constexpr auto family = "Microsoft YaHei";

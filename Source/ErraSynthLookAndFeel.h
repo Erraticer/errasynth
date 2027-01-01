@@ -449,7 +449,11 @@ public:
         //  for its face, exactly like StartupCard's painted strings do.
         for (const auto c : b.getButtonText())
             if ((juce::uint32) c >= 0x2E80)
+               #if JUCE_LINUX
+                return juce::Font (juce::FontOptions ("Noto Sans CJK SC", h, juce::Font::bold));
+               #else
                 return juce::Font (juce::FontOptions ("Microsoft YaHei", h, juce::Font::bold));
+               #endif
 
         return osui::uifont::font (h, b.getProperties().getWithDefault ("barFace", "").toString() != "quiet");
     }
