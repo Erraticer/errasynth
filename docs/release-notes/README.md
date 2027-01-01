@@ -10,6 +10,7 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 | 官网 |
 | --- | --- | --- | --- | --- |
+| [0.4.29](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) | 2027-01-01 | Windows x64 | 修复 FX 切换过采样后重开工程声音可能改变的问题。SAVE 会按所选格式补全扩展名，乐器和 FX 可分别升级。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.29) |
 | [0.4.28](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) | 2026-12-30 | Windows x64 | 用 DEMO 或 PROJECT 试听 AI 调整，再决定是否应用。Sessions 音色库也可单独下载。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.28) |
 | [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | 在 PRESETS 长按试听。把 DEMO 复制到 PROJECT 时，可一并保留调制轮。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | 快速重开 PROJECT 的另存窗口时，只响应当前窗口的操作。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.26) |
@@ -37,6 +38,20 @@
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | 改进多连接下的控制响应、工具链和预设入口。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.0) |
+
+## Windows 0.4.29 更新详情
+
+[原始附件 · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.29) · [构建 dc44730](https://github.com/Erraticer/errasynth/commit/dc447302b12d270767a8bebc2dfc49bf2e4d304c)
+
+- 以前把 FX 从 2× 改到 4×，直接导出时可能还在用 2×。现在宿主重新准备音频时会应用所选倍率。在 Windows 版 REAPER 7.86 的测试工程中，1×、2×、4×、8× 之间的 12 种切换都通过了对照。每次直接导出都与保存并重开后的导出逐采样一致。
+- 从高倍率切到 1× 再切回，或宿主重置 FX 后，上一段声音可能混进下一段的开头。已清理旁路缓存和效果链中的残音，包括合唱、混响、滤波和失真。连续播放时仍保留自然尾音。
+- SAVE 首项是 ErraSynth 原生格式。例如，输入 Lead.v2 会保存为 Lead.v2.errasynth，标签和内嵌示范 MIDI 一起保留。也可以选 Vital 或 Serum 1 导出。若手填的扩展名与格式冲突，或保存期间换了音色，插件会提示重新选择。
+- 在 PRESETS → Options 选 Open presets folder，可直接打开当前音色目录。复制音色后点 Refresh library。Sessions 仍是原来的 1,616 个音色，内嵌乐句未变，已有完整库无需重下。
+- 乐器与 FX 装在同一台电脑上时，升级向导不再因检查旧目录而意外退出。先保存工程，关闭宿主、独立版、Bridge 和 Draft。沿用原安装范围和目录即可升级，无需先卸载。遇到文件占用或路径冲突，向导会在写入前停止。请保留旧工程依赖的 VST2。
+- Windows 乐器安装器会同时安装或更新 Agent Bridge 1.15.1，只选 VST3 也一样。个人 Skill 注册可取消。FX 不另装 Bridge，乐器 ZIP 仍需手动配置。如果安装时用了其他管理员账户，请在日常使用的账户下核对音色库和 Skill。
+- 旧实例记录较多时，Bridge 会先响应连接请求，再清理旧记录。打开 AI → EXTERNAL AGENT，点 TEST CONNECTION 核对当前实例，再用 COPY PROMPT。若提示版本不匹配，实时连接通过也不能保证旧版支持离线草稿。
+- 用助手对比两段乐句时，可查看匹配响度前的采样峰值。若余量不足 2 dB，报告会建议降低多少增益，不会自动改音量。隔离试听不含用户模块机架，最终电平请在宿主中核对。
+- 感谢 willren5 的六项贡献（#6–#11），包括 FX 过采样和重置修复、减少 WASM 模块链中重复的峰值计算，以及 ARM64 编译与移相器依赖修正。本次更新 Windows 乐器与 FX。macOS 和 Linux 程序仍沿用各自的实验版。
 
 ## Windows 0.4.28 更新详情
 
@@ -287,6 +302,7 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 
 | Version | Released | Platform | Highlights | Website |
 | --- | --- | --- | --- | --- |
+| [0.4.29](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) | 2027-01-01 | Windows x64 | Fixed a change in FX sound after adjusting oversampling and reopening a project. SAVE adds the chosen file extension. The instrument and FX can be upgraded separately. | [Details](https://errasynth.pages.dev/changelog/#v0.4.29) |
 | [0.4.28](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) | 2026-12-30 | Windows x64 | Hear proposed edits on a DEMO or your PROJECT phrase before applying them. The Sessions library is also available separately. | [Details](https://errasynth.pages.dev/changelog/#v0.4.28) |
 | [0.4.27](https://github.com/Erraticer/errasynth/releases/tag/v0.4.27) | 2026-12-28 | Windows x64 | Hold a preset to listen. You can now keep mod-wheel data when copying a DEMO to PROJECT. | [Details](https://errasynth.pages.dev/changelog/#v0.4.27) |
 | [0.4.26](https://github.com/Erraticer/errasynth/releases/tag/v0.4.26) | 2026-12-27 | Windows x64 | PROJECT now ignores actions from a previous save window after a quick reopen. | [Details](https://errasynth.pages.dev/changelog/#v0.4.26) |
@@ -314,6 +330,20 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | Improved control responsiveness with multiple clients, external tools and preset access. | [Details](https://errasynth.pages.dev/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | The installer checks for busy files before writing. | [Details](https://errasynth.pages.dev/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX. | [Details](https://errasynth.pages.dev/changelog/#v0.4.0) |
+
+## Windows 0.4.29
+
+[Original files · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) · [Details](https://errasynth.pages.dev/changelog/#v0.4.29) · [Build dc44730](https://github.com/Erraticer/errasynth/commit/dc447302b12d270767a8bebc2dfc49bf2e4d304c)
+
+- After switching FX from 2× to 4×, the next render could still use 2×. FX now applies the selected factor when the host prepares audio. We tested all 12 changes between 1×, 2×, 4× and 8× in a REAPER 7.86 project on Windows. Each immediate render matched the audio rendered after saving and reopening the project, sample for sample.
+- Switching to 1× and back or resetting FX could leak a moment of the previous signal into the next passage. FX now clears stale audio in the bypass path and effects chain, including chorus, reverb, filters and distortion. Tails still ring out during continuous playback.
+- SAVE lists the native ErraSynth format first. Enter Lead.v2 to save Lead.v2.errasynth with its tags and embedded demo MIDI. You can also export to Vital or Serum 1. A conflicting extension or a preset change while the dialog is open prompts you to choose again.
+- Use PRESETS → Options → Open presets folder to find the active library. Copy your presets there, then choose Refresh library. Sessions has the same 1,616 sounds and embedded phrases. Skip the download if you already have the full set.
+- Fixed the upgrade wizard exiting while checking paths when both products were installed. Save your work and close your DAW, standalone apps, Bridge and Draft. Use the existing install scope and folder to upgrade in place. Setup stops before writing if files are locked or paths conflict. Keep any VST2 plug-ins your older projects rely on.
+- The Windows instrument installer includes Agent Bridge 1.15.1 even for VST3-only installs. Per-user skill registration is optional. FX does not install another Bridge. The instrument ZIP still requires manual setup. If you used a different administrator account, check the library and skill registration under your usual account.
+- Bridge handles connection requests before cleaning up stale instance records. In AI → EXTERNAL AGENT, use TEST CONNECTION to verify the target, then COPY PROMPT. If you see a version mismatch, a successful live connection alone does not confirm offline draft support.
+- For phrase comparisons, the assistant can report sample peaks before loudness matching. With less than 2 dB of headroom, the report suggests a gain reduction without changing the level. Isolated previews skip the custom module rack, so check the final level in your DAW.
+- Thanks to willren5 for six contributions (#6–#11) covering FX oversampling and resets, fewer redundant peak calculations in WASM module chains, an ARM64 build fix and a missing phaser include. This release updates the Windows instrument and FX. The macOS and Linux apps remain on their existing experimental builds.
 
 ## Windows 0.4.28
 

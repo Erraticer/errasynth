@@ -11,7 +11,7 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth quick start · Preview a Sessions preset">
 <meta property="og:description" content="Get the Sessions library for Windows, macOS and Linux. Play a preset on the on-screen keys and try DEMO playback, effects and Agent Bridge on Windows.">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.28-15a21f0-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.29-dc44730-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=nav2">
@@ -31,9 +31,10 @@
     <h2>Import the library</h2>
     <div>
       <p>Unzip the <a href="/#sessions">separate library</a>. Copy the inner <strong>ErraSynth Sessions</strong> folder into <strong>Presets</strong> under the location shown in <strong>SETTINGS → CONTENT</strong>. Back up any existing folder and copy only missing presets.</p>
-      <p><strong>Windows and Linux</strong> · Look for <code>ErraSynth/Presets/</code> under the system Documents folder, then choose <strong>PRESETS → Options → Refresh library</strong>. Linux Pilot 1 supports embedded demos.</p>
+      <p><strong>Windows 0.4.29</strong> · In <strong>PRESETS → Options</strong>, choose <strong>Open presets folder</strong> to open the active folder. After copying, choose <strong>Refresh library</strong> from the same menu.</p>
+      <p><strong>Linux Pilot 1</strong> · Look for <code>ErraSynth/Presets/</code> under the system Documents folder, then choose <strong>PRESETS → Options → Refresh library</strong>. This build supports embedded demos.</p>
       <p><strong>macOS</strong> · In Finder press ⇧⌘G and go to <code>~/Documents/ErraSynth/Presets/</code>. After copying, click <strong>PRESETS → REFRESH</strong>. Apple Silicon 0.4.15 Beta 1 does not play embedded demos. Saving a preset drops demo MIDI and tags, so keep the original.</p>
-      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.28.</p>
+      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.29.</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -74,7 +75,7 @@
     <h2>Ask an Agent</h2>
     <div>
       <p><strong>Built-in chat.</strong> In the Windows instrument’s AI tab, configure a compatible endpoint, a model that supports tool calls and any required key. Provider fees may apply.</p>
-      <p><strong>External Agent.</strong> Install Agent Bridge with the Windows instrument. Open AI → EXTERNAL AGENT. Use COPY PROMPT with a desktop client that can run local commands, or COPY MCP CONFIG with a local MCP client. Confirm the target instance before editing.</p>
+      <p><strong>External Agent.</strong> The Windows instrument installer includes Agent Bridge. In <strong>AI → EXTERNAL AGENT</strong>, use <strong>TEST CONNECTION</strong> to verify the instance. Choose COPY PROMPT for clients that can run local commands or COPY MCP CONFIG for a local MCP client.</p>
       <p>Try the prompt below on a fresh default patch. A parameter readback confirms the value. Listen yourself if your model cannot receive audio.</p>
       <blockquote>Change only ENV 1 Attack to 120 ms. Read the value back. Leave the oscillator, modulation and effects untouched.</blockquote>
     </div>
@@ -91,6 +92,7 @@
     <h2>Downloads</h2>
     <div>
       <p><a href="/#windows">Windows x64</a> · Standalone and VST3 for both the synth and FX. No VST2 is included. Keep the original plug-in for VST2 projects. They won’t convert automatically. Both installers are unsigned. Check SHA-256 before installing.</p>
+      <p id="windows-install">Double-click the installer from your usual Windows desktop. Approve elevation when Windows asks. You don’t need to select “Run as administrator”. For upgrades, keep the original scope and folder if possible. You don’t need to uninstall first.</p>
       <p><a href="/#macos">Apple Silicon beta</a> · Standalone, AU and VST3. Limited DAW testing, no Developer ID signature or Apple notarization. macOS may block it. This beta omits audio-to-MIDI and the Windows Bridge installer.</p>
       <p><a href="/#linux">Linux pilot</a> · Ubuntu 24.04 x86_64. Standalone synth and VST3 instrument only. Unsigned. Desktop, audio hardware and DAW compatibility still need testing.</p>
     </div>

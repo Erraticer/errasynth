@@ -61,7 +61,7 @@ def check_facts():
     for key, prefix in (("synth", "ErraSynth"), ("fx", "ErraSynth_FX")):
         expected = f"{prefix}_Setup_{tag}_{installers['commit']}.exe"
         checks.append(("site installer " + key, installers[key]["name"], expected))
-    compiler_version = "0.4.24" if public in ("0.4.25", "0.4.26", "0.4.27", "0.4.28") else public
+    compiler_version = "0.4.24" if public in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29") else public
     # The website assigns download links by position. Check the order as well as the names.
     checks.extend([
         ("source assets", site["source_assets"],

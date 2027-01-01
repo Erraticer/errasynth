@@ -6,12 +6,13 @@
 > **规则**：版本和发布渠道按下方日期核对，其他功能以对应章节的核对日期为准，
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
-> **2026-12-30** Windows 公开版为 **v0.4.28**，当前开发版为 **v0.4.29**。
+> **2027-01-01** Windows 公开版为 **v0.4.29**，当前开发版为 **v0.4.29**。
 > **2026-12-26** 另行发布 [0.4.23 Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)，仅面向 Ubuntu 24.04 x86_64 试用。
 > Windows 乐器支持在 ROLL 中将 DEMO 复制到 PROJECT。兼容乐句可选择保留调制轮（CC1）或仅复制音符。确认后替换音符、循环、摇摆和轮控。PROJECT 使用自己的速度，音符按 1/96 拍取整，轮控点保持原拍位。Save preset + MIDI… 将新示范存入预设副本，普通 SAVE 保留原示范。
 > 用 0.4.26 重存工程会丢失 PROJECT 调制轮控制点。请先在新版另存工程副本并导出 PROJECT MIDI。
 >
-> Windows 0.4.28 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。沿用上一版的 420 份正式音色与 1,196 份预览音色，独立听审仍在进行。FX 不含音色库。
+> 同一安装范围更新时沿用原目录和组件，无需先卸载。请先关闭宿主、独立版和 Bridge。可从 PRESETS → Options → Open presets folder 打开当前预设目录。
+> Windows 0.4.29 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。沿用上一版的 420 份正式音色与 1,196 份预览音色，独立听审仍在进行。FX 不含音色库。
 > Windows、macOS 和 Linux 用户可单独下载同一套 1,616 份预设。Apple Silicon 版 0.4.15 Beta 1 可浏览和载入音色，但不能播放内嵌 DEMO，另存时会丢失 MIDI 和标签。请保留原件，将修改另存为新文件。
 > 在 PRESETS 点按加载音色，按住带示范的条目约 350 毫秒试听，松手停止并保留音色。要跨页播放，请点底部 DEMO。切到 OSC 或 FX 可以边听边调，点顶栏停止。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
 > MODULES 新增 Tidefold 和 Tide Teeth。修复一种多实例杂音，改善中文路径下的模块加载。MPE 上下区主通道的 CC64 现在对区内音符生效，升级前请备份旧工程并检查踏板自动化。
@@ -54,7 +55,7 @@
 | 效果器 | **10 块踏板** | 见 §5 |
 | 引擎结构 | 3 振荡器 · 2 滤波器 · 6 包络 · 8 LFO · 4 随机源 | 来自引擎常量，非估算 |
 | 控制口 | `127.0.0.1`，从 **9765** 起找第一个空闲端口 | 多开实例会看到 9766、9767… |
-| 公开下载 | [v0.4.28](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28) | Windows 合成器与 FX 安装器和免安装 ZIP，另有项目、引擎及 ModuleKit 编译器源码 |
+| 公开下载 | [v0.4.29](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) | Windows 合成器与 FX 安装器和免安装 ZIP，另有项目、引擎及 ModuleKit 编译器源码 |
 
 > 控制项数量请注明版本、产品和计数方式。编写脚本时应查询目标实例实际提供的参数。
 
@@ -148,7 +149,7 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 
 ### 6.2 外部 Agent 与脚本
 
-- Windows 乐器安装时可选 Agent Bridge。在 AI → EXTERNAL AGENT 选择 COPY PROMPT 供可运行本机命令的客户端使用，或选择 COPY MCP CONFIG 接入支持本地 MCP 的客户端。无需在合成器内另填模型密钥。
+- Windows 乐器安装器会安装或更新 Agent Bridge 1.15.1，个人 Skill 注册可选。在 AI → EXTERNAL AGENT 选择 COPY PROMPT 供可运行本机命令的客户端使用，或选择 COPY MCP CONFIG 接入支持本地 MCP 的客户端。无需在合成器内另填模型密钥。
 - 先确定目标是乐器还是 FX，再核对端口和实例 ID。同一宿主可加载多个插件，单凭 PID 无法确认目标。详见[接入说明](AGENT_QUICKSTART_ZH.md)。
 - 协议：本机 `127.0.0.1` 上的 TCP，**换行分隔的 JSON**，一问一答。
 - 端口：从 `9765` 起找第一个空闲口；多个实例（独立版 + DAW 里的插件）各占一个。
@@ -245,12 +246,12 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 - 安装向导提供简体中文和英文。
 - [官网 Windows 下载区](https://errasynth.pages.dev/#windows) 提供合成器和 FX 两个安装器。两者均未签名，请核对发布页的 SHA-256。
 - Sessions 会保留同名文件。若已勾选但导入未完成，请用目标账户以普通权限运行安装目录下的 `Sessions\AddSessions.exe`。
-- Windows 正式版为 `0.4.28`，构建号 `15a21f0`。外部修改预设后，可在 **PRESETS → Options → Refresh library** 重新读取音色。
+- Windows 正式版为 `0.4.29`，构建号 `dc44730`。外部修改预设后，可在 **PRESETS → Options → Refresh library** 重新读取音色。
 - 默认装到 `C:\Program Files\ErraSynth`（管理员安装）；
   选"仅当前用户"时退到 `%LOCALAPPDATA%\Programs\ErraSynth`。
 - **VST3 装成 bundle**（`ErraSynth.vst3` 文件夹），放公共 VST3 目录，
   因为插件要在自己旁边找 `Modules\`。
-- 0.4.28 不含 VST2。旧工程请保留原有 VST2 插件与目录，安装器不会把工程自动转换成 VST3。
+- 0.4.29 不含 VST2。旧工程请保留原有 VST2 插件与目录，安装器不会把工程自动转换成 VST3。
 
 ### 内容目录（用户的东西都在这）
 
@@ -304,7 +305,7 @@ Documents\ErraSynth\
 
 **要求**
 
-- Windows 10 / 11，**64 位**。使用 0.4.28 插件时，宿主需要支持 VST3。
+- Windows 10 / 11，**64 位**。使用 0.4.29 插件时，宿主需要支持 VST3。
 - macOS 仅提供 [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)。压缩包包含乐器和 FX 的独立版、AU 和 VST3。未做 Developer ID 签名与 Apple 公证，系统可能拦截。真实 DAW 验证有限。
 - 该实验版不含 Windows 版的 Agent Bridge 安装器及音频转 MIDI 功能。本文其余功能说明以 Windows 乐器为准。
 - Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64，解压后运行独立乐器或让宿主扫描完整 VST3 包。无安装器或自动更新，不含 FX 插件、VST2、旋律转录或额外 Sessions 音色库。

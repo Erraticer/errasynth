@@ -25,13 +25,13 @@ click **DEMO** and switch the first oscillator to **3D** on the **OSC** tab.
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | [Windows 0.4.28 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
+| Windows 10 / 11 x64 | [Windows 0.4.29 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
 | macOS, Apple Silicon | The separate experimental beta includes Standalone, VST3 and AU for both products. It is ad hoc signed, lacks Apple notarization and has limited DAW validation. Try it in a blank project. Audio-to-MIDI transcription and the Windows Agent Bridge installer are absent from this package. [Beta download, setup guide and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) |
 | Ubuntu 24.04 x86_64 | [Linux Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned experimental Standalone and VST3 instruments only. Real DAWs, hardware audio and XWayland still need testing. |
 
-**Windows ZIPs** · [Instrument (216.9 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth_Windows_x64_v0.4.28_15a21f0.zip) · [FX (31.3 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth_FX_Windows_x64_v0.4.28_15a21f0.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Windows-ZIP.txt)
+**Windows ZIPs** · [Instrument (216.9 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Windows_x64_v0.4.29_dc44730.zip) · [FX (31.3 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Windows_x64_v0.4.29_dc44730.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Windows-ZIP.txt)
 
-**Sessions for Windows, macOS and Linux** · [1,616 presets](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip) · [SHA-256](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt). Follow the included instructions and keep your own edits.
+**Sessions for Windows, macOS and Linux** · [1,616 presets](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth-Sessions-1616-v0.4.29.zip) · [SHA-256](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Sessions.txt). Follow the included instructions and keep your own edits.
 
 **Mac compatibility** · Apple Silicon 0.4.15 Beta 1 can browse and load presets but cannot play embedded DEMOs or their CC1 mod-wheel curves. Saving a preset in this beta drops the embedded MIDI and tags from the new file. Keep the original files and ZIP. Save edits under a new name.
 
@@ -57,7 +57,7 @@ to import the library. Existing files with matching names are preserved.
 The FX packages omit Sessions.
 
 Keep old VST2 plug-ins in their original locations for existing projects.
-Windows 0.4.28 does not ship VST2 or convert projects to VST3.
+Windows 0.4.29 does not ship VST2 or convert projects to VST3.
 
 ## Play a note and soften its attack
 
@@ -96,7 +96,7 @@ the result in the editor and play the patch yourself. [AI tab in 0.4.27](docs/sc
 
 ### External Agent
 
-On Windows, select **Agent Bridge** in the instrument installer or use
+The Windows instrument installer includes **Agent Bridge 1.15.1**. Skill registration is optional. With the ZIP, use
 `Standalone\AgentBridge\ErraSynthBridge.exe` in the extracted instrument ZIP.
 Open the instrument instance you want to edit. In
 **AI → EXTERNAL AGENT**, choose the option your client supports.
@@ -124,9 +124,9 @@ Query the connected build for its supported controls and capabilities.
 
 Ubuntu 24.04 x86_64 可试用 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)。
 仅含独立乐器和 VST3 乐器。请先看[校验、解压和源码构建说明](docs/LINUX.md)。
-Windows 0.4.28 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+Windows 0.4.29 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
 
-跨平台[独立音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/ErraSynth-Sessions-1616-v0.4.28.zip)含 1,616 份预设，可用[专用校验表](https://github.com/Erraticer/errasynth/releases/download/v0.4.28/SHA256SUMS-Sessions.txt)验证。请按随包说明导入并保留个人改动。
+跨平台[独立音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth-Sessions-1616-v0.4.29.zip)含 1,616 份预设，可用[专用校验表](https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Sessions.txt)验证。请按随包说明导入并保留个人改动。
 
 **Mac 兼容性**　Apple Silicon 版 0.4.15 Beta 1 只能浏览和载入音色，不播放内嵌 DEMO 或其中的 CC1 调制轮曲线。另存的新文件会丢失原有 MIDI 和标签。请保留原件和 ZIP，把编辑结果另存为新文件，切勿覆盖原件。
 
@@ -151,7 +151,7 @@ Windows 0.4.28 的乐器和 FX 均提供独立版和 VST3。旧工程请保留�
 2. 打开 Windows 乐器独立版，点 **DEF**。在 **OSC** 页按住底部琴键。
    把 **ENV 1 → ATTACK** 调到约 120 ms，再弹同一个键，比较短按与长按的起音。
 3. 用内置 AI 时，在 **AI** 页配置支持工具调用的模型地址、模型名，以及服务要求的密钥。
-   用外部 Agent 时，安装 Bridge 或手动配置乐器 ZIP 中的 `Standalone\AgentBridge`，打开 **AI → EXTERNAL AGENT**。能执行本机命令的
+   乐器安装器会更新 Bridge 1.15.1，个人技能注册可选。也可手动配置乐器 ZIP 中的 `Standalone\AgentBridge`，打开 **AI → EXTERNAL AGENT**。能执行本机命令的
    客户端选 **COPY PROMPT**，支持本地 stdio MCP 的客户端可选 **COPY MCP CONFIG**。
    [外部 Agent 接入指南](docs/AGENT_QUICKSTART_ZH.md)
 

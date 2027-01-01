@@ -2,6 +2,14 @@
 
 [各版更新与原包](docs/release-notes/README.md) · [Published versions](docs/release-notes/README.md#published-versions) · [早期开发记录 / Development history](docs/release-notes/development.md) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
+## 2027-01-01 · ErraSynth 0.4.29
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.29) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.29) · [Windows x64 and Sessions](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29)
+
+修复 FX 切换过采样后重开工程声音可能改变的问题。SAVE 会按所选格式补全扩展名，乐器和 FX 可分别升级。 Windows 乐器安装器自带 Agent Bridge 1.15.1。Sessions 沿用原有的 1,616 个音色。感谢 [willren5](https://github.com/Erraticer/errasynth/pull/11) 的六项贡献（#6–#11）。
+
+Fixed a change in FX sound after adjusting oversampling and reopening a project. SAVE adds the chosen file extension. The instrument and FX can be upgraded separately. The Windows instrument installer includes Agent Bridge 1.15.1. Sessions retains the same 1,616 presets. Thanks to [willren5](https://github.com/Erraticer/errasynth/pull/11) for six contributions (#6–#11).
+
 ## 2026-12-30 · ErraSynth 0.4.28
 
 [中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.28) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.28) · [Windows x64 and Sessions](https://github.com/Erraticer/errasynth/releases/tag/v0.4.28)

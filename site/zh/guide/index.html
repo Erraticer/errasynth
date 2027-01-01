@@ -11,7 +11,7 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth 快速入门 · 试听 Sessions 音色">
 <meta property="og:description" content="下载 Windows、macOS 和 Linux 共用的 Sessions 音色库。用屏幕琴键试听，在 Windows 版打开示范乐句，试用效果器和 Agent Bridge。">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.28-15a21f0-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.29-dc44730-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=nav2">
@@ -31,9 +31,10 @@
     <h2>导入音色库</h2>
     <div>
       <p>解压<a href="/zh/#sessions">独立音色库</a>，把内层的 <strong>ErraSynth Sessions</strong> 整个文件夹复制到 <strong>SETTINGS → CONTENT</strong> 所示目录下的 <strong>Presets</strong>。若已有同名文件，请先备份，只补缺少的音色。</p>
-      <p><strong>Windows 和 Linux</strong>　默认在系统文档目录下的 <code>ErraSynth/Presets/</code>。进入 <strong>PRESETS → Options → Refresh library</strong>。Linux Pilot 1 支持内嵌 DEMO。</p>
+      <p><strong>Windows 0.4.29</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>，可直接打开当前音色目录。复制后回到同一菜单，点 <strong>Refresh library</strong>。</p>
+      <p><strong>Linux Pilot 1</strong>　默认目录是系统文档目录下的 <code>ErraSynth/Presets/</code>。复制后选 <strong>PRESETS → Options → Refresh library</strong>。支持内嵌 DEMO。</p>
       <p><strong>macOS</strong>　在 Finder 按 ⇧⌘G，前往 <code>~/Documents/ErraSynth/Presets/</code>。复制后点 <strong>PRESETS → REFRESH</strong>。Apple Silicon 0.4.15 Beta 1 不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。</p>
-      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.28 为例。</p>
+      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.29 为例。</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -74,7 +75,7 @@
     <h2>交给 AI 调整</h2>
     <div>
       <p><strong>内置对话</strong>　在 Windows 乐器的 AI 页填入兼容端点、支持工具调用的模型名及服务要求的密钥。第三方服务可能收费。</p>
-      <p><strong>外部 Agent</strong>　安装 Windows 乐器时选上 Agent Bridge。打开 AI → EXTERNAL AGENT，能执行本机命令的客户端用 COPY PROMPT，支持本地 MCP 的客户端用 COPY MCP CONFIG。先核对要编辑的实例。</p>
+      <p><strong>外部 Agent</strong>　Windows 乐器安装器自带 Agent Bridge。打开 <strong>AI → EXTERNAL AGENT</strong>，先点 <strong>TEST CONNECTION</strong> 核对实例。能运行本机命令的客户端用 COPY PROMPT，支持本地 MCP 的客户端用 COPY MCP CONFIG。</p>
       <p>在新的默认音色上试试下面这句话。回读可以核对数值。如果模型无法接收音频，请自己试听。</p>
       <blockquote>只把 ENV 1 的 Attack 改为 120 毫秒，回读确认数值，保留原来的振荡器、调制和效果器。</blockquote>
     </div>
@@ -91,6 +92,7 @@
     <h2>下载与兼容性</h2>
     <div>
       <p><a href="/zh/#windows">Windows x64 正式版</a> · 乐器和 FX 均提供独立版与 VST3，不含 VST2。依赖 VST2 的旧工程不会自动转换，请保留原插件。安装包未签名，安装前请核对 SHA-256。</p>
+      <p id="windows-install">在自己的 Windows 桌面双击安装器，按系统提示授权，无需右键选择「以管理员身份运行」。升级时尽量沿用原安装范围和目录，无需先卸载。</p>
       <p><a href="/zh/#macos">Apple Silicon 实验版</a> · 独立版、AU 和 VST3。真实宿主测试有限，尚无 Developer ID 签名与 Apple 公证，系统可能拦截。不含音频转 MIDI 及 Windows 版 Bridge 安装器。</p>
       <p><a href="/zh/#linux">Linux 实验版</a> · 适用于 Ubuntu 24.04 x86_64，仅含独立版和 VST3 乐器。未签名。真实桌面、声卡和宿主兼容性仍待验证。</p>
     </div>

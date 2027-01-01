@@ -300,13 +300,14 @@
       <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
       <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a>
       <a href="{{RELEASE_URL}}" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
+      <span id="windows-start" data-zh="在自己的 Windows 桌面双击安装器，按系统提示授权。无需右键选择「以管理员身份运行」。">Double-click the installer from your usual Windows desktop and approve elevation when prompted. No need to select “Run as administrator”.</span>
     </div>
     <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
       <p>{{PLATFORMS}} · {{FORMATS}}</p>
       <ol>
         <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
-        <li><p data-zh="安装前核对下方的 SHA-256。升级前先保存工程，关闭宿主和独立版。">Check the SHA-256 below before installing. For updates, save your work and close the DAW and standalone app.</p></li>
-        <li><p data-zh="合成器包含 Agent Bridge 和当前用户 Skill 注册，均可取消。FL Studio 建议为所有用户安装，完成后重新扫描 VST3。">You can opt out of the instrument’s Agent Bridge and per-user skill registration. For FL Studio, install for all users and rescan VST3.</p></li>
+        <li><p data-zh="先核对下方的 SHA-256。升级前保存工程，关闭宿主、独立版、Bridge 和 Draft。尽量沿用原安装范围和目录，无需先卸载。">Check the SHA-256 below. Before upgrading, save your work and close your DAW, standalone apps, Bridge and Draft. Keep the same install scope and folder if possible. No need to uninstall first.</p></li>
+        <li><p data-zh="乐器安装器自带 Agent Bridge，只装 VST3 也一样。个人 Skill 注册可取消。升级后请在宿主中重新扫描 VST3。">The instrument installer includes Agent Bridge even for VST3-only installs. Per-user skill registration is optional. Rescan VST3 plug-ins in your DAW after upgrading.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
         <li id="first-demo"><p data-zh="在 PRESETS 按住带 DEMO 的音色约 350 毫秒试听，松手停止。点 DEMO 可以边听边切页，弹下琴键即可接管。">In PRESETS, hold a sound with a DEMO for about 350 ms to listen. Release to stop. Click DEMO to listen across pages, or play a note to take over.</p></li>
       </ol>
@@ -329,7 +330,7 @@
       <a class="localized" lang="en" href="/changelog/#{{RELEASE_TAG}}">Details and checksums →</a>
     </details>
     <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
-      <p data-zh="打开合成器，在 AI 页选择 EXTERNAL AGENT。助手需支持运行本机命令或连接本地 MCP。">Select EXTERNAL AGENT on the AI tab. Your assistant must support local commands or a local MCP connection.</p>
+      <p data-zh="在目标实例的 AI → EXTERNAL AGENT 点 TEST CONNECTION，核对实例后再复制提示。助手需支持本机命令或本地 MCP。">In AI → EXTERNAL AGENT, use TEST CONNECTION to verify the instance before copying the prompt. Your assistant needs local command access or a local MCP connection.</p>
       <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
     </details>
     <details id="source"><summary data-zh="源码与许可 · {{LICENCE}}">Source and licence · {{LICENCE}}</summary>

@@ -35,7 +35,7 @@ def name_for(image):
 
 def windows_sources(version):
     # These releases ship the same compiler archive under their own release tag.
-    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28") else version
+    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29") else version
     return [f"errasynth-source-{version}.tar.gz", f"errasynth-vital-source-{version}.tar.gz",
             f"ErraSynth-ModuleKit-Windows-source-{kit}.zip"]
 
@@ -81,11 +81,13 @@ def check_downloads(row, match, facts):
         if number >= (0, 4, 6):
             expected.append("SHA256SUMS.txt")
         # .27 originally had six assets. Its two ZIPs arrived after the release.
-        if tag == "v0.4.28" or (number >= (0, 4, 27) and WINDOWS_SUMS in names):
+        # Both .28 and .29 shipped the two complete ZIP groups with 1,616 presets.
+        bundled = tag in ("v0.4.28", "v0.4.29")
+        if bundled or (number >= (0, 4, 27) and WINDOWS_SUMS in names):
             expected += [f"ErraSynth{fx}_Windows_x64_{tag}_{build[:7]}.zip" for fx in ("", "_FX")]
             expected.append(WINDOWS_SUMS)
-        if tag == "v0.4.28" or (number > (0, 4, 28) and SESSIONS_SUMS in names):
-            count = 1616 if tag == "v0.4.28" else facts["windows_sessions"]["total"]
+        if bundled or (number > (0, 4, 29) and SESSIONS_SUMS in names):
+            count = 1616 if bundled else facts["windows_sessions"]["total"]
             expected += [sessions_name(tag, count), SESSIONS_SUMS]
     if Counter(expected) != Counter(names):
         raise ValueError(f"Unexpected, missing or duplicate public file in {tag}")

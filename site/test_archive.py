@@ -127,7 +127,7 @@ class ArchiveTests(unittest.TestCase):
                     archive_docs.from_receipt(broken, r.get("build"), self.facts)
 
     def test_shared_library_and_windows_packages_are_separate(self):
-        release = self.by_tag["v0.4.28"]
+        release = self.by_tag[self.facts["sessions_tag"]]
         fields = release_pages.sessions_fields(self.rows, self.facts)
         self.assertEqual(len(release["files"]), 11)
         self.assertEqual(len(self.facts["source_assets"]), 3)
@@ -167,7 +167,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("Windows · macOS · Linux", module)
 
     def test_archive_rejects_foreign_zips_missing_files_and_wrong_bank_checksum(self):
-        current = self.by_tag["v0.4.28"]
+        current = self.by_tag[self.facts["sessions_tag"]]
         for item in current["files"]:
             with self.subTest(name=item["name"]):
                 for change in (None, item["name"] + ".bak"):
@@ -187,6 +187,43 @@ class ArchiveTests(unittest.TestCase):
                 note_archive.check_downloads(row, release_pages.TAG.fullmatch(row["tag"]), self.facts)
         with self.assertRaises(ValueError):
             release_pages.sessions_fields(self.rows, dict(self.facts, sessions_tag="v0.4.27"))
+
+    def test_28_and_29_retain_distinct_libraries_and_complete_package_groups(self):
+        for tag, size in (("v0.4.28", 160716849), ("v0.4.29", 157769107)):
+            row = self.by_tag[tag]
+            bank = note_archive.sessions_name(tag, 1616)
+            files = {item["name"]: item for item in row["files"]}
+            self.assertEqual(files[bank]["bytes"], size)
+            self.assertEqual(len(files), 11)
+            self.assertIn("ErraSynth-ModuleKit-Windows-source-0.4.24.zip", files)
+            for page in self.pages.values():
+                self.assertIn(f'/{tag}/{bank}', page)
+            for group in ({bank, note_archive.SESSIONS_SUMS},
+                          {n for n in files if "_Windows_x64_" in n} | {note_archive.WINDOWS_SUMS}):
+                incomplete = dict(row, files=[v for k, v in files.items() if k not in group])
+                with self.subTest(tag=tag, omitted=group), self.assertRaises(ValueError):
+                    note_archive.check_downloads(incomplete, release_pages.TAG.fullmatch(tag), self.facts)
+
+    def test_windows_instrument_and_guide_do_not_offer_optional_bridge(self):
+        page = (SITE / "index.html").read_text("utf8")
+        self.assertEqual(page.count('id="windows-start"'), 1)
+        for step in ("按系统提示授权", "Run as administrator", "无需先卸载", "install scope and folder"):
+            self.assertIn(step, page)
+        self.assertNotIn("均可取消", page)
+        self.assertNotIn("opt out of the instrument’s Agent Bridge", page)
+        self.assertIn("个人 Skill 注册可取消", page)
+        self.assertIn("VST3-only installs", page)
+        for route in ("guide", "zh/guide"):
+            guide = (SITE / route / "index.html").read_text("utf8")
+            self.assertNotIn("选上 Agent Bridge", guide)
+            instructions = (("自己的 Windows 桌面", "按系统提示授权", "原安装范围和目录", "无需先卸载")
+                            if route == "zh/guide" else
+                            ("usual Windows desktop", "when Windows asks", "original scope and folder",
+                             "uninstall first"))
+            for step in instructions:
+                self.assertIn(step, guide)
+            for step in ("Open presets folder", "TEST CONNECTION", "COPY PROMPT"):
+                self.assertIn(step, guide)
 
     def test_archive_and_current_zip_pins_must_agree(self):
         import windows_zip

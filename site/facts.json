@@ -2,11 +2,11 @@
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
 
   "product": "ErraSynth",
-  "version": "0.4.28",
+  "version": "0.4.29",
   "platforms": "Windows 10 / 11 x64",
   "platforms_unavailable": "",
   "formats": ["Standalone", "VST3"],
-  "sessions_tag": "v0.4.28",
+  "sessions_tag": "v0.4.29",
   "windows_sessions": {"retained": 420, "preview": 1196, "total": 1616},
   "formats_macos": ["Standalone", "VST3", "AU"],
   "mac_prerelease": {
@@ -36,31 +36,31 @@
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。公开安装包适用于 Windows x64，未签名。两份 SHA-256 分别对应发布清单中的合成器和 FX 文件。",
 
   "installer_override": {
-    "version": "0.4.28",
-    "commit": "15a21f0",
+    "version": "0.4.29",
+    "commit": "dc44730",
     "fx": {
-      "name": "ErraSynth_FX_Setup_v0.4.28_15a21f0.exe",
+      "name": "ErraSynth_FX_Setup_v0.4.29_dc44730.exe",
       "size": "24.5 MB",
-      "bytes": "25,699,571",
-      "sha256": "768faac12205c542b47cae0d65f3a9417ecb88a426150ec7091abf3134f7e7a2"
+      "bytes": "25,714,711",
+      "sha256": "af331307186985f7d92e13b4a7cac11f8c5255866ed65602a06818585f110176"
     },
     "synth": {
-      "name": "ErraSynth_Setup_v0.4.28_15a21f0.exe",
+      "name": "ErraSynth_Setup_v0.4.29_dc44730.exe",
       "size": "88.3 MB",
-      "bytes": "92,594,884",
-      "sha256": "07cf9116a1c31a3b99d8b4fd5d49d5ae2c8b6aea632ef95602d576b354aad28d"
+      "bytes": "92,638,950",
+      "sha256": "4fc70399c8467f38a1681726823ea1fd5eda866d5fd178f749039694ceaee5f2"
     }
   },
 
-  "release_tag": "v0.4.28",
-  "release_date": "2026-12-30",
-  "agent_bridge_version": "1.15.0",
+  "release_tag": "v0.4.29",
+  "release_date": "2027-01-01",
+  "agent_bridge_version": "1.15.1",
   "source_assets": [
-    "errasynth-source-0.4.28.tar.gz",
-    "errasynth-vital-source-0.4.28.tar.gz",
+    "errasynth-source-0.4.29.tar.gz",
+    "errasynth-vital-source-0.4.29.tar.gz",
     "ErraSynth-ModuleKit-Windows-source-0.4.24.zip"
   ],
-  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。0.4.25 至 0.4.28 沿用 ModuleKit 0.4.24 的文件名，下载时使用各自的发布标签。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
+  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。0.4.25 至 0.4.29 沿用 ModuleKit 0.4.24 的文件名，下载时使用各自的发布标签。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
 
   "download_mirrors": [
     "https://hk.gh-proxy.com/"
