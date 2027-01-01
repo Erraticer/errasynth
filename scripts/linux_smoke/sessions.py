@@ -5,8 +5,86 @@ import re
 import subprocess as sp
 import tempfile
 import time
+import threading
 
 HERE = Path(__file__).resolve().parent
+
+
+def stdio_status(prefix, env, home, cards, version, bridge_version, timeout=45):
+    # Real stdio mode has no CLI arguments. Keep the server alive between
+    # requests. EOF immediately after queuing work can stop its daemon workers.
+    child_env = dict(env, ERRASYNTH_PROFILE="sound", ERRASYNTH_HEARING="0")
+    child_env.pop("ERRA_SYNTH_PORT", None)
+    child_env.pop("ERRA_SYNTH_PID", None)
+    stage = "launch"
+    expired = threading.Event()
+
+    def require(ok):
+        if not ok:
+            raise ValueError()
+
+    try:
+        with sp.Popen(prefix, cwd=home, env=child_env, stdin=sp.PIPE, stdout=sp.PIPE,
+                      stderr=sp.DEVNULL) as process:
+            def abort():
+                expired.set()
+                process.kill()
+
+            def request(method, params, number=None):
+                msg = dict(jsonrpc="2.0", method=method, params=params)
+                if number is not None:
+                    msg["id"] = number
+                process.stdin.write(json.dumps(msg).encode("utf-8") + b"\n")
+                process.stdin.flush()
+                if number is None:
+                    return
+                raw = process.stdout.readline(2 * 1024 * 1024)
+                require(raw.endswith(b"\n"))
+                reply = json.loads(raw)
+                require(reply["jsonrpc"] == "2.0" and reply["id"] == number and "error" not in reply)
+                return reply["result"]
+
+            timer = threading.Timer(timeout, abort)
+            timer.start()
+            try:
+                protocol = "2025-06-18"
+                stage = "initialize"
+                init = request("initialize", dict(protocolVersion=protocol, capabilities={},
+                               clientInfo=dict(name="linux-qa", version="1")), 1)
+                require(init["protocolVersion"] == protocol and "tools" in init["capabilities"]
+                        and init["serverInfo"] == {"name": "errasynth", "version": bridge_version})
+                request("notifications/initialized", {})
+                stage = "tools"
+                names = {tool["name"] for tool in request("tools/list", {}, 2)["tools"]}
+                require({"get_status", "get_parameter", "set_parameters"} <= names and "listen" not in names)
+                for number, card in enumerate(cards, 3):
+                    stage = "get_status"
+                    spec = "port:" + str(card["port"])
+                    result = request("tools/call", dict(name="get_status", arguments={"instance": spec}), number)
+                    require(result["isError"] is False and result["content"][0]["type"] == "text")
+                    status = json.loads(result["content"][0]["text"])
+                    stage = "identity"
+                    require(status["ok"] is True and status["target"] == spec
+                            and status["port"] == card["port"] and status["pid"] == card["pid"]
+                            and status["instanceId"] == card["instanceId"]
+                            and status["version"] == version and status["pluginKind"] == "instrument"
+                            and status["instanceDir"] == str(Path(env["XDG_CONFIG_HOME"]) / "ErraSynth/instances"))
+                    stage = "readback"
+                    require(not status.get("unavailable") and len(status["oscillators"]) == 3
+                            and status["feedback"]["liveCapture"] is False)
+                stage = "shutdown"
+                process.stdin.close()
+                require(process.wait(timeout=5) == 0 and not expired.is_set())
+            finally:
+                timer.cancel()
+                timer.join()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+    except Exception:
+        # Never emit a response, instance, local path or subprocess command line.
+        raise RuntimeError("stdio_mcp_" + ("timeout" if expired.is_set() else stage)) from None
+    return len(cards)
 
 
 def exercise(root, smoke):
@@ -56,6 +134,7 @@ def exercise(root, smoke):
                         "mod_readback_or_sibling_changed")
 
             previous = set()
+            mcp_reads = 0
             stop = home / "finish-host"
             for attempt in range(2):
                 print("sessions", kind, "reopen" if attempt else "fresh", flush=True)
@@ -81,6 +160,8 @@ def exercise(root, smoke):
                             and all(re.fullmatch("[0-9a-f]{32}", i) for i in ids), "identity_reuse")
                     targets = [("--session", str(c["port"]), c["instanceId"]) for c in cards]
                     original = [read(t) for t in targets]
+                    mcp_reads += stdio_status(prefix, env, home, cards, smoke.VERSION, found["bridgeVersion"])
+                    check([read(t) for t in targets], original)
                     for c, t in zip(cards, targets):
                         hello = cli(*t)
                         require(c["version"] == smoke.VERSION and hello.get("connected") is True
@@ -123,6 +204,7 @@ def exercise(root, smoke):
                             proc.wait(timeout=10)
                             raise smoke.Failed("session_shutdown_timeout") from None
                 require(proc.returncode in ((0, -15) if solo else (0,)), "session_shutdown_failed")
-            output[kind] = dict(processes=2, concurrent=count, full_sessions=count * 2, mod_restored=True,
+            require(mcp_reads == count * 2, "missing_mcp_readbacks")
+            output[kind] = dict(stdio_status_reads=mcp_reads, hearing=False, processes=2, concurrent=count, full_sessions=count * 2, mod_restored=True,
                                 sibling_id_rejected=not solo, old_ids_rejected=True, module_count=6)
     return output

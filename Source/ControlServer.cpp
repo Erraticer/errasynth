@@ -855,7 +855,7 @@ bool ControlServer::start()
     listener.close();
     if (ownsDiscoveryCard())
         discoveryFile.deleteFile();
-    discoveryFile = {};
+    discoveryFile = juce::File();
     port = 0;
     return false;
 }
