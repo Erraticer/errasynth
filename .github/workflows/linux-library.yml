@@ -1,0 +1,63 @@
+name: Verify bundled Sessions on Ubuntu
+"on":
+  push:
+    branches: [ci/linux-0431r-library]
+permissions:
+  actions: read
+jobs:
+  sessions:
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.event.repository.fork == false && github.event.created == true && github.ref == 'refs/heads/ci/linux-0431r-library' && github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_ALLOW_PROTOCOL: https
+    steps:
+      - name: Retrieve the exact existing Linux pilot (no rebuild)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          repository: Erraticer/errasynth
+          run-id: '53140211999'
+          artifact-ids: '18401943992'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pilot
+      - name: Get the public bank and this commit's test harness anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -sm)" = "Linux x86_64"
+          git init -q
+          git remote add origin https://github.com/Erraticer/errasynth.git
+          git fetch -q --depth=1 --no-tags --filter=blob:none origin "$GITHUB_SHA"
+          git sparse-checkout set --no-cone '/scripts/linux_smoke/'
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 150 \
+            https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth-Sessions-1616-v0.4.30.zip \
+            -o "$RUNNER_TEMP/bank.zip"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 libcurl4-openssl-dev pkg-config \
+            libasound2-dev libasound2-plugins pulseaudio pulseaudio-utils libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
+      - name: Compile only the test host and exercise both extracted instruments
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          export CC=clang CXX=clang++ CMAKE_BUILD_PARALLEL_LEVEL=2 LIBGL_ALWAYS_SOFTWARE=1
+          HOME=$(mktemp -d "$RUNNER_TEMP/library.XXXXXXXX")
+          export HOME
+          mkdir "$HOME/tmp"
+          export TMPDIR="$HOME/tmp"
+          tests=scripts/linux_smoke
+          /usr/bin/python3 -I -B "$tests/library.py" stage "$HOME" "$RUNNER_TEMP/pilot" "$RUNNER_TEMP/bank.zip"
+          xvfb-run -a cmake -S "$tests/host" -B "$HOME/player" -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_PATH="$HOME/sdk/JUCE"
+          cmake --build "$HOME/player" --target ErraLinuxHost
+          timeout -k 15s 480s xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
+            /usr/bin/python3 -I -B "$tests/library.py" verify "$HOME"
+          echo 'Verified Sessions on original 9944777 Standalone and two VST3 instances. Full 1616-file inventory, sampled DEMOs and sound, saved root and personal edits passed.' >> "$GITHUB_STEP_SUMMARY"
