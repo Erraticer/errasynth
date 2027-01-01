@@ -16,7 +16,7 @@ import time
 import wave
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.30"
+VERSION = "0.4.31"
 CID = "ABCDEF019182FAEB457272614F70736E"
 RELEASE = Path("build/ErraSynth_artefacts/Release")
 ARTIFACTS = {

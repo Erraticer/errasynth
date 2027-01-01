@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.30)
+project(ErraSynth VERSION 0.4.31)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Both archives and BinaryData are linked into the VST3 shared object.

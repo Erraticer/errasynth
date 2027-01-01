@@ -36,6 +36,7 @@ if __name__ == "__main__":
         "HTTPS available", "index roots=4", "index control", "index manual-reread=bravo", "index ordinary edit"])
     demo = check(build, run, "ErraLiveDemoTest", [
         "editor key labels across all 128 MIDI notes and slice pad numbers",
+        "PROJECT pitch framing on replacement, resize and manual scroll",
         "zone replacement undo, empty slot recall and real silence",
         "AI sample undo restores tuning and pan and protects later edits",
         "zone edit and direct Agent slice preserve PROJECT and the redo branch",

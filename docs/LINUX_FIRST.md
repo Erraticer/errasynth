@@ -1,6 +1,6 @@
 # ErraSynth Linux instrument pilot
 
-This source experiment targets Ubuntu 24.04 x86_64. It builds the 0.4.30 instrument for Standalone and VST3 from the bcde8b5 product line. The pilot is identified by its full Git commit. It is not a stable release. Windows helpers, VST2, FX and melody transcription are excluded. Test in a disposable user account. A writable filesystem with executable files and network access to GitHub are required for the build.
+This source experiment targets Ubuntu 24.04 x86_64. It builds the 0.4.31 instrument for Standalone and VST3. The pilot is identified by its full Git commit. It is not a stable release. Windows helpers, VST2, FX and melody transcription are excluded. Test in a disposable user account. A writable filesystem with executable files and network access to GitHub are required for the build.
 
 ## Prepare Ubuntu
 
@@ -21,7 +21,7 @@ Runtime HTTPS requires libcurl4t64 and ca-certificates on Ubuntu 24.04. The pack
 Run the following in Bash from a fresh directory. The filtered checkout leaves out the old fonts, other installers' dependencies, model directory and mascot packs. Check the SHA against the pilot's run before building. The copy of this guide inside a test archive records the precise source revision as `@REV@`.
 
 ```bash
-git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0430-bridge \
+git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0431-release \
   https://github.com/Erraticer/errasynth.git erra-linux
 cd erra-linux
 git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
@@ -37,7 +37,7 @@ The full test produces `erra-pilot.*/deliver/` with a tar.gz and SHA256SUMS, and
 
 ## From the paired source archives
 
-Verify the downloaded set using `sha256sum -c SHA256SUMS`. Extract the project-source and patched-source archives into separate new directories outside existing Git checkouts. Run `sha256sum -c SHA256SUMS` in each extracted root before running anything. Both SOURCE_REVISION files must be identical. From project-source run the following with your actual absolute path.
+For a partial download, compare each archive digest with its own line in SHA256SUMS. For the complete listed set, run `sha256sum -c SHA256SUMS`. Extract the project-source and patched-source archives into separate new directories outside existing Git checkouts. Run `sha256sum -c SHA256SUMS` in each extracted root before running anything. Both SOURCE_REVISION files must be identical. From project-source run the following with your actual absolute path.
 
 ```bash
 export ERRA_PATCHED_SOURCE="/absolute/path/to/the-extracted-patched-source"
@@ -60,6 +60,6 @@ See the trial README for installation and removal. Report the full commit, Ubunt
 
 ## Corresponding source set
 
-The optional CI artifact contains three verified archives and their manifest. Add the **unmodified** wasmtime-v49.0.1-src.tar.gz from the upstream release before distribution. Verify 201445354 bytes and SHA256 147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3, then include it as the fourth archive in the public SHA256SUMS. See licences/supplement/WASMTIME-SOURCE.md for the upstream link and rebuild instructions.
+The short-lived CI set has three archives and a three-entry SHA256SUMS. The public set for the lightweight instrument has four archives and a four-entry SHA256SUMS. The fourth archive is the unchanged upstream `wasmtime-v49.0.1-src.tar.gz`, 201445354 bytes, SHA256 `147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3`. Its source link and build instructions are in `licences/supplement/WASMTIME-SOURCE.md` inside the program archive. If you choose the edition with Sessions, check that download against `SHA256SUMS-With-Sessions.txt`.
 
 The read-only extraction test uses the five files from tools/pack_agent_bridge.py in each format. Under an isolated account, run python3 -I -B Standalone/AgentBridge/tools/errasynth_mcp.py --discover after launching Standalone. Verify the intended instance and reuse its exact session arguments. A new process gets a new ID. The VST3 Bridge lives in Contents/Resources/AgentBridge. Do not point CI at an existing project.

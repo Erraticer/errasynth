@@ -1,14 +1,14 @@
-name: Ubuntu native ROLL and Mist checks
+name: Ubuntu 0.4.31 instrument pilot
 "on":
   push:
-    branches: [ci/linux-0431-roll]
+    branches: [ci/linux-0431-release]
 permissions: {}
 concurrency:
-  group: erra-linux-0431-roll
+  group: erra-linux-0431-release
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0431-roll' && github.event.forced == false && github.event.deleted == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0431-release' && github.event.forced == false && github.event.deleted == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -36,14 +36,14 @@ jobs:
           cd "$repo"
           git init -q
           git remote add origin https://github.com/Erraticer/errasynth.git
-          git fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA"
+          git -c credential.helper= fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA"
           git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
           git checkout -q --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime
           test ! -e resources/models && test ! -e site
           ! compgen -G 'resources/fonts/MiSans*' || exit 1
-          grep -Fxq 'project(ErraSynth VERSION 0.4.30)' CMakeLists.txt
+          grep -Fxq 'project(ErraSynth VERSION 0.4.31)' CMakeLists.txt
           test -f Source/ui/PosixAgentPanel.h
           grep -Fq 'PosixAgentPanel.h' Source/ui/ErraSynthEditor.cpp
           test -f tools/pack_agent_bridge.py
@@ -72,3 +72,55 @@ jobs:
               f.write("```json\n" + text + "```\n")
           print("::notice title=Portable verification::" + json.dumps(data, separators=(",", ":")))
           PY
+      - name: Prepare corresponding source and inspect the delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PILOT_SOURCE"
+          runs=("$RUNNER_TEMP"/erra-pilot.*/)
+          [[ ${#runs[@]} == 1 ]]
+          run=${runs[0]%/}
+          python3 -I -B scripts/linux_smoke/sources.py "$run" "$GITHUB_SHA"
+          cd "$run/review"
+          sha256sum -c SHA256SUMS
+          mkdir "$run/replay"
+          for f in *-source.tar.gz; do
+            tar -xzf "$f" -C "$run/replay"
+            (cd "$run/replay/${f%.tar.gz}" && sha256sum --quiet -c SHA256SUMS)
+          done
+          deps=("$run"/erra-linux-*/)
+          project=("$run"/replay/*-project-source)
+          patched=("$run"/replay/*-patched-source)
+          export ERRA_PATCHED_SOURCE="${patched[0]}"
+          cd "${project[0]}"
+          python3 -I -B scripts/linux_first.py --prepare-only --output "$run/replay" --cache "${deps[0]}"
+          python3 -I -B scripts/linux_smoke/kit_check.py "$run/replay/check-kit"
+          replay=("$run"/replay/erra-linux-*/)
+          xvfb-run -a cmake -S . -B "$run/replay/check" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DERRA_FX_PLUGIN=OFF -DERRA_FX_PROBE=OFF \
+            -DJUCE_PATH="${replay[0]}JUCE" -DVITAL_SRC="${replay[0]}vital" -DERRA_WASMTIME_DIR="${replay[0]}wasmtime"
+          python3 -B tools/pack_agent_bridge.py "$run/replay/AgentBridge"
+          python3 -B tools/pack_agent_bridge.py --check "$run/replay/AgentBridge"
+          cmp "$run/replay/AgentBridge/tools/errasynth_mcp.py" "$PILOT_SOURCE/tools/errasynth_mcp.py"
+          mkdir "$RUNNER_TEMP/pilot-checked"
+          stem="ErraSynth-0.4.31-Linux-x86_64-pilot-${GITHUB_SHA:0:10}"
+          cd "$run/review"
+          test "$(wc -l < SHA256SUMS)" -eq 3
+          for file in "$stem.tar.gz" "$stem-project-source.tar.gz" "$stem-patched-source.tar.gz" SHA256SUMS; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            cp "$file" "$RUNNER_TEMP/pilot-checked/"
+          done
+          cd "$RUNNER_TEMP/pilot-checked"
+          sha256sum -c SHA256SUMS
+      - name: Retain only the verified pilot and its sources
+        if: success() && contains(github.event.head_commit.message, '[linux-artifacts]')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubuntu-instrument-review
+          path: |
+            ${{ runner.temp }}/pilot-checked/*.tar.gz
+            ${{ runner.temp }}/pilot-checked/SHA256SUMS
+          include-hidden-files: false
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1

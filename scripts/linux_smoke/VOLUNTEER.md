@@ -1,6 +1,8 @@
-# ErraSynth Linux trial
+# ErraSynth 0.4.31 Linux instrument pilot
 
 Use this experimental instrument on Ubuntu 24.04 x86_64 in a separate test account. Source revision `@REV@`. No installer is included. The Linux update check uses system libcurl.so.4 with HTTPS and the system CA certificates. It does not install updates. Do not replace a production plug-in or open your only copy of a project. The VST3 uses the usual ErraSynth instrument identifier.
+
+The lightweight program includes the Python Bridge and omits the optional Sessions library. If you already have all 1,616 presets, keep using them. Otherwise choose the edition with Sessions or download the [separate library](https://errasynth.pages.dev/#sessions). Back up your own presets before importing. The [Linux download page](https://errasynth.pages.dev/#linux-x86_64) is also the destination for update notices.
 
 ## Check and run
 
@@ -20,7 +22,7 @@ Keep Standalone/Modules and Standalone/AgentBridge beside the executable. On X11
 
 Point a Linux VST3 host at the absolute VST3 directory printed above, then rescan. If the host requires `~/.vst3`, close it first. Copy the entire `VST3/ErraSynth.vst3` bundle only if there is no existing installation or symlink of that name. Never move the .so alone. Keep Contents/Resources and its Modules, AgentBridge and moduleinfo.json intact. The host supplies audio and MIDI. Try one instance, then five. Open the editor, load a sound and Tidefold, change Macro 1, save a new project, quit and reopen. Compare notes, parameter and rack state. Automated tests use a small host and an in-memory restore.
 
-Use the standard Ubuntu desktop runtime libraries for ALSA, OpenGL, Fontconfig, FreeType, libatomic, libstdc++, glibc, libgcc and X11 including Xext, Xrender, Xcursor, Xinerama and Xrandr. Inspect `runtime/portable.json` in your build for linked libraries. Some display libraries are opened at runtime. Optional Chinese fallback uses Noto Sans CJK. Local control requires Python 3. Use a trusted client or the bundled Bridge CLI. The application exposes local control that can edit sounds. Do not share instance cards, credentials or personal files. Confirm the intended instance before any edits. No external client is required for normal playback.
+Use the standard Ubuntu desktop runtime libraries for ALSA, OpenGL, Fontconfig, FreeType, libatomic, libstdc++, glibc, libgcc and X11 including Xext, Xrender, Xcursor, Xinerama and Xrandr. Inspect `runtime/portable.json` in your build for linked libraries. Some display libraries are opened at runtime. Optional Chinese fallback uses Noto Sans CJK. Local control requires Python 3.10 or later. In AI → External Agent, check the paths and choose COPY PROMPT. Ask a trusted desktop assistant on this computer under the same account to confirm the instance ID, type and version before editing. COPY MCP CONFIG is optional. Copy a new prompt after reopening and update client paths if the directory moves. The application exposes local control that can edit sounds. Do not share instance cards, credentials or personal files. Confirm the intended instance before any edits. No external client is required for normal playback.
 
 ## Remove or report
 
