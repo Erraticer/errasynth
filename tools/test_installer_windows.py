@@ -22,6 +22,29 @@ def write(file, text):
     file.write_text(text, encoding='utf-8-sig')
 
 
+def audit_ready_advice(text, fx, sessions=False):
+    """Check the ISPP output for each actual package, without running Setup."""
+    for lang in ('english', 'chinesesimplified'):
+        prompt = re.findall(rf'(?m)^{lang}\.PrivilegesRequiredOverrideText1=(.+)$', text)
+        if len(prompt) != 1 or prompt[0].count('%1') != 1:
+            raise ValueError(f'Missing install mode prompt or product placeholder for {lang}')
+
+    for key, expected in (('ScopeAll', True), ('ScopeCurrent', True), ('SkinAccount', True),
+                          ('SkillAccount', not fx), ('SessionsAccount', sessions)):
+        if (f"CustomMessage('{key}')" in text) != expected:
+            raise ValueError(f'Unexpected ready-page reference for {key}')
+        for lang in ('english', 'chinesesimplified'):
+            if bool(re.search(rf'(?m)^{lang}\.{key}=\S', text)) != expected:
+                raise ValueError(f'Unexpected translation for {lang}.{key}')
+    body = text.split('function PersonalTaskAdvice:', 1)[-1].split('end;', 1)[0]
+    if 'if not IsAdminInstallMode then Exit;' not in body:
+        raise ValueError('Personal task advice must be scoped to all-users mode')
+    for task, key in [('sessions', 'SessionsAccount'), ('agentskill', 'SkillAccount')]:
+        if f"CustomMessage('{key}')" in text and not re.search(
+                rf"if WizardIsTaskSelected\('{task}'\) then\s+Result := Result \+ CustomMessage\('{key}'\)", body):
+            raise ValueError(f'Advice missing its task guard for {task}')
+
+
 def audit(expanded, uid, peer, app, fx, prior=False):
     """Inspect the actual ISPP output before allowing a test executable to run."""
     text = expanded.read_text('utf-8-sig')
@@ -51,6 +74,7 @@ def audit(expanded, uid, peer, app, fx, prior=False):
     if (f"Result := '{app}\\TestVST3';" not in active or active.count(f"Other := '{app}\\Other'") != 2
             or 'Unexpected QA target' not in active or 'UninstallFilesDir={app}\\Uninstall-Standalone-VST3' not in active):
         raise ValueError('Unexpected path probe or uninstall directory')
+    audit_ready_advice(active, fx)
     sources = re.findall(r'(?im)^Source:.*$', active)
     if not sources or any(r'\Sessions' in line for line in sources):
         raise ValueError('Expected no-library test payload')
@@ -139,7 +163,7 @@ def probe(compiler, package, work, fx, execute):
         raise ValueError('Unsafe test probe')
     write(shared, code)
     exe = work / (label + '.exe')
-    flags = ['/DNoVst2', '/DAppVersion=0.4.29'] + ([] if fx else ['/DLiteInstrument'])
+    flags = ['/DNoVst2', '/DAppVersion=0.4.30'] + ([] if fx else ['/DLiteInstrument'])
     build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
                             '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if build.returncode:
@@ -198,7 +222,7 @@ def probe(compiler, package, work, fx, execute):
         assert (app / 'Uninstall-Standalone-VST3/unins000.exe').is_file()
         access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access) as uninstall_key:
-            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.29'
+            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.30'
         uninstall()
         for item in (key, bridge_key):
             try:
