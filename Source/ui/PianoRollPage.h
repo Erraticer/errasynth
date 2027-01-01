@@ -175,7 +175,8 @@ namespace osui
 
             void setRowHeight (int h)
             {
-                h = juce::jlimit (kMinRowH, kMaxRowH, h);
+                // Only an automatic overview can go below the manual zoom limit.
+                h = juce::jlimit (1, kMaxRowH, h);
                 if (h == rowH_)
                     return;
                 rowH_ = h;
@@ -241,7 +242,7 @@ namespace osui
                     : juce::jmin (timeline.fullWidth() - 1, xForTick (n.start));
                 const int end = juce::jmin (timeline.ticks(), n.start + juce::jmax (1, n.length));
                 const int w = juce::jmax (1, xForTick (end) - x);
-                return { x, yForPitch (n.pitch), w, juce::jmax (4, rowH_ - 1) };
+                return { x, yForPitch (n.pitch), w, juce::jmax (1, rowH_ - 1) };
             }
 
             // Where a note is *pressed*, which is deliberately not where it is
@@ -935,6 +936,7 @@ namespace osui
                     const int newH = juce::jlimit (kMinRowH, kMaxRowH,
                                                    juce::roundToInt ((double) visH / (visF * (double) rows)));
 
+                    owner_.framedY_ = -1;
                     owner_.manualRowH_ = newH;
                     owner_.grid_->setRowHeight (newH);
                     owner_.refreshRuler();
@@ -1243,6 +1245,7 @@ namespace osui
         // and closed by anything else the user does.
         void rulerScrolled();                  // the viewport moved - keep them together
         void refreshRuler();                   // metrics changed - re-tell the ruler
+        void frameProjectRows();
         void zoomCellWidth (int direction, int anchorX);
         // The row height has no wheel step any more: the grip at the right edge
         // drags it to a position, so this takes the target rather than a step.
@@ -1378,6 +1381,7 @@ namespace osui
         // it closed rather than stacking two panels.
         int   dropOwner_ = -1;
         int   manualRowH_  = 0;
+        int   framedY_ = 0; // -1 once the user has taken over the pitch view
         // Which note the inspector is on. An identity rather than an index for
         // the same reason the selection is: editing the note may move it.
         errasynth::NoteId inspectorId_ {};
@@ -1573,9 +1577,7 @@ namespace osui
             }
             if (snapshot != proc_.presetDemo()) return;
             displayDemo (false);
-            const auto first = grid_->rectOf (snapshot->pattern.notes[0]);
-            viewport_.setViewPosition (juce::jmax (0, first.getX() - kKeysW - 24),
-                                       juce::jmax (0, first.getCentreY() - viewport_.getViewHeight() / 2));
+            frameProjectRows();
             if (isShowing()) grid_->grabKeyboardFocus();
         };
         copyPrompt_.onConfirmed = [copyDemo] (auto snapshot) { copyDemo (snapshot, false); };
@@ -1600,10 +1602,6 @@ namespace osui
         updateButtons();
         updateReadout();
 
-        // Park the view on the middle of the keyboard. A grid that opened on
-        // MIDI note 127 would look empty and be right - the notes would be below
-        // the fold, which reads as "nothing happened".
-        viewport_.setViewPosition (0, (kHighestPitch - 79) * kRowH);
         if (demo_.refresh()) displayDemo (true);
     }
 
@@ -1683,8 +1681,12 @@ namespace osui
         // The row bar takes the rightmost sliver of the grid area. It is the
         // scrollbar *and* the row-height handle, so there is nothing beside it.
         rowBar_.setBounds (r.removeFromRight (kBarW));
+        const int oldHeight = viewport_.getHeight();
+        if (grid_->editingPattern() || (oldHeight > 0 && viewport_.getViewPositionY() != framedY_))
+            framedY_ = -1;
         viewport_.setBounds (r);
         applyCellWidth();
+        if (framedY_ >= 0 && oldHeight != viewport_.getHeight()) frameProjectRows();
 
         // The step-width bar and the both-axes corner are overlays: they sit
         // between the toolbar and the ruler, which is where FL puts its own bar,
@@ -1768,6 +1770,7 @@ namespace osui
         // a new PROJECT, even when the replacement has the same tick count.
         timeline_.fit();
         applyCellWidth();
+        frameProjectRows();
         closeInspector();
         closeDropMenu();
         grid_->retireGesture();
@@ -1795,6 +1798,7 @@ namespace osui
 
     inline void PianoRollPage::pushEdit (bool recordUndo, bool restoring)
     {
+        framedY_ = -1;
         if (recordUndo) recordCurrentPattern();
 
         pendingDrag_ = ! recordUndo && ! restoring && lastRev_ == proc_.notePatternRevision();
@@ -1875,12 +1879,34 @@ namespace osui
         pushEdit (false, true);
     }
 
+    // Frame the complete PROJECT on first layout or replacement, never on a
+    // local edit or horizontal zoom. A temporary overview leaves the saved
+    // row height alone. The empty project starts at middle C.
+    inline void PianoRollPage::frameProjectRows()
+    {
+        const int height = viewport_.getMaximumVisibleHeight();
+        if (height <= 0) { framedY_ = 0; return; }
+        const auto& p = proc_.notePattern();
+        int low = 60, high = 60;
+        if (p.count > 0) low = high = p.notes[0].pitch;
+        for (int i = 1; i < p.count; ++i)
+        {
+            low = juce::jmin (low, p.notes[i].pitch);
+            high = juce::jmax (high, p.notes[i].pitch);
+        }
+        const int preferred = manualRowH_ > 0 ? juce::jlimit (kMinRowH, kMaxRowH, manualRowH_) : kRowH;
+        const int row = juce::jlimit (1, preferred, height / (high - low + 1));
+        grid_->setRowHeight (row);
+        const int y = ((2 * kHighestPitch - low - high + 1) * row - height) / 2;
+        viewport_.setViewPosition (viewport_.getViewPositionX(), juce::jmax (0, y));
+        framedY_ = viewport_.getViewPositionY();
+    }
+
     // The hidden native scrollbars take no space. Keep the key gutter outside
     // the musical span, and use the full viewport even before the grid grows.
     inline void PianoRollPage::applyCellWidth()
     {
         timeline_.layout (viewport_.getMaximumVisibleWidth(), proc_.notePattern().clampedLength());
-        grid_->setRowHeight (manualRowH_ > 0 ? manualRowH_ : kRowH);
         grid_->refresh();
         rulerScrolled();
     }
@@ -1930,6 +1956,7 @@ namespace osui
     {
         const int pitch = kHighestPitch - anchorY / juce::jmax (1, grid_->rowHeight());
 
+        framedY_ = -1;
         manualRowH_ = juce::jlimit (kMinRowH, kMaxRowH, h);
         grid_->setRowHeight (manualRowH_);
         refreshRuler();
@@ -2989,8 +3016,9 @@ namespace osui
             const int y = yForPitch (pitch);
             const bool isBlack = black[pitch % 12];
 
+            const int inset = rowH_ >= 4 ? 1 : 0;
             g.setColour (isBlack ? kKeyBlack : kKeyWhite);
-            g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
+            g.fillRect (2, y + inset, kKeysW - 4, rowH_ - 2 * inset);
 
             // A gutter key being held is drawn pressed: the accent fill and a
             // hairline, which is what a real key does with a finger on it. The
@@ -2999,9 +3027,9 @@ namespace osui
             if (pitch == auditionPitch_)
             {
                 g.setColour (kAccentOsc.base.withAlpha (0.8f));
-                g.fillRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2));
+                g.fillRect (2, y + inset, kKeysW - 4, rowH_ - 2 * inset);
                 g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.5f));
-                g.drawRect (2, y + 1, kKeysW - 4, juce::jmax (2, rowH_ - 2), 1);
+                g.drawRect (2, y + inset, kKeysW - 4, rowH_ - 2 * inset, 1);
             }
 
             // FL's four modes: none, the root of each octave, every key, or the
@@ -3011,7 +3039,7 @@ namespace osui
             const bool wantLabel = labelMode == 2
                                     || (labelMode == 1 && pitch % 12 == 0)
                                     || (labelMode == 3 && ! isBlack);
-            if (wantLabel)
+            if (wantLabel && rowH_ >= kMinRowH)
             {
                 // A white key can be recoloured to anything, and this legend was
                 // a hard-coded near-black: on a dark key it vanished, which is
@@ -3045,7 +3073,7 @@ namespace osui
         {
             const auto& n = pat.notes[i];
             const auto box = noteRect (n);
-            auto r = box.reduced (box.getWidth() < 3 ? 0 : 1, 1).toFloat();
+            auto r = box.reduced (box.getWidth() < 3 ? 0 : 1, rowH_ >= 5 ? 1 : 0).toFloat();
 
             if (shadow)
             {
@@ -3068,7 +3096,7 @@ namespace osui
             // The pitch, where the note is wide enough to hold it. FL keeps note
             // names on the note, and it is what makes a long one readable at a
             // glance instead of by counting rows on the left.
-            if (names && r.getWidth() > 36.0f)
+            if (names && rowH_ >= kMinRowH && r.getWidth() > 36.0f)
             {
                 g.setColour (ostheme::inkOn (kAccentOsc.base, juce::Colours::white, 0.72f));
                 g.setFont (osui::valueFont (9.0f));
@@ -3580,7 +3608,7 @@ namespace osui
     // it on any click - which is the whole of the plumbing, and the reason a
     // plugin can have shortcuts at all: a host only hands keys on when the
     // plugin's window is the one under the pointer.
-    bool PianoRollPage::Grid::keyPressed (const juce::KeyPress& k)
+    inline bool PianoRollPage::Grid::keyPressed (const juce::KeyPress& k)
     {
         owner_.syncHistory();
         if (owner_.copyPrompt_.isVisible() || owner_.savePrompt_.isVisible())
