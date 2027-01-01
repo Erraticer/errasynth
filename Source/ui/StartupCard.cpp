@@ -143,7 +143,7 @@ void StartupCard::openReleasePage()
     }
 
     if (update_.url.isNotEmpty())
-        juce::URL (update_.url).launchInDefaultBrowser();
+        juce::URL (update::releasePageUrl (update::currentChannel(), zh_)).launchInDefaultBrowser();
 }
 
 //  The UI faces are Latin subsets and JUCE's glyph fallback does not reach
@@ -340,17 +340,15 @@ void StartupCard::paint (juce::Graphics& g)
                 dot = osui::kBodyText;
                 break;
 
-           #if JUCE_WINDOWS
             case update::Result::State::localAhead:
-                text = zh_ ? facts::utf8 ("本机版本高于正式版")
+                text = zh_ ? facts::utf8 ("本机版本高于当前平台发布版")
                            : juce::String ("THIS BUILD IS NEWER THAN THE PUBLISHED RELEASE");
                 dot = osui::kBodyText;
                 break;
-           #endif
 
             case update::Result::State::newer:
-                text = zh_ ? "v" + update_.version + facts::utf8 (" 有新版本 - 点击打开发布页")
-                           : "v" + update_.version + " IS AVAILABLE - CLICK TO OPEN THE RELEASE PAGE";
+                text = zh_ ? "v" + update_.version + facts::utf8 (" 可用 · 查看本平台下载和升级说明")
+                           : "v" + update_.version + " AVAILABLE - DOWNLOADS AND UPGRADE GUIDE";
                 colour = osui::kAccentVoice.base;
                 dot = osui::kAccentVoice.base;
                 bold = true;

@@ -3,26 +3,10 @@
 // ============================================================================
 //  UpdateCheck - "is there a newer build?" asked without a server of our own.
 //
-//  Why our own file first and GitHub's API second
-//  ---------------------------------------------
-//  Two addresses can answer, and the one that answers first is ours:
-//
-//    * `https://errasynth.pages.dev/version.json` - a four-field JSON written by
-//      `site/build.py` and uploaded with the page. It is public by construction
-//      (it is a static file on a site anyone can read), it has no rate limit, no
-//      token and no CDN cache to wait out, and its `version` is the version of
-//      the package the page describes - the same number, from the same build, so
-//      the two cannot drift apart without a diff showing it.
-//
-//    * `releases/latest` on the GitHub API - authoritative for tags, cache-free,
-//      so a release published a minute ago is already visible. It is asked
-//      *second* because it answers 404 to anonymous callers while the mirror
-//      repository is private, which is every caller today. It stays because the
-//      day the mirror opens it becomes the faster answer: a tag appears at once,
-//      while version.json only changes when the site is uploaded again.
-//
-//  One parser reads both: a payload with a `version` (or GitHub's `tag_name`)
-//  and a `url`/`html_url` is a payload, wherever it came from.
+//  Windows reads the stable site feed with GitHub Latest as a fallback.
+//  macOS and Linux read architecture-specific site feeds with the matching
+//  file from the public repository as a fallback. The user always lands on
+//  the product and platform that asked, even when a feed links elsewhere.
 //
 //  The one trap worth naming: Cloudflare Pages answers ANY unknown path with
 //  index.html and a 200. A missing version.json therefore does not 404 - it
@@ -71,9 +55,7 @@ namespace update
             upToDate,   // answered, no newer release was found
             newer,      // answered, and `version` is newer than this build
             failed,     // no answer, or an answer that could not be read
-           #if JUCE_WINDOWS
-            localAhead  // installed build is ahead of the public release
-           #endif
+            localAhead  // installed build is ahead of its published channel
         };
 
         State        state   = State::never;
@@ -85,20 +67,23 @@ namespace update
     /** The version this build reports - the one CMake writes into the stamp. */
     inline juce::String currentVersion() { return juce::String (ERRA_VERSION); }
 
-    juce::String versionJsonUrl();
-    juce::String releasesApiUrl();
-    juce::String releasePageUrl();
+    enum class Channel { windows, macArm, macIntel, linuxX64, unsupported };
+    Channel currentChannel();
+    juce::String versionJsonUrl (Channel = currentChannel());
+    juce::String releasesApiUrl (Channel = currentChannel());
+    juce::String releasePageUrl (Channel = currentChannel(), bool chinese = false);
 
     /** Whether `candidate` is a later version than `current`.
 
-        Windows accepts stable candidates only (optional v, three or four
+        Compare releases within a channel by numeric version (optional v, three or four
         numeric components). Local build suffixes do not affect ordering.
     */
     bool isNewerVersion (const juce::String& candidate, const juce::String& current);
 
     /** An unusable payload, including a non-stable Windows offer, returns
         `failed` so the next configured source can be tried. */
-    Result parsePayload (const juce::String& payload, const juce::String& current);
+    Result parsePayload (const juce::String& payload, const juce::String& current,
+                         Channel = currentChannel());
 
     /** The whole check, synchronously. Blocks on the network - background only. */
     Result fetch (const juce::String& current);

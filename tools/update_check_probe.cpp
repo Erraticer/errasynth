@@ -1,4 +1,4 @@
-// Windows only. No network or settings. Optional inputs are saved site and releases/latest JSON.
+// No network or settings. Optional inputs are saved feeds for the current platform.
 #include "ui/UpdateCheck.h"
 #include <cstdio>
 
@@ -7,6 +7,10 @@ int main (int argc, char** argv)
     using namespace osui::update;
     using State = Result::State;
     int checks = 0, failures = 0;
+    auto windows = [] (const juce::String& payload, const juce::String& current)
+    {
+        return parsePayload (payload, current, Channel::windows);
+    };
     auto check = [&] (bool ok, const juce::String& label)
     {
         ++checks;
@@ -18,7 +22,7 @@ int main (int argc, char** argv)
     };
     auto reject = [&] (const juce::String& payload)
     {
-        auto r = parsePayload (payload, "0.4.23");
+        auto r = windows (payload, "0.4.23");
         check (r.state == State::failed && r.version.isEmpty() && r.url.isEmpty()
                && r.detail.isNotEmpty(), payload);
     };
@@ -42,17 +46,51 @@ int main (int argc, char** argv)
              R"({"version":"0.4.24","tag_name":"v0.4.25"})" })
         reject (payload);
 
-    auto r = parsePayload (R"({"version":"  V0.4.24  ","url":"site"})", "0.4.9");
-    check (r.state == State::newer && r.version == "0.4.24" && r.url == "site", "site");
-    r = parsePayload (R"({"tag_name":"v0.4.24","draft":false,"prerelease":false,"url":"api","html_url":"page"})", "0.4.23");
-    check (r.state == State::newer && r.version == "0.4.24" && r.url == "page", "release");
-    r = parsePayload (R"({"version":"0.4.24","tag_name":"v0.4.24"})", "0.4.24");
-    check (r.state == State::upToDate && r.url == releasePageUrl(), "equal");
+    const auto winPage = releasePageUrl (Channel::windows);
+    check (winPage == "https://errasynth.pages.dev/#windows", "Windows download tab");
+    auto r = windows (R"({"version":"  V0.4.24  ","url":"site"})", "0.4.9");
+    check (r.state == State::newer && r.version == "0.4.24" && r.url == winPage, "site");
+    r = windows (R"({"tag_name":"v0.4.24","draft":false,"prerelease":false,"url":"api","html_url":"page"})", "0.4.23");
+    check (r.state == State::newer && r.version == "0.4.24" && r.url == winPage, "release");
+    r = windows (R"({"version":"0.4.24","tag_name":"v0.4.24"})", "0.4.24");
+    check (r.state == State::upToDate && r.url == winPage, "equal");
     check (isNewerVersion ("0.4.24.1", "0.4.24"), "revision");
     check (! isNewerVersion ("v0.4.24", "0.4.24.0"), "padded");
-    r = parsePayload (R"({"version":"0.4.23"})", "0.4.24");
+    r = windows (R"({"version":"0.4.23"})", "0.4.24");
     check (r.state == State::localAhead && r.detail.contains ("0.4.23")
            && r.detail.contains ("0.4.24") && ! r.detail.contains ("is the latest"), "ahead");
+
+    struct Row { Channel channel; const char* platform; };
+    for (auto row : { Row { Channel::macArm, "macos-arm64" }, Row { Channel::macIntel, "macos-x86_64" },
+                      Row { Channel::linuxX64, "linux-x86_64" } })
+    {
+        const auto ch = row.channel;
+        const auto name = juce::String (row.platform);
+        const auto file = "version-" + name + ".json";
+        const auto payload = "{\"platform\":\"" + name + "\",\"version\":\"0.4.30\",\"url\":\"ignored\"}";
+        if (std::getenv ("ERRA_SYNTH_UPDATE_URL") == nullptr)
+            check (versionJsonUrl (ch) == "https://errasynth.pages.dev/" + file, file);
+        check (releasesApiUrl (ch) == "https://raw.githubusercontent.com/Erraticer/errasynth/main/site/" + file,
+               name + " fallback");
+        check (releasePageUrl (ch, true) == "https://errasynth.pages.dev/zh/#" + name, name + " zh");
+        auto hit = parsePayload (payload, "0.4.29", ch);
+        check (hit.state == State::newer && hit.url == "https://errasynth.pages.dev/#" + name, name);
+        check (parsePayload (payload, "0.4.30", ch).state == State::upToDate, name + " same");
+        check (parsePayload (payload, "0.4.31", ch).state == State::localAhead, name + " ahead");
+        for (auto other : { Channel::windows, Channel::macArm, Channel::macIntel, Channel::linuxX64, Channel::unsupported })
+            if (other != ch)
+            {
+                auto wrong = parsePayload (payload, "0.1.0", other);
+                check (wrong.state == State::failed && wrong.url.isEmpty() && wrong.version.isEmpty(), name + " wrong channel");
+            }
+        for (const auto& bad : { juce::String ("{\"version\":\"9.9.9\"}"), juce::String ("{\"tag_name\":\"v9.9.9\"}"),
+                                 payload.replace ("0.4.30", "0.4.31-rc.1"),
+                                 payload.replace ("\"url\"", "\"draft\":true,\"url\""),
+                                 payload.replace ("\"url\"", "\"tag_name\":\"v0.4.30\",\"url\"") })
+            check (parsePayload (bad, "0.1.0", ch).state == State::failed, name + " reject");
+    }
+    check (versionJsonUrl (Channel::unsupported).isEmpty() && releasesApiUrl (Channel::unsupported).isEmpty()
+           && releasePageUrl (Channel::unsupported).isEmpty(), "no implicit Windows fallback");
 
     for (int i = 1; i < argc; ++i)
     {
@@ -61,9 +99,8 @@ int main (int argc, char** argv)
         auto data = juce::JSON::parse (text);
         auto v = data.getProperty ("tag_name", data.getProperty ("version", "")).toString();
         if (v.startsWithIgnoreCase ("v")) v = v.substring (1);
-        auto page = data.getProperty ("html_url", data.getProperty ("url", "")).toString();
         r = parsePayload (text, "0.0.0");
-        check (r.state == State::newer && r.version == v && r.url == page, file.getFileName());
+        check (r.state == State::newer && r.version == v && r.url == releasePageUrl(), file.getFileName());
         check (parsePayload (text, v).state == State::upToDate, "same " + file.getFileName());
     }
     std::printf ("%d checks, %d failures\n", checks, failures);

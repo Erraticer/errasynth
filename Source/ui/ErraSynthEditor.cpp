@@ -3601,7 +3601,8 @@ namespace osui
             if (lastUpdate_.state == osui::update::Result::State::newer
                 && lastUpdate_.url.isNotEmpty())
             {
-                juce::URL (lastUpdate_.url).launchInDefaultBrowser();
+                juce::URL (osui::update::releasePageUrl (osui::update::currentChannel(),
+                           UiSettings::get().factLanguage() == "zh")).launchInDefaultBrowser();
                 lastUpdate_ = {};
                 setUpdateFace ("CHECK FOR UPDATES", osui::kBodyText);
                 return;
@@ -3919,13 +3920,14 @@ namespace osui
     {
         lastUpdate_ = r;
         checkUpdates_.setEnabled (true);
-        checkUpdates_.setTooltip (r.detail);
-
-       #if JUCE_WINDOWS
         const bool zh = osui::UiSettings::get().factLanguage() == "zh";
-       #else
-        constexpr bool zh = false;
-       #endif
+        if (r.state == osui::update::Result::State::newer)
+            checkUpdates_.setTooltip (zh
+                ? juce::String::fromUTF8 ("打开本平台下载页。升级前请保存工程并退出宿主。")
+                : juce::String ("Open downloads for this platform. Save your project and quit the host before updating."));
+        else
+            checkUpdates_.setTooltip (r.detail);
+
         switch (r.state)
         {
             case osui::update::Result::State::newer:
@@ -3937,11 +3939,9 @@ namespace osui
                 setUpdateFace (zh ? juce::String::fromUTF8 ("已是最新版本") : "UP TO DATE", osui::kBodyText);
                 break;
 
-           #if JUCE_WINDOWS
             case osui::update::Result::State::localAhead:
-                setUpdateFace (zh ? juce::String::fromUTF8 ("本机版本高于正式版") : "LOCAL IS NEWER", osui::kBodyText);
+                setUpdateFace (zh ? juce::String::fromUTF8 ("本机版本较新") : "LOCAL IS NEWER", osui::kBodyText);
                 break;
-           #endif
 
             default:
                 //  Said plainly here, unlike on the card: this row was asked for,
