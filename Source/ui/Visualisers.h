@@ -1,5 +1,6 @@
 #pragma once
 #include "ExportDialog.h"
+#include "MidiKeyLabels.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <array>
@@ -7476,7 +7477,7 @@ namespace osui
 
         bool zoneViewOn() const { return zoneViewOn_; }
         const juce::String& zoneScope() const { return zoneScope_; }
-        static constexpr int middleC = 3; // also used by the map keyboard
+        static constexpr int middleC = midiKey::middleCOctave; // also used by the map keyboard
 
         //  Not merely a repaint. The waveform's own bar and grips have to stop
         //  being drawn *and* stop answering, and the size gate in resized() is
@@ -8032,7 +8033,7 @@ namespace osui
                         {
                             const auto& zone = zones_.row (selected);
                             const auto note = [] (int key) {
-                                return juce::MidiMessage::getMidiNoteName (key, true, true, middleC);
+                                return midiKey::label (key);
                             };
                             zoneScope_ << "ZONE " << selected + 1 << "    " << note (zone.lowKey)
                                        << " - " << note (zone.highKey);

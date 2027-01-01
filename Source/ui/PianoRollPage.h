@@ -2230,7 +2230,7 @@ namespace osui
         const int bar = n->start / errasynth::NotePattern::kTicksPerBar + 1;
         const int beat = (n->start % errasynth::NotePattern::kTicksPerBar) / beatsPerBar + 1;
         juce::String extra;
-        extra << noteName (n->pitch)
+        extra << midiKey::withNumber (n->pitch)
               << "  " << bar << '.' << beat
               << "  len " << juce::String ((double) n->length
                             / (double) errasynth::NotePattern::kTicksPerStep, 2) << " st"

@@ -7,6 +7,7 @@
 #include "PresetAssets.h"
 #include "sample_source.h"
 #include "ui/ProjectDemoSave.h"
+#include "ui/MidiKeyLabels.h"
 #include "ui/PresetSaveTarget.h"
 #include "ui/PresetFolder.h"
 #include "ui/PresetDemoRoll.h"
@@ -25,6 +26,25 @@ using P = ErraSynthAudioProcessor;
 using M = juce::MidiMessage;
 #define REQUIRE(x) do { if (!(x)) { std::printf ("FAIL %d %s\n", __LINE__, #x); std::exit (1); } } while (false)
 namespace {
+void midiKeyLabels()
+{
+    using namespace osui;
+    REQUIRE (midiKey::middleCOctave == 3);
+    REQUIRE (midiKey::label (0) == "C-2" && midiKey::label (127) == "G8");
+    REQUIRE (midiKey::withNumber (36) == "C1 (MIDI 36)");
+    REQUIRE (midiKey::withNumber (49) == "C#2 (MIDI 49)");
+    REQUIRE (midiKey::label (60) == "C3" && midiKey::label (69) == "A3");
+    REQUIRE (midiKey::withNumber (-1) == "?" && midiKey::label (128) == "?");
+    for (int key = 0; key != 128; ++key)
+    {
+        const auto expected = juce::String (roll::kPitchNames[key % 12]) + juce::String (key / 12 - 2);
+        REQUIRE (midiKey::label (key) == expected);
+        REQUIRE (roll::noteNameOf (key) == expected);
+        REQUIRE (midiKey::withNumber (key) == expected + " (MIDI " + juce::String (key) + ")");
+    }
+    std::puts ("PASS editor key labels across all 128 MIDI notes and slice pad numbers");
+}
+
 struct Clock : juce::AudioPlayHead
 {
     double bpm = 147., ppq = 0;
@@ -1830,6 +1850,7 @@ int main()
     std::setvbuf (stdout,nullptr,_IONBF,0);
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
+    midiKeyLabels();
     factorySkin();
     {Run r;r.make();r.make(true);}
     presetFileActions();

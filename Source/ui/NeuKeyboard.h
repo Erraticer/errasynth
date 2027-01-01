@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "NeuStyle.h"
+#include "MidiKeyLabels.h"
 // For the six colours and the section tag below. ErraSynthTheme.h is the
 // palette table and pulls in ErraSynthLookAndFeel.h with it; it knows nothing
 // about this file, so there is no cycle.
@@ -48,6 +49,7 @@ namespace osui
     // ========================================================================
     inline void dressKeyboard (juce::MidiKeyboardComponent& k)
     {
+        k.setOctaveForMiddleC (midiKey::middleCOctave);
         ostheme::tagSection (k, ostheme::SectionId::keyboard);
 
         ostheme::skinColour (k, juce::MidiKeyboardComponent::whiteNoteColourId, kKeyWhite);
