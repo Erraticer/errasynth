@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -21,11 +22,79 @@ def need(ok, reason):
         raise SystemExit(reason)
 
 
+def cmake_diagnostics(lines, known):
+    # CMake wraps the reason below the location. Always rebuild the public
+    # message from fixed labels and reviewed basenames, never the raw text.
+    kinds = (
+        ('lacks livedemoaccess', 'Vital LiveDemoAccess guard'),
+        ('missing vital header', 'Vital missing header'),
+        ('outdated audio reset support', 'Vital hardReset guard'),
+        ('stale vital mpe', 'Vital MPE zone guard'),
+        ('vital fork lacks', 'Vital API guard'),
+        ('vital fork needs', 'Vital API guard'),
+        ('missing or outdated vital', 'Vital bank guard'),
+        ('stale juce', 'JUCE patch guard'),
+        ('missing juce', 'JUCE patch guard'),
+        ('wasmtime static library not found', 'Wasmtime archive missing'),
+        ('failed to configure juceaide', 'juceaide configure'),
+        ('failed to build juceaide', 'juceaide build'),
+        ('python 3 is required', 'Python missing'),
+        ('cannot find source file', 'missing source'),
+        ('could not find icon', 'missing icon'),
+        ('does not exist', 'missing input'),
+        ('failed to open', 'unreadable input'),
+        ('no sources given', 'no target sources'),
+        ('target was not found', 'missing target'),
+        ('is not built by this project', 'unknown target'),
+        ('unknown cmake command', 'unknown command'),
+        ('invalid macos snapshot', 'revision guard'),
+        ('sdk', 'SDK configuration'),
+        ('compiler', 'compiler configuration'),
+        ('parse error', 'parse error'),
+    )
+    def public_name(path):
+        name = path.replace('\\', '/').rsplit('/', 1)[-1]
+        return name if name in known and re.fullmatch(r'[a-zA-Z0-9_.+-]{1,80}', name) else ''
+
+    pending = None
+    for raw in itertools.chain(lines, ('',)):
+        text = raw.strip()
+        if pending is not None and raw[:1].isspace() and text and not text.startswith('CMake Error'):
+            if len(pending[1]) < 6:
+                pending[1].append(text[:400])
+            continue
+        if pending is not None:
+            place, parts = pending
+            reason = ' '.join(parts)
+            category = next((label for key, label in kinds if key in reason.lower()), 'configuration failed')
+            files = []
+            for word in re.findall(r'[\w.+-]+\.(?:cpp|c|mm|hpp|h|cmake|txt|png|json|py|ttf|otf|a)\b', reason):
+                name = public_name(word)
+                if name and name not in files:
+                    files.append(name)
+            yield 'CMake ' + place + ' ' + category + ''.join(' ' + n for n in files[:2]), None
+            pending = None
+        if text.startswith('CMake Error'):
+            match = re.match(r'CMake Error (?:at|in) (.+?):([0-9]{1,6})(?:\s|:)', text)
+            name = public_name(match[1]) if match else ''
+            place = name + ':' + match[2] if name else 'unlocated'
+            pending = (place, [text.split('):', 1)[-1][:400]] if '):' in text else [])
+        else:
+            yield None, raw
+
+
 def diagnostics(lines, known):
     # Never echo a log line, compiler argument, quoted symbol, path or environment variable.
     # Emit a fixed category with an optional source name from our reviewed manifest.
     emitted = set()
-    for line in lines:
+    for public, line in cmake_diagnostics(lines, known):
+        if public:
+            if public not in emitted:
+                print('Mac error', public, flush=True)
+                emitted.add(public)
+            if len(emitted) >= 8:
+                break
+            continue
         line = line.strip()
         match = re.fullmatch(r'(.*):([0-9]{1,6}):([0-9]{1,5}): (?:fatal )?error: (.*)', line)
         location = ''
@@ -238,7 +307,8 @@ def audio_result(text, test):
 
 
 def run(kit, lock, arch):
-    known = {Path(n).name for n in json.loads((kit / 'manifest.json').read_bytes())['source']}
+    manifest = json.loads((kit / 'manifest.json').read_bytes())
+    known = {Path(n).name for group in ('source', 'engine') for n in manifest[group]}
     flags = ['--jobs', '2', '--fx', '--all-formats', '--probes']
     print('Running', *flags, flush=True)
     with sp.Popen(['bash', 'build-macos.sh', *flags], cwd=kit, stdout=sp.PIPE, stderr=sp.STDOUT) as process:

@@ -28,8 +28,7 @@ endif()
 # A pre-DEMO engine can pass the bank and MIDI guards but cannot compile LiveDemo.h.
 if(APPLE)
     foreach(header effects/delay effects/reverb framework/synth_module framework/voice_handler
-                   modules/chorus_module modules/delay_module modules/distortion_module
-                   modules/reverb_module synth_engine/sound_engine)
+                   modules/delay_module modules/reverb_module synth_engine/sound_engine)
         set(path "${VITAL_SRC}/src/synthesis/${header}.h")
         if(NOT EXISTS "${path}")
             message(FATAL_ERROR "Missing Vital header ${header}.h. Rebuild the Mac engine in a fresh directory.")
@@ -180,6 +179,11 @@ endfunction()
 erra_require_reset(effects_engine/sound_engine.cpp "SoundEngine::resetAudioHistory()")
 erra_require_reset(filters/decimator.cpp "num_stages_ = 0;")
 erra_require_reset(filters/diode_filter.cpp "high_pass_feedback_.reset(constants::kFullMask)")
+if(APPLE)
+    # LiveDemo calls the public reset interface for these two effects.
+    erra_require_reset(modules/chorus_module.h "void hardReset() override;")
+    erra_require_reset(modules/distortion_module.h "void hardReset() override;")
+endif()
 erra_require_reset(modules/chorus_module.cpp "ChorusModule::hardReset()")
 erra_require_reset(modules/distortion_module.cpp "DistortionModule::hardReset()")
 erra_require_reset(modules/reorderable_effect_chain.cpp "void hardReset() override")
