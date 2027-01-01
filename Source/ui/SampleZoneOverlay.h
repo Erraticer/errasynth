@@ -1290,8 +1290,16 @@ namespace osui
         juce::String getTooltip() override
         {
             const auto pos = getMouseXYRelative();
-            if (tableBand().contains (pos) && columnAt (pos) == kColGain)
-                return "Gain for this zone on played notes. Raw preview bypasses it.";
+            if (plusRect().contains (pos) && table_.count() < vital::Sample::kMaxZones)
+                return "Add an empty zone. Existing keys keep playing until you load audio into it.";
+            if (tableBand().contains (pos))
+            {
+                const int row = rowAt (pos);
+                if (row >= 0 && row < table_.count() && ! table_.rows[(size_t) row].hasSample)
+                    return "Empty zone. On shared keys, the last row with audio plays.";
+                if (columnAt (pos) == kColGain)
+                    return "Gain for this zone on played notes. Raw preview bypasses it.";
+            }
             return {};
         }
 
@@ -1857,7 +1865,7 @@ namespace osui
             // of keys: a row you can hear on its own without moving something
             // else first. The default single zone covers all 128, so on a fresh
             // table there is no such run and the row lands on the full width,
-            // where it overlaps rather than hides.
+            // where it does not take over any keys until audio is loaded.
             int lo = 0, hi = kMidiMax;
             freeRange (12, lo, hi);
 

@@ -249,6 +249,36 @@ void directSliceHistory()
     std::puts ("PASS zone edit and direct Agent slice preserve PROJECT and the redo branch");
 }
 
+void singleZoneNames()
+{
+    vital::Sample source, loaded;
+    constexpr int n = vital::Sample::kMinSize;
+    float tone[n] { .25f };
+    source.setZoneSample (0, tone, nullptr, n, 48000);
+    auto clip = source.stateToJson();
+    clip["name"] = "One tone strip";
+    REQUIRE (! clip.count ("zones") && ! clip.count ("erra_zone_name"));
+    loaded.jsonToState (clip);
+    vital::Sample::Zone other;
+    other.name = "Remaining row";
+    REQUIRE (loaded.addZone (other) == 1 && loaded.zone (0).name == "One tone strip");
+    const auto mapped = [&] (int key) { return vital::Sample::BankRead (loaded)->key_to_zone[key]; };
+    REQUIRE (mapped (0) == 0 && mapped (60) == 0 && mapped (127) == 0);
+    loaded.setZoneRange (0, 36, 72);
+    REQUIRE (mapped (35) == 1 && mapped (36) == 0 && mapped (72) == 0 && mapped (73) == 1);
+    float silence[n] {};
+    loaded.setZoneSample (1, silence, nullptr, n, 48000);
+    REQUIRE (mapped (60) == 1 && loaded.zoneSampleLength (1) == n);
+    loaded.setZoneSample (1, tone, tone, n, 48000);
+    loaded.setZoneGain (1, 0.f);
+    REQUIRE (mapped (60) == 1);
+    loaded.removeZone (0);
+    const auto saved = loaded.stateToJson();
+    REQUIRE (! saved.count ("zones") && saved.count ("samples_stereo"));
+    source.jsonToState (saved);
+    REQUIRE (source.getName() == "One tone strip" && source.zone (0).name == other.name);
+}
+
 void sampleSlotHistory()
 {
     Run r;
@@ -2026,6 +2056,7 @@ int main()
     liveRecordingOnly();
     aiSampleHistory();
     sampleSlotHistory();
+    singleZoneNames();
     directSliceHistory();
     wavExportSafety();
     midiExportSafety();

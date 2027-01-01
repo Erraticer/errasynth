@@ -6797,14 +6797,15 @@
 +    for (int i = 0; i < kMidiSize; ++i)
 +      key_to_zone[i] = silent_slot;
 +
-+    // In table order, so where two zones were left overlapping the later one
-+    // wins. Overlap is not a feature in this version - M2 shaves the neighbour
-+    // when a boundary is dragged rather than leaving the question to the map.
++    // Later rows win, except that an empty slot never masks loaded audio.
 +    for (int z = 0; z < (int)zones.size(); ++z) {
 +      int low = std::max(0, zones[z].low_key);
 +      int high = std::min(kMidiSize - 1, zones[z].high_key);
-+      for (int key = low; key <= high; ++key)
-+        key_to_zone[key] = (uint8_t)z;
++      for (int key = low; key <= high; ++key) {
++        const auto prior = key_to_zone[key];
++        if (prior == silent_slot || data[z] != silent || data[prior] == silent)
++          key_to_zone[key] = (uint8_t)z;
++      }
 +    }
 +  }
 +
@@ -7224,19 +7225,18 @@
 -      utils::floatToPcmData(pcm_data.get(), data_->right_buffers[kUpsampleTimes].get(), data_->length);
 -      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
 -      data["samples_stereo"] = encoded_stereo.toStdString();
-+    data["name"] = getName();
++    const auto bank_name = getName();
++    data["name"] = bank_name;
 +
-+    // Before M3 this call wrote length/sample_rate/samples/(edit) and nothing
-+    // else, so a single-zone preset lost its key range, its root and its gain
-+    // the moment it was saved - the row came back as 0..127 rooted at middle C
-+    // at unity. Writing the whole row here is the other half of that bug, and it
-+    // is why a one-zone document gains four fields rather than changing shape.
++    // A surviving row can have its own label without duplicating its PCM.
 +    const BankRead view(*this);
 +    writeZone(view->zones[0], *view->data[0], data);
 +    if (view->data[0] == view->silent) {
 +      data["erra_empty"] = true;
 +      if (view->zones.size() == 1)
 +        data["erra_empty_name"] = view->zones[0].name;
++    } else if (view->zones.size() == 1 && view->zones[0].name != (bank_name.empty() ? kDefaultName : bank_name)) {
++      data["erra_zone_name"] = view->zones[0].name;
 +    }
 +
 +    if (view->zones.size() > 1) {
@@ -7323,7 +7323,8 @@
 -      std::unique_ptr<mono_float[]> buffer_stereo = std::make_unique<mono_float[]>(length);
 -      utils::pcmToFloatData(buffer_stereo.get(), pcm_data_stereo.get(), length);
 -      loadSample(buffer.get(), buffer_stereo.get(), length, sample_rate);
-+    setName(data.count("name") ? data["name"].get<std::string>() : std::string());
++    const auto bank_name = data.count("name") ? data["name"].get<std::string>() : std::string();
++    setName(bank_name);
 +
 +    // OpenSynth fork patch. M3. Two formats in one field, distinguished by the
 +    // presence of `zones` and nothing else - there is no version number to read,
@@ -7354,6 +7355,7 @@
 +    // in the other.
 +    DecodedPcm pcm;
 +    readPcm(data, pcm);
++    const bool empty = isEmptySlot(data);
 +
 +    // OpenSynth fork patch. "A preset is the whole table" - and until this, the
 +    // load path did not say so. setZoneSample replaces one zone, so a one-zone
@@ -7375,12 +7377,10 @@
 +    {
 +      auto fresh = std::make_unique<Bank>();
 +      fresh->zones.emplace_back();   // default keys, default edit, no audio
-+      // The name too, not just the geometry: a default Zone names itself ""
-+      // (sample_source.h:119), and an empty cell in the table is a worse answer
-+      // than the one a freshly initialised engine gives. This is also what makes
-+      // "load onto a busy engine" and "load onto a fresh one" land on the same
-+      // table, which is the property the probe checks.
-+      fresh->zones[0].name = kDefaultName;
++      // Legacy single clips use the bank label. Empty slots have their own marker.
++      fresh->zones[0].name = empty || bank_name.empty() ? kDefaultName : bank_name;
++      if (!empty && data.count("erra_zone_name") && data.at("erra_zone_name").is_string())
++        fresh->zones[0].name = data.at("erra_zone_name").get<std::string>();
 +      publishBank(std::move(fresh), 0, true);
 +    }
 +
@@ -7393,7 +7393,7 @@
 +    setZoneGain(0, geometry.gain);
 +    setZoneOffsets(0, geometry.fine_tune_cents, geometry.pan_offset);
 +    setEdit(geometry.edit);
-+    if (isEmptySlot(data)) {
++    if (empty) {
 +      // The top-level name labels the bank, not necessarily its only row.
 +      if (data.count("erra_empty_name") && data.at("erra_empty_name").is_string())
 +        setZoneName(0, data.at("erra_empty_name").get<std::string>());
