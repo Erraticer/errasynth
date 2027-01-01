@@ -6,6 +6,19 @@
 
 namespace erra_sample
 {
+    // Construct only for a real mutation. Selection, audition, live drag
+    // previews and invalid input leave the current undo/redo branch intact.
+    struct ZoneEdit
+    {
+        explicit ZoneEdit (ErraSynthAudioProcessor& p) : owner (p) { owner.beginSampleGesture(); }
+        ~ZoneEdit() { owner.endUndoGesture(); }
+        ZoneEdit (const ZoneEdit&) = delete;
+        ZoneEdit& operator= (const ZoneEdit&) = delete;
+
+    private:
+        ErraSynthAudioProcessor& owner;
+    };
+
     // One discrete edit in an initialised editor. Read the version when
     // opening the field and again after success. A row index alone cannot
     // identify a zone across bank changes.
@@ -22,12 +35,7 @@ namespace erra_sample
         if (sample->zone (index).fine_tune_cents == cents && sample->zone (index).pan_offset == pan)
             return false;
 
-        processor.beginUndoGesture();
-        struct EndGesture
-        {
-            ErraSynthAudioProcessor& owner;
-            ~EndGesture() { owner.endUndoGesture(); }
-        } end { processor };
+        ZoneEdit edit (processor);
         return sample->getBankVersion() == expectedVersion && sample->setZoneOffsets (index, cents, pan);
     }
 }

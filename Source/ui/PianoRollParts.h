@@ -6,6 +6,7 @@
 
 #include "../NotePattern.h"
 #include "PianoRollTimeline.h"
+#include "MidiKeyLabels.h"
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 
@@ -34,13 +35,9 @@ namespace osui::roll
     inline const char* const kPitchNames[12] =
         { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
-    // MIDI 60 is C4, the convention FL and most DAWs use.
     inline juce::String noteNameOf (int pitch)
     {
-        const int pc = ((pitch % 12) + 12) % 12;
-        juce::String s (kPitchNames[pc]);
-        s << (pitch / 12 - 1);
-        return s;
+        return midiKey::label (pitch);
     }
 
     // ---- scales ------------------------------------------------------------

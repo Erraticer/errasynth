@@ -775,7 +775,10 @@ namespace osui
             //  that has not been synced yet reads as "changed", which is the
             //  safe direction to be wrong in.
             const bool known = (table_.count() == have);
+            if (proc_.moduleEditBusy() || (known && zonesAreEven()))
+                return false;
 
+            erra_sample::ZoneEdit change (proc_);
             bool wrote = false;
             for (int i = 0; i < have; ++i)
             {
@@ -1287,8 +1290,16 @@ namespace osui
         juce::String getTooltip() override
         {
             const auto pos = getMouseXYRelative();
-            if (tableBand().contains (pos) && columnAt (pos) == kColGain)
-                return "Gain for this zone on played notes. Raw preview bypasses it.";
+            if (plusRect().contains (pos) && table_.count() < vital::Sample::kMaxZones)
+                return "Add an empty zone. Existing keys keep playing until you load audio into it.";
+            if (tableBand().contains (pos))
+            {
+                const int row = rowAt (pos);
+                if (row >= 0 && row < table_.count() && ! table_.rows[(size_t) row].hasSample)
+                    return "Empty zone. On shared keys, the last row with audio plays.";
+                if (columnAt (pos) == kColGain)
+                    return "Gain for this zone on played notes. Raw preview bypasses it.";
+            }
             return {};
         }
 
@@ -1507,7 +1518,7 @@ namespace osui
                 if (target == value_) return;
                 if (! writing_)
                 {
-                    map_.proc_.beginUndoGesture();
+                    map_.proc_.beginSampleGesture();
                     writing_ = true;
                 }
                 auto* s = map_.proc_.engine().getSample();
@@ -1854,7 +1865,7 @@ namespace osui
             // of keys: a row you can hear on its own without moving something
             // else first. The default single zone covers all 128, so on a fresh
             // table there is no such run and the row lands on the full width,
-            // where it overlaps rather than hides.
+            // where it does not take over any keys until audio is loaded.
             int lo = 0, hi = kMidiMax;
             freeRange (12, lo, hi);
 
@@ -1865,6 +1876,8 @@ namespace osui
             z.root     = (lo + hi) / 2;
             z.gain     = 1.0f;
 
+            if (proc_.moduleEditBusy()) return;
+            erra_sample::ZoneEdit change (proc_);
             const int idx = s->addZone (z);
             s->selectZone (idx);
 
@@ -1966,21 +1979,20 @@ namespace osui
             //  anchor on the overlay put the menu in its top-left corner - the
             //  far side of the map from the row that was right-clicked.
             osui::menu::showAt (m, *this, screenAt,
-                                [safe, row, cutKey] (int result)
+                                [safe, row, cutKey, bank = bankVersion_] (int result)
                                 {
-                                    if (safe == nullptr)
-                                     return;
+                                    if (! safe || safe->proc_.moduleEditBusy()) return;
+                                    auto* sample = safe->proc_.engine().getSample();
+                                    if (! sample || sample->getBankVersion() != bank) return;
 
-                                 if (result == 1)
-                                 {
-                                     safe->splitZoneAt (row, cutKey);
-                                 }
-                                 else if (result == 2)
-                                 {
-                                     safe->selectRow (row);
-                                     safe->removeSelectedZone();
-                                 }
-                             });
+                                    if (result == 1)
+                                        safe->splitZoneAt (row, cutKey);
+                                    else if (result == 2)
+                                    {
+                                        safe->selectRow (row);
+                                        safe->removeSelectedZone();
+                                    }
+                                });
         }
 
         //  Split, from the menu. The half that needs the PCM is the engine's
@@ -2000,6 +2012,10 @@ namespace osui
 
             //  The snapshot is read before the table grows - after the call,
             //  `row` still names the left half but table_ does not know that yet.
+            if (proc_.moduleEditBusy() || row >= s->zoneCount() || s->zoneCount() >= vital::Sample::kMaxZones
+                || cutKey <= s->zone (row).low_key || cutKey > s->zone (row).high_key)
+                return;
+            erra_sample::ZoneEdit change (proc_);
             const int made = s->splitZone (row, cutKey);
             if (made < 0)
             {
@@ -2028,6 +2044,8 @@ namespace osui
                 return;
             }
 
+            if (proc_.moduleEditBusy() || s->getBankVersion() != bankVersion_) return;
+            erra_sample::ZoneEdit change (proc_);
             s->removeZone (s->selectedZone());
             resync (true);
             publish ("remove");
@@ -2045,12 +2063,19 @@ namespace osui
 
             const auto& r = table_.rows[(size_t) z];
 
-            if (kind == Grab::lowEdge || kind == Grab::highEdge || kind == Grab::stripWhole)
-                s->setZoneRange (z, r.lowKey, r.highKey);
-            else if (kind == Grab::rootInMap)
-                s->setZoneRoot (z, r.root);
-            else
+            if (proc_.moduleEditBusy() || s->getBankVersion() != bankVersion_ || z >= s->zoneCount())
+            {
+                resync (true);
                 return;
+            }
+            const bool range = kind == Grab::lowEdge || kind == Grab::highEdge || kind == Grab::stripWhole;
+            if (range ? (s->zone (z).low_key == r.lowKey && s->zone (z).high_key == r.highKey)
+                      : (kind != Grab::rootInMap || s->zone (z).root == r.root))
+                return;
+
+            erra_sample::ZoneEdit change (proc_);
+            if (range) s->setZoneRange (z, r.lowKey, r.highKey);
+            else       s->setZoneRoot (z, r.root);
 
             resync (true);
             publish ("commit");
@@ -2087,6 +2112,8 @@ namespace osui
             if (table_.rows[(size_t) table_.selected].root == note)
                 return;                 // a glissando that comes back to where it started
 
+            if (proc_.moduleEditBusy()) return;
+            erra_sample::ZoneEdit change (proc_);
             s->setZoneRoot (table_.selected, note);
             resync (true);
             publish ("root-keys");
@@ -2169,6 +2196,8 @@ namespace osui
             if (s == nullptr || row < 0 || row >= table_.count())
                 return false;
 
+            if (proc_.moduleEditBusy() || s->getBankVersion() != bankVersion_ || row >= s->zoneCount())
+                return false;
             const sampleedit::ZoneRow& r = table_.rows[(size_t) row];
             bool wrote = false;
 
@@ -2187,8 +2216,11 @@ namespace osui
                     if (col == kColRoot)
                     {
                         wrote = (key != r.root);
-                        if (wrote)
+if (wrote)
+                        {
+                            erra_sample::ZoneEdit change (proc_);
                             s->setZoneRoot (row, key);
+                        }
                     }
                     else
                     {
@@ -2198,8 +2230,11 @@ namespace osui
                         const int lo = col == kColLow  ? juce::jmin (key, r.highKey) : r.lowKey;
                         const int hi = col == kColHigh ? juce::jmax (key, r.lowKey)  : r.highKey;
                         wrote = (lo != r.lowKey || hi != r.highKey);
-                        if (wrote)
+if (wrote)
+                        {
+                            erra_sample::ZoneEdit change (proc_);
                             s->setZoneRange (row, lo, hi);
+                        }
                     }
                     break;
                 }
@@ -2219,8 +2254,11 @@ namespace osui
                     //  shows, so typing back what is on screen is not a write
                     //  while half a dB - what an arrow key steps by - is.
                     wrote = (std::abs (db - r.gain) > 0.05f);
-                    if (wrote)
+if (wrote)
+                    {
+                        erra_sample::ZoneEdit change (proc_);
                         s->setZoneGain (row, juce::Decibels::decibelsToGain (db));
+                    }
                     break;
                 }
 

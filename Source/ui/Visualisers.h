@@ -1,5 +1,6 @@
 #pragma once
 #include "ExportDialog.h"
+#include "MidiKeyLabels.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <array>
@@ -7354,6 +7355,7 @@ namespace osui
     public:
         ~SampleView() override
         {
+            endWaveEdit();
             if (previewId_) proc_.stopOwnedPreview (std::exchange (previewId_, 0));
         }
 
@@ -7476,7 +7478,7 @@ namespace osui
 
         bool zoneViewOn() const { return zoneViewOn_; }
         const juce::String& zoneScope() const { return zoneScope_; }
-        static constexpr int middleC = 3; // also used by the map keyboard
+        static constexpr int middleC = midiKey::middleCOctave; // also used by the map keyboard
 
         //  Not merely a repaint. The waveform's own bar and grips have to stop
         //  being drawn *and* stop answering, and the size gate in resized() is
@@ -7534,6 +7536,7 @@ namespace osui
         void setTake (juce::AudioBuffer<float> audio, double sampleRate, const juce::String& name,
                       sampleedit::Edit restored = {})
         {
+            endWaveEdit();
             if (previewId_) stopPreview();
             takeMode_ = true;
             takeName_ = name;
@@ -7646,6 +7649,7 @@ namespace osui
                           const juce::String& name)
         {
             const bool entering = ! live();
+            if (entering) endWaveEdit();
 
             takeMode_ = true;              // the periodic sync stops reading the engine
             pcmZone_ = -1;                 // not the engine's, and it will be a different row
@@ -7746,6 +7750,7 @@ namespace osui
             if (sample == nullptr || index < 0 || index >= sample->zoneCount())
                 return false;
 
+            endWaveEdit();
             sample->selectZone (index);
             // Which zone is selected is what decides which edit the engine hands
             // back (Sample::getEdit reads the selected zone), so the picture has
@@ -8001,6 +8006,7 @@ namespace osui
                     || (sample && sample->selectedZone() != zonesSelected_);
                 if (sourceChanged)
                 {
+                    endWaveEdit();
                     if (previewId_) stopPreview();
                     sampleVersion_ = version;
                     pcmPath_ = path;
@@ -8032,7 +8038,7 @@ namespace osui
                         {
                             const auto& zone = zones_.row (selected);
                             const auto note = [] (int key) {
-                                return juce::MidiMessage::getMidiNoteName (key, true, true, middleC);
+                                return midiKey::label (key);
                             };
                             zoneScope_ << "ZONE " << selected + 1 << "    " << note (zone.lowKey)
                                        << " - " << note (zone.highKey);
@@ -9298,7 +9304,7 @@ namespace osui
         void pullEditFromEngine()
         {
             const auto fromEngine = editFromEngine (proc_.engine().getSample());
-            if (sampleedit::describe (fromEngine) == sampleedit::describe (edit_))
+            if (sameWaveEdit (fromEngine, edit_))
                 return;
 
             edit_ = fromEngine;
@@ -9310,6 +9316,25 @@ namespace osui
             refreshCaption();
         }
 
+        static bool sameWaveEdit (const sampleedit::Edit& a, const sampleedit::Edit& b)
+        {
+            return a.in == b.in && a.out == b.out && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut
+                && a.curveIn == b.curveIn && a.curveOut == b.curveOut && a.levelDb == b.levelDb;
+        }
+
+        void endWaveEdit()
+        {
+            pressGrip_ = Grip::none;
+            dragging_ = false;
+            if (std::exchange (writingWave_, false)) proc_.endUndoGesture();
+        }
+
+        bool waveTargetMatches (int bank, int zone) const
+        {
+            auto* sample = proc_.engine().getSample();
+            return sample && sample->getBankVersion() == bank && sample->selectedZone() == zone;
+        }
+
         void editChanged()
         {
             // The edit is part of the preset, so every gesture writes it back
@@ -9317,7 +9342,28 @@ namespace osui
             // trim. A take is not the engine's sample, so there it stays here:
             // the REC page owns that one and reads it back through edit().
             if (! takeMode_)
-                editToEngine (proc_.engine().getSample(), edit_);
+            {
+                auto* sample = proc_.engine().getSample();
+                if (! sample || (! writingWave_ && proc_.moduleEditBusy()))
+                {
+                    endWaveEdit();
+                    pullEditFromEngine();
+                    repaint();
+                    return;
+                }
+                if (! sameWaveEdit (editFromEngine (sample), edit_))
+                {
+                    // Keep all intermediate handle positions in a single undo step.
+                    if (! writingWave_)
+                    {
+                        proc_.beginSampleGesture();
+                        writingWave_ = true;
+                    }
+                    editToEngine (sample, edit_);
+                    waveBank_ = sample->getBankVersion();
+                    if (! dragging_) endWaveEdit();
+                }
+            }
 
             refreshCaption();
             //  The strip's reset glyph is armed by "the edit is not the default",
@@ -9504,9 +9550,9 @@ namespace osui
                                   juce::PopupMenu::Options().withTargetScreenArea (
                                       juce::Rectangle<int> (origin.getX() + (int) c.x - 24,
                                                             origin.getY() + (int) c.y - 8, 48, 16)),
-                                  [this, isIn] (int result)
+                                  [this, isIn, take = takeMode_, bank = waveBank_, zone = waveZone_] (int result)
                                 {
-                                    if (result <= 0)
+                                    if (result <= 0 || take != takeMode_ || (! take && ! waveTargetMatches (bank, zone)))
                                         return;
                                     const float k = (result == 2) ? sampleedit::kCurveMin
                                                   : (result == 3) ? sampleedit::kCurveS
@@ -9960,7 +10006,16 @@ namespace osui
             if (! interactive_)
                 return;
 
+            endWaveEdit();
             if (peaks_.empty()) return;
+            if (! takeMode_)
+            {
+                auto* sample = proc_.engine().getSample();
+                if (! sample || sample->getVersion() != sampleVersion_ || sample->selectedZone() != zonesSelected_)
+                    return;
+                waveBank_ = sample->getBankVersion();
+                waveZone_ = sample->selectedZone();
+            }
             pressGrip_ = gripAt (e.position);
             pressAt_ = e.position;
             startDb_ = edit_.levelDb;
@@ -10084,6 +10139,13 @@ namespace osui
             //  OS and never saw a mouse up, which is why it needed a latch of
             //  its own; that latch lives with the button now (Zone::dragFired_),
             //  up in the strip.
+            if (! takeMode_ && ! waveTargetMatches (waveBank_, waveZone_))
+            {
+                endWaveEdit();
+                pullEditFromEngine();
+                repaint();
+                return;
+            }
             dragging_ = true;
             switch (pressGrip_)
             {
@@ -10101,8 +10163,7 @@ namespace osui
         void mouseUp (const juce::MouseEvent&) override
         {
             stopPreview();
-            pressGrip_ = Grip::none;
-            dragging_ = false;
+            endWaveEdit();
             repaint();
         }
 
@@ -10136,12 +10197,12 @@ namespace osui
 
         void visibilityChanged() override
         {
-            if (previewId_ && ! isShowing()) stopPreview();
+            if (! isShowing()) { endWaveEdit(); stopPreview(); }
         }
 
         void parentHierarchyChanged() override
         {
-            if (previewId_ && ! isShowing()) stopPreview();
+            if (! isShowing()) { endWaveEdit(); stopPreview(); }
         }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -10149,8 +10210,7 @@ namespace osui
             if (! interactive_)
                 return;
 
-            // The only undo this version has, and the only one a couple of handles
-            // needs: put the thing that was grabbed back where it started.
+            // Reset one handle independently of the global undo/redo controls.
             if (peaks_.empty()) return;
             switch (gripAt (e.position))
             {
@@ -10379,7 +10439,8 @@ namespace osui
         juce::Point<float> pressAt_;
         float startDb_ = 0.0f;
         float startCurve_ = 0.0f;   // whichever curve handle the press landed on
-        bool dragging_ = false;
+        bool dragging_ = false, writingWave_ = false;
+        int waveBank_ = -1, waveZone_ = -1;
         mutable juce::uint32 lastPublish_ = 0;   // the trace is throttled, not the state
     };
 

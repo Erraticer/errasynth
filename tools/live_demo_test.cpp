@@ -1,5 +1,6 @@
 // Standalone native regression. Run only under an isolated profile.
 #include "PluginProcessor.h"
+#include "ControlServer.h"
 #include "value_bridge.h"
 #include "KeyboardWheel.h"
 #include "wavetable_creator.h"
@@ -7,6 +8,8 @@
 #include "PresetAssets.h"
 #include "sample_source.h"
 #include "ui/ProjectDemoSave.h"
+#include "ui/MidiKeyLabels.h"
+#include "Audio/ZoneOffsets.h"
 #include "ui/PresetSaveTarget.h"
 #include "ui/PresetFolder.h"
 #include "ui/PresetDemoRoll.h"
@@ -25,6 +28,25 @@ using P = ErraSynthAudioProcessor;
 using M = juce::MidiMessage;
 #define REQUIRE(x) do { if (!(x)) { std::printf ("FAIL %d %s\n", __LINE__, #x); std::exit (1); } } while (false)
 namespace {
+void midiKeyLabels()
+{
+    using namespace osui;
+    REQUIRE (midiKey::middleCOctave == 3);
+    REQUIRE (midiKey::label (0) == "C-2" && midiKey::label (127) == "G8");
+    REQUIRE (midiKey::withNumber (36) == "C1 (MIDI 36)");
+    REQUIRE (midiKey::withNumber (49) == "C#2 (MIDI 49)");
+    REQUIRE (midiKey::label (60) == "C3" && midiKey::label (69) == "A3");
+    REQUIRE (midiKey::withNumber (-1) == "?" && midiKey::label (128) == "?");
+    for (int key = 0; key != 128; ++key)
+    {
+        const auto expected = juce::String (roll::kPitchNames[key % 12]) + juce::String (key / 12 - 2);
+        REQUIRE (midiKey::label (key) == expected);
+        REQUIRE (roll::noteNameOf (key) == expected);
+        REQUIRE (midiKey::withNumber (key) == expected + " (MIDI " + juce::String (key) + ")");
+    }
+    std::puts ("PASS editor key labels across all 128 MIDI notes and slice pad numbers");
+}
+
 struct Clock : juce::AudioPlayHead
 {
     double bpm = 147., ppq = 0;
@@ -113,6 +135,202 @@ struct Run
     void add (M m) { midi.addEvent (m,0); }
     int held() { return p.engine().getEngine()->getNumPressedNotes(); }
 };
+
+void aiSampleHistory()
+{
+    namespace ed = osui::sampleedit;
+    using Result = osai::AssetResult;
+    const auto file = juce::File::getCurrentWorkingDirectory()
+                          .getChildFile ("generated-" + juce::Uuid().toString() + ".wav");
+    juce::AudioBuffer<float> audio (1, 2048);
+    audio.clear();
+    audio.setSample (0, 20, .5f);
+    REQUIRE (ed::writeWav (file, audio, 48000, 24, ed::WavTarget::createNew));
+    for (bool handEdit : { false, true })
+    {
+        Run r;
+        r.load();
+        auto* s = r.p.engine().getSample();
+        s->setZoneOffsets (0, 37.f, -.375f);
+        const auto original = s->stateToJson();
+        ControlServer server (r.p); // Local callbacks only. Do not start a listener.
+        osai::TurnAssets assets;
+        const auto stamp = server.aiSampleStamp();
+        REQUIRE (server.landAiSample (assets, file, "generated", [] (bool) {}, stamp));
+        REQUIRE (assets.edits.size() == 1 && s->zoneSampleLength (0) == 2048);
+        auto& edit = assets.edits.front();
+        // Mirror the first load in AiPage's completed turn.
+        edit.controlsBefore = stamp.at ("controls");
+        edit.controlsAfter = server.aiSampleStamp().at ("controls");
+        if (handEdit) s->setZoneOffsets (0, 11.f, .25f);
+        const auto live = s->stateToJson();
+        const auto bank = s->getBankVersion();
+        int revision = 0;
+        if (handEdit)
+        {
+            REQUIRE (server.restoreAiAsset (edit, revision) == Result::conflict);
+            REQUIRE (s->getBankVersion() == bank && s->stateToJson() == live);
+        }
+        else
+        {
+            // Let the generated sample settle before a separate PROJECT edit.
+            const auto depth = r.p.undoDepth();
+            for (int n = 0; r.p.undoDepth() == depth && n < 200; ++n)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            REQUIRE (r.p.undoDepth() > depth);
+            r.p.setNotePattern (r.p.presetDemo()->pattern);
+            const auto notes = r.p.notePattern().toString();
+            REQUIRE (r.p.notePattern().count > 0);
+            REQUIRE (server.restoreAiAsset (edit, revision) == Result::restored);
+            REQUIRE (s->zone (0).fine_tune_cents == 37.f && s->zone (0).pan_offset == -.375f);
+            REQUIRE (s->stateToJson() == original && server.aiSampleStamp().at ("controls") == stamp.at ("controls"));
+            REQUIRE (server.restoreAiAsset (edit, revision) == Result::already);
+            // The loader controls may occupy a separate step from the audio.
+            REQUIRE (r.p.undoFromEditor());
+            if (s->stateToJson() != live) REQUIRE (r.p.undoFromEditor());
+            REQUIRE (s->stateToJson() == live && r.p.notePattern().toString() == notes);
+        }
+    }
+    REQUIRE (file.deleteFile());
+    std::puts ("PASS AI sample undo restores tuning and pan and protects later edits");
+}
+
+void directSliceHistory()
+{
+    namespace ed = osui::sampleedit;
+    const auto file = juce::File::getCurrentWorkingDirectory()
+                          .getChildFile ("slice-history-" + juce::Uuid().toString() + ".wav");
+    juce::AudioBuffer<float> audio (1, 48000);
+    audio.clear();
+    for (int hit = 0; hit < 6; ++hit)
+        for (int i = 0; i < 3600; ++i)
+            audio.setSample (0, hit * 8000 + i,
+                             .5f * (1.f - i / 3600.f) * std::sin (i * (.04f + .02f * hit)));
+    REQUIRE (ed::writeWav (file, audio, 48000, 24, ed::WavTarget::createNew));
+
+    Run r;
+    r.load();
+    auto& p = r.p;
+    auto* s = p.engine().getSample();
+    p.commitUndoPoint();
+    const auto original = s->stateToJson();
+    p.setNotePattern (p.presetDemo()->pattern);
+    const auto notes = p.notePattern().toString();
+    REQUIRE (p.notePattern().count > 0);
+    {
+        erra_sample::ZoneEdit edit (p);
+        s->setZoneRange (0, 36, 42);
+        s->setZoneRoot (0, 42);
+        s->setZoneGain (0, .944f);
+    }
+    const auto edited = s->stateToJson();
+    REQUIRE (p.undo() && s->stateToJson() == original && p.notePattern().toString() == notes);
+    REQUIRE (p.redo() && s->stateToJson() == edited && p.notePattern().toString() == notes);
+
+    // A rejected input or a draft must not consume the next Undo.
+    const auto epoch = p.previewEditEpoch();
+    P::KitDraft draft;
+    REQUIRE (! p.sliceSampleToKit (juce::File{}).ok);
+    REQUIRE (p.sliceFileSpanToKit (file, 0, 0, "draft", 36, 6, .4f, true, false, 4.5f, &draft).ok);
+    REQUIRE (p.previewEditEpoch() == epoch && s->stateToJson() == edited);
+
+    // Simulate an independent bank write immediately before the Agent hand-over.
+    s->setZoneRange (0, 35, 42);
+    const auto previous = s->stateToJson();
+    const auto report = p.sliceSampleToKit (file, 36, 6, .4f, true, false);
+    REQUIRE (report.ok && report.pieces > 1 && s->zoneCount() == report.pieces);
+    const auto kit = s->stateToJson();
+    REQUIRE (p.undo() && s->stateToJson() == previous && p.notePattern().toString() == notes);
+    REQUIRE (p.redo() && s->stateToJson() == kit && p.notePattern().toString() == notes);
+    REQUIRE (p.undo() && s->stateToJson() == previous);
+    REQUIRE (erra_sample::commitOffsets (p, 0, s->getBankVersion(), 12.f, -.4f));
+    REQUIRE (! p.redo() && s->zone (0).fine_tune_cents == 12.f && p.notePattern().toString() == notes);
+    REQUIRE (file.deleteFile());
+    std::puts ("PASS zone edit and direct Agent slice preserve PROJECT and the redo branch");
+}
+
+void singleZoneNames()
+{
+    vital::Sample source, loaded;
+    constexpr int n = vital::Sample::kMinSize;
+    float tone[n] { .25f };
+    source.setZoneSample (0, tone, nullptr, n, 48000);
+    auto clip = source.stateToJson();
+    clip["name"] = "One tone strip";
+    REQUIRE (! clip.count ("zones") && ! clip.count ("erra_zone_name"));
+    loaded.jsonToState (clip);
+    vital::Sample::Zone other;
+    other.name = "Remaining row";
+    REQUIRE (loaded.addZone (other) == 1 && loaded.zone (0).name == "One tone strip");
+    const auto mapped = [&] (int key) { return vital::Sample::BankRead (loaded)->key_to_zone[key]; };
+    REQUIRE (mapped (0) == 0 && mapped (60) == 0 && mapped (127) == 0);
+    loaded.setZoneRange (0, 36, 72);
+    REQUIRE (mapped (35) == 1 && mapped (36) == 0 && mapped (72) == 0 && mapped (73) == 1);
+    float silence[n] {};
+    loaded.setZoneSample (1, silence, nullptr, n, 48000);
+    REQUIRE (mapped (60) == 1 && loaded.zoneSampleLength (1) == n);
+    loaded.setZoneSample (1, tone, tone, n, 48000);
+    loaded.setZoneGain (1, 0.f);
+    REQUIRE (mapped (60) == 1);
+    loaded.removeZone (0);
+    const auto saved = loaded.stateToJson();
+    REQUIRE (! saved.count ("zones") && saved.count ("samples_stereo"));
+    source.jsonToState (saved);
+    REQUIRE (source.getName() == "One tone strip" && source.zone (0).name == other.name);
+}
+
+void sampleSlotHistory()
+{
+    Run r;
+    r.load();
+    auto& p = r.p;
+    auto* s = p.engine().getSample();
+    P::KitDraft kit;
+    kit.rate = 48000;
+    kit.label = "Test kit";
+    kit.clips.emplace_back (1, 128);
+    kit.clips.back().clear();
+    kit.clips.back().setSample (0, 10, .5f);
+    const auto send = [&] { return p.publishKit (kit, p.kitTarget(), false, true); };
+    const auto stale = p.kitTarget();
+    REQUIRE (send() == P::KitResult::targetChanged);
+
+    // Match a zone-table edit after a preset load with an existing history.
+    vital::Sample::Zone slot;
+    slot.name = "Vacant";
+    slot.low_key = 2; slot.high_key = 45; slot.root = 27;
+    s->addZone (slot);
+    s->removeZone (0);
+    REQUIRE (p.publishKit (kit, stale, true, true) == P::KitResult::targetChanged);
+    REQUIRE (p.kitTarget().empty && send() == P::KitResult::ok);
+    REQUIRE (p.undo() && p.kitTarget().empty && s->zone (0).name == slot.name);
+    REQUIRE (p.redo() && s->zoneSampleLength (0) == 128);
+    REQUIRE (p.undo() && p.kitTarget().empty);
+
+    juce::MemoryBlock saved;
+    p.getStateInformation (saved);
+    REQUIRE (send() == P::KitResult::ok);
+    p.setStateInformation (saved.getData(), (int) saved.getSize());
+    REQUIRE (p.kitTarget().empty && s->zone (0).name == slot.name);
+    REQUIRE (s->zone (0).low_key == 2 && s->zone (0).high_key == 45 && s->zone (0).root == 27);
+
+    auto legacy = s->stateToJson();
+    REQUIRE (legacy.erase ("erra_empty") == 1);
+    vital::Sample sample;
+    sample.jsonToState (legacy);
+    constexpr int n = vital::Sample::kMinSize;
+    REQUIRE (sample.zoneSampleLength (0) == n);
+    float silence[n] {};
+    for (bool stereo : { false, true })
+    {
+        sample.setZoneSample (0, silence, stereo ? silence : nullptr, n, 44100);
+        const auto real = sample.stateToJson();
+        REQUIRE (! real.count ("erra_empty"));
+        sample.jsonToState (real);
+        REQUIRE (sample.zoneSampleLength (0) == n && (sample.selectedSamples (true) != nullptr) == stereo);
+    }
+    std::puts ("PASS zone replacement undo, empty slot recall and real silence");
+}
 
 void wavExportSafety()
 {
@@ -1844,11 +2062,16 @@ int main()
     std::setvbuf (stdout,nullptr,_IONBF,0);
     REQUIRE (juce::SystemStats::getEnvironmentVariable ("ERRA_LIVE_TEST","")=="private");
     juce::ScopedJuceInitialiser_GUI gui; juce::ScopedNoDenormals nd;
+    midiKeyLabels();
     factorySkin();
     {Run r;r.make();r.make(true);}
     presetFileActions();
     originalPerformanceCopy();
     liveRecordingOnly();
+    aiSampleHistory();
+    sampleSlotHistory();
+    singleZoneNames();
+    directSliceHistory();
     wavExportSafety();
     midiExportSafety();
     projectTempoLabels();

@@ -54,6 +54,25 @@ if(NOT ERRA_SHARED_ZONES)
     message(FATAL_ERROR "Vital fork lacks shared multi-sample buffers. Run scripts/setup-vital.sh with a fresh VITAL_DST and set VITAL_SRC to that directory.")
 endif()
 
+# Older Vital builds restore an empty zone as four frames of user audio.
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_EMPTY_ZONE_NAME REGEX "erra_empty_name")
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_EMPTY_ZONE_READ REGEX "isEmptySlot[(]entry[)]")
+if(NOT ERRA_EMPTY_ZONE_NAME OR NOT ERRA_EMPTY_ZONE_READ)
+    message(FATAL_ERROR "The selected Vital fork cannot restore empty sample zones. Run scripts/setup-vital.sh with a fresh VITAL_DST and configure with that VITAL_SRC.")
+endif()
+
+# Real single-zone clips can retain a separate row label without duplicating PCM.
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_ZONE_NAME_WRITE REGEX "erra_zone_name.*= view")
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_ZONE_NAME_READ REGEX "erra_zone_name.*get<std::string>")
+if(NOT ERRA_ZONE_NAME_WRITE OR NOT ERRA_ZONE_NAME_READ)
+    message(FATAL_ERROR "The selected Vital fork cannot retain single-zone sample names. Run scripts/setup-vital.sh with a fresh VITAL_DST and configure with that VITAL_SRC.")
+endif()
+
+file(STRINGS "${ERRA_SAMPLE_SOURCE}" ERRA_EMPTY_ZONE_OVERLAP REGEX "data.*!= silent.*data.*== silent")
+if(NOT ERRA_EMPTY_ZONE_OVERLAP)
+    message(FATAL_ERROR "The selected Vital fork lets empty sample zones mask loaded audio. Run scripts/setup-vital.sh with a fresh VITAL_DST and configure with that VITAL_SRC.")
+endif()
+
 # The loop pyramid now starts at native rate. Mixing an old producer with
 # the new reader (or vice versa) would select the wrong playback level.
 file(STRINGS "${ERRA_SAMPLE_HEADER}" ERRA_SHARED_SAMPLE_READ REGEX "index -= kUpsampleTimes")

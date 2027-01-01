@@ -24,7 +24,7 @@ INPUTS = {
 }
 PATCHES = {
     "juce-errasynth": "0af411572da41efd89c82dc34036cab04ff53530649776ccbeb1fbeaa638effe",
-    "vital-errasynth": "d6257a3046e6c2f04e31c92b3713b326fb2fe8fe1844cd7ad0e500e933ce98c8",
+    "vital-errasynth": "ec4ce653e204817770f5c2d5e167c3cba23c82e1daba241de3a639516b7abfc9",
 }
 
 
@@ -143,7 +143,7 @@ def prepare(work, cache, mark):
     # The release contains original sources plus a separate 0.4.21 patch.
     # Keep the no-op blank line as context so git does not anchor the hunk at EOF.
     delta = patches["vital-errasynth"].read_bytes()
-    tail = b'         current_size = upsampled_size;\n       }\n-\n+\n@@ -261,95 +262,822 @@'
+    tail = b'         current_size = upsampled_size;\n       }\n-\n+\n@@ -261,95 +262,849 @@'
     require(delta.count(tail) == 1, "Unexpected Sample patch context")
     delta = delta.replace(tail, tail.replace(b'\n-\n+\n', b'\n \n'))
     run("git", "init", "-q", vital)
@@ -152,7 +152,7 @@ def prepare(work, cache, mark):
     engine = {p.relative_to(vital).as_posix(): sha(p) for sub in ("src", "third_party")
               for p in (vital / sub).rglob("*") if p.is_file()}
     fingerprint = hashlib.sha256(json.dumps(engine, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    require(fingerprint == "8ffa7bddf051c5dc347e5a9d397ac69da4f808738ba6456da451d04db8488f9d",
+    require(fingerprint == "32dce940be2a8e7fb3e56cd82dd0bfa92675c9a067c7bbfcc5b098b9feb76da5",
             "Patched Vital inventory mismatch")
     print("Verified", len(engine), "engine files", fingerprint, flush=True)
     mark("juce")

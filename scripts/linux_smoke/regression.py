@@ -35,6 +35,10 @@ if __name__ == "__main__":
     index = check(build, run, "ErraLinuxIndex", [
         "HTTPS available", "index roots=4", "index control", "index manual-reread=bravo", "index ordinary edit"])
     demo = check(build, run, "ErraLiveDemoTest", [
+        "editor key labels across all 128 MIDI notes and slice pad numbers",
+        "zone replacement undo, empty slot recall and real silence",
+        "AI sample undo restores tuning and pan and protects later edits",
+        "zone edit and direct Agent slice preserve PROJECT and the redo branch",
         "WAV export retains the selected take, protects existing files and resolves concurrent writes",
         "MIDI export preserves selected extensions, original bytes and previous drags",
         "live REC ignores bounce, stops and restarts cleanly",

@@ -98,7 +98,7 @@ def dependencies(work):
                    for p in (vital / d).rglob("*") if p.is_file())
     state = {name: build.sha(vital / name) for name in files}
     require(digest(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()) ==
-            "8ffa7bddf051c5dc347e5a9d397ac69da4f808738ba6456da451d04db8488f9d", "Vital changes")
+            "32dce940be2a8e7fb3e56cd82dd0bfa92675c9a067c7bbfcc5b098b9feb76da5", "Vital changes")
     yield from collect(vital, files + ["LICENSE", "README.md"], "vital/")
     yield from collect(work / "wasmtime", ["LICENSE"], "wasmtime/")
     yield from collect(ROOT, ["LICENSE", "LICENSE-AGPL-3.0.txt", "docs/LINUX_NOTICES.md", "docs/LINUX_FIRST.md",

@@ -6498,7 +6498,7 @@
        }
 -
 +
-@@ -261,95 +262,822 @@
+@@ -261,95 +262,849 @@
          current_size = next_size;
        }
      }
@@ -6742,6 +6742,19 @@
 +      int sample_rate = kDefaultSampleRate;
 +    };
 +
++    // Empty slots retain their normal PCM fallback for old readers. Only
++    // the explicit flag and the exact placeholder together denote an empty
++    // slot. An imported recording of silence still belongs to its owner.
++    bool isEmptySlot(const json& node) {
++      if (!node.count("erra_empty") || !node.at("erra_empty").is_boolean() ||
++          !node.at("erra_empty").get<bool>() || node.count("samples_stereo") ||
++          node.at("length") != Sample::kMinSize || node.at("sample_rate") != kDefaultSampleRate)
++        return false;
++      static const int16_t zeros[Sample::kMinSize] = {};
++      static const auto placeholder = Base64::toBase64(zeros, sizeof(zeros)).toStdString();
++      return node.at("samples") == placeholder;
++    }
++
 +    void readPcm(const json& node, DecodedPcm& out) {
 +      const int declared = node.at("length");
 +      out.sample_rate = node.at("sample_rate");
@@ -6784,14 +6797,15 @@
 +    for (int i = 0; i < kMidiSize; ++i)
 +      key_to_zone[i] = silent_slot;
 +
-+    // In table order, so where two zones were left overlapping the later one
-+    // wins. Overlap is not a feature in this version - M2 shaves the neighbour
-+    // when a boundary is dragged rather than leaving the question to the map.
++    // Later rows win, except that an empty slot never masks loaded audio.
 +    for (int z = 0; z < (int)zones.size(); ++z) {
 +      int low = std::max(0, zones[z].low_key);
 +      int high = std::min(kMidiSize - 1, zones[z].high_key);
-+      for (int key = low; key <= high; ++key)
-+        key_to_zone[key] = (uint8_t)z;
++      for (int key = low; key <= high; ++key) {
++        const auto prior = key_to_zone[key];
++        if (prior == silent_slot || data[z] != silent || data[prior] == silent)
++          key_to_zone[key] = (uint8_t)z;
++      }
 +    }
 +  }
 +
@@ -7211,15 +7225,19 @@
 -      utils::floatToPcmData(pcm_data.get(), data_->right_buffers[kUpsampleTimes].get(), data_->length);
 -      String encoded_stereo = Base64::toBase64(pcm_data.get(), sizeof(int16_t) * data_->length);
 -      data["samples_stereo"] = encoded_stereo.toStdString();
-+    data["name"] = getName();
++    const auto bank_name = getName();
++    data["name"] = bank_name;
 +
-+    // Before M3 this call wrote length/sample_rate/samples/(edit) and nothing
-+    // else, so a single-zone preset lost its key range, its root and its gain
-+    // the moment it was saved - the row came back as 0..127 rooted at middle C
-+    // at unity. Writing the whole row here is the other half of that bug, and it
-+    // is why a one-zone document gains four fields rather than changing shape.
++    // A surviving row can have its own label without duplicating its PCM.
 +    const BankRead view(*this);
 +    writeZone(view->zones[0], *view->data[0], data);
++    if (view->data[0] == view->silent) {
++      data["erra_empty"] = true;
++      if (view->zones.size() == 1)
++        data["erra_empty_name"] = view->zones[0].name;
++    } else if (view->zones.size() == 1 && view->zones[0].name != (bank_name.empty() ? kDefaultName : bank_name)) {
++      data["erra_zone_name"] = view->zones[0].name;
++    }
 +
 +    if (view->zones.size() > 1) {
 +      json zones = json::array();
@@ -7227,6 +7245,8 @@
 +        json entry;
 +        entry["name"] = view->zones[i].name;
 +        writeZone(view->zones[i], *view->data[i], entry);
++        if (view->data[i] == view->silent)
++          entry["erra_empty"] = true;
 +        zones.push_back(std::move(entry));
 +      }
 +      data["zones"] = std::move(zones);
@@ -7270,7 +7290,8 @@
 +      readPcm(entry, pcm);
 +
 +      next->zones.push_back(zone);
-+      next->data.push_back(make_zone(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
++      next->data.push_back(isEmptySlot(entry) ? next->silent :
++                           make_zone(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate));
 +    }
 +
 +    publishBank(std::move(next), 0, true);
@@ -7302,7 +7323,8 @@
 -      std::unique_ptr<mono_float[]> buffer_stereo = std::make_unique<mono_float[]>(length);
 -      utils::pcmToFloatData(buffer_stereo.get(), pcm_data_stereo.get(), length);
 -      loadSample(buffer.get(), buffer_stereo.get(), length, sample_rate);
-+    setName(data.count("name") ? data["name"].get<std::string>() : std::string());
++    const auto bank_name = data.count("name") ? data["name"].get<std::string>() : std::string();
++    setName(bank_name);
 +
 +    // OpenSynth fork patch. M3. Two formats in one field, distinguished by the
 +    // presence of `zones` and nothing else - there is no version number to read,
@@ -7333,6 +7355,7 @@
 +    // in the other.
 +    DecodedPcm pcm;
 +    readPcm(data, pcm);
++    const bool empty = isEmptySlot(data);
 +
 +    // OpenSynth fork patch. "A preset is the whole table" - and until this, the
 +    // load path did not say so. setZoneSample replaces one zone, so a one-zone
@@ -7354,12 +7377,10 @@
 +    {
 +      auto fresh = std::make_unique<Bank>();
 +      fresh->zones.emplace_back();   // default keys, default edit, no audio
-+      // The name too, not just the geometry: a default Zone names itself ""
-+      // (sample_source.h:119), and an empty cell in the table is a worse answer
-+      // than the one a freshly initialised engine gives. This is also what makes
-+      // "load onto a busy engine" and "load onto a fresh one" land on the same
-+      // table, which is the property the probe checks.
-+      fresh->zones[0].name = kDefaultName;
++      // Legacy single clips use the bank label. Empty slots have their own marker.
++      fresh->zones[0].name = empty || bank_name.empty() ? kDefaultName : bank_name;
++      if (!empty && data.count("erra_zone_name") && data.at("erra_zone_name").is_string())
++        fresh->zones[0].name = data.at("erra_zone_name").get<std::string>();
 +      publishBank(std::move(fresh), 0, true);
 +    }
 +
@@ -7372,6 +7393,12 @@
 +    setZoneGain(0, geometry.gain);
 +    setZoneOffsets(0, geometry.fine_tune_cents, geometry.pan_offset);
 +    setEdit(geometry.edit);
++    if (empty) {
++      // The top-level name labels the bank, not necessarily its only row.
++      if (data.count("erra_empty_name") && data.at("erra_empty_name").is_string())
++        setZoneName(0, data.at("erra_empty_name").get<std::string>());
++      return;  // The fresh bank already owns its shared silent slot.
++    }
 +
 +    if (pcm.right != nullptr)
 +      loadSample(pcm.left.get(), pcm.right.get(), pcm.length, pcm.sample_rate);
@@ -7381,7 +7408,7 @@
    }
  
    SampleSource::SampleSource() : Processor(kNumInputs, kNumOutputs), pan_amplitude_(0.0f), phase_inc_(0.0f),
-@@ -358,42 +1086,127 @@
+@@ -358,42 +1113,127 @@
      last_quantized_transpose_ = 0.0f;
      sample_index_ = 0;
      sample_fraction_ = 0.0f;
@@ -7519,7 +7546,7 @@
        reset_value -= reset_offset;
      }
      
-@@ -412,23 +1225,26 @@
+@@ -412,23 +1252,26 @@
      else
        bounce_mask_ = 0;
  
@@ -7560,7 +7587,7 @@
        phase_mult.set(i, 1.0f / (1 << index));
      }
  
-@@ -438,14 +1254,19 @@
+@@ -438,14 +1281,19 @@
  
      poly_float* raw_output = output(kRaw)->buffer;
      poly_float current_fraction = sample_fraction_;
@@ -7583,7 +7610,7 @@
        poly_float index_phase = utils::max(adjusted, 0.0f) * phase_mult;
        poly_float fraction_phase = current_fraction * phase_mult;
        
-@@ -455,8 +1276,13 @@
+@@ -455,8 +1303,13 @@
  
        t = utils::maskLoad(t, poly_float(1.0f) - t, current_bounce);
  
@@ -7598,7 +7625,7 @@
  
        matrix interpolation_matrix = utils::getCatmullInterpolationMatrix(t);
        matrix value_matrix = utils::getValueMatrix(audio_buffers, start_indices);
-@@ -464,19 +1290,38 @@
+@@ -464,19 +1317,38 @@
        raw_output[i] = interpolation_matrix.multiplyAndSumRows(value_matrix);
        VITAL_ASSERT(utils::isContained(raw_output[i]));
  
@@ -7640,7 +7667,7 @@
      }
  
      bounce_mask_ = current_bounce;
-@@ -490,16 +1335,23 @@
+@@ -490,16 +1362,23 @@
      for (int i = 0; i < num_samples; ++i) {
        current_pan_amplitude += delta_pan_amplitude;
        poly_float level = utils::clamp(level_input[i], zero, max);

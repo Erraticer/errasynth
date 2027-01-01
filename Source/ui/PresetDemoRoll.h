@@ -178,6 +178,12 @@ namespace osui
             {
                 play_.setToggleState (busy, juce::dontSendNotification);
                 play_.setName (busy ? "Stop demo" : "Preview demo");
+                // JUCE exposes the button text to assistive clients, independently of its name.
+                play_.setButtonText (play_.getName());
+                play_.setTooltip (busy ? "Stop demo (Esc)"
+                                       : "Preview this phrase once, independently of host transport and loop length.");
+                if (auto* handler = play_.getAccessibilityHandler())
+                    handler->notifyAccessibilityEvent (juce::AccessibilityEvent::titleChanged);
             }
             const auto current = busy || error_.isEmpty() ? transport_->status() : error_;
             if (current != status_)
