@@ -198,6 +198,62 @@ def connected(profile, launch, bridge, env, count):
 def verify(run):
     require(sys.platform == "linux" and os.geteuid() != 0 and os.environ.get("GITHUB_ACTIONS") == "true"
             and Path.home() == run and os.environ.get("DISPLAY"), "disposable_runner_required")
+    # The ALSA null PCM returns immediately and can starve the editor's
+    # snapshot try-lock. Use one clocked sink with no hardware or TCP modules.
+    require(not Path("/dev/snd").exists(), "unexpected_audio_devices")
+    with tempfile.TemporaryDirectory(prefix="erra-audio-", dir="/tmp") as tmp:
+        private = Path(tmp)
+        socket = private / "native"
+        cookie = private / "cookie"
+        cookie.write_bytes(os.urandom(256))
+        config = private / "client.conf"
+        config.write_text("autospawn = no\nenable-shm = no\n")
+        server = "unix:" + str(socket)
+        pcm = private / "asound.conf"
+        pcm.write_text('pcm.default { type pulse server "' + server +
+                       '" hint { show on description "ErraSynth CI" } }\n')
+        audio = dict(PULSE_SERVER=server, PULSE_COOKIE=str(cookie), PULSE_CLIENTCONFIG=str(config),
+                     ALSA_CONFIG_PATH=str(pcm))
+        env = dict(HOME=tmp, PATH="/usr/bin:/bin", XDG_RUNTIME_DIR=tmp, PULSE_RUNTIME_PATH=tmp)
+        args = ["/usr/bin/pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1",
+                "--use-pid-file=no", "--disable-shm=yes",
+                "--load=module-null-sink sink_name=erra rate=48000 channels=2",
+                f"--load=module-native-protocol-unix socket={socket} auth-cookie={cookie}"]
+        pulse = sp.Popen(args, env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        try:
+            for _ in range(100):
+                require(pulse.poll() is None, "pulse_start")
+                if socket.is_socket() and sink_state(dict(env, **audio)) in ("IDLE", "RUNNING"):
+                    break
+                time.sleep(0.1)
+            else:
+                raise smoke.Failed("pulse_not_ready")
+            print("Private clocked null sink ready", flush=True)
+            exercise(run, audio)
+            require(pulse.poll() is None, "pulse_exited")
+        finally:
+            if pulse.poll() is None:
+                pulse.terminate()
+                try:
+                    pulse.wait(timeout=5)
+                except sp.TimeoutExpired:
+                    pulse.kill()
+                    pulse.wait(timeout=5)
+
+
+def sink_state(env):
+    result = sp.run(["/usr/bin/pactl", "list", "short", "sinks"], env=env, timeout=4,
+                    stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    if result.returncode:
+        return None
+    rows = result.stdout.decode().splitlines()
+    fields = rows[0].split() if len(rows) == 1 else []
+    require(len(fields) >= 4 and fields[1] == "erra" and fields[2].removesuffix(".c") == "module-null-sink",
+            "unexpected_sink")
+    return fields[-1]
+
+
+def exercise(run, audio):
     user = run / "新 配置"
     root = user / PILOT
     bank = root / "Sessions"
@@ -212,8 +268,6 @@ def verify(run):
     with edited.open("xb") as f:
         f.write(original)
     own = {FIRST: len(original)}
-    pcm = run / "asound.conf"
-    pcm.write_text('pcm.default { type null hint { show on description "ErraSynth CI" } }\n')
     host = run / "player/ErraLinuxHost_artefacts/Release/ErraLinuxHost"
     vst = root / "VST3/ErraSynth.vst3"
     for kind in ("Standalone", "VST3"):
@@ -221,7 +275,7 @@ def verify(run):
         profile = run / kind
         env = smoke.environment(profile)
         env.pop("ERRA_SYNTH_CONTENT_DIR")
-        env.update(HOME=str(user), ALSA_CONFIG_PATH=str(pcm), ERRASYNTH_HEARING="0",
+        env.update(audio, HOME=str(user), ERRASYNTH_HEARING="0",
                    ERRASYNTH_PROFILE="sound", ERRA_SYNTH_PORT="41960")
         bridge = (root / "Standalone" if solo else vst / "Contents/Resources") / "AgentBridge"
         tests = ("launcher", "direct", "override", "saved") if solo else ("select", "reopen")
@@ -255,6 +309,9 @@ def verify(run):
                         second = catalog(other, bank, files)
                         check_sound(other, bank, FIRST, second[FIRST], client)
                         require(c.preset() == "Turnstile Run", "wrong_target")
+                if solo:
+                    require(sink_state(child) == "RUNNING", "missing_clocked_output")
+                    print("Private null sink running", flush=True)
                 require(c.settings()["contentDir"] == wanted,
                         "preference_changed")
             require(edited.read_bytes() == original and inventory(personal / "Presets") == own, "user_edit_lost")

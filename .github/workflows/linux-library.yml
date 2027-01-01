@@ -41,7 +41,7 @@ jobs:
             -o "$RUNNER_TEMP/bank.zip"
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build python3 libcurl4-openssl-dev pkg-config \
-            libasound2-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libasound2-dev libasound2-plugins pulseaudio pulseaudio-utils libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb xauth x11-utils
       - name: Compile only the test host and exercise both extracted instruments
         shell: bash
