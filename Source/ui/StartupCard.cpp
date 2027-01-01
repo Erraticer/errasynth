@@ -19,7 +19,7 @@ StartupCard::StartupCard()
 {
     setInterceptsMouseClicks (true, true);
 
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
     addAndMakeVisible (agent_);
     agent_.onClick = [this] { if (onAgent) onAgent(); };
    #endif
@@ -190,7 +190,7 @@ void StartupCard::resized()
     auto bottom = body.removeFromBottom (26);
     continue_.setBounds (bottom.removeFromRight (96));
     bottom.removeFromRight (16);
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
     agent_.setVisible ((bool) onAgent);
     if (onAgent)
     {

@@ -2,6 +2,8 @@
 #include "PresetSaveTarget.h"
 #if JUCE_WINDOWS
 #include "AgentPanel.h"
+#elif JUCE_MAC || JUCE_LINUX
+#include "PosixAgentPanel.h"
 #endif
 #include "../ErraTrace.h"           // which teardown step froze the host
 #include "../WavetableFileFormat.h" // errawt::pickerPattern - what the browser counts
@@ -3439,9 +3441,14 @@ namespace osui
         // SAVE BUNDLE opens the preview rather than a file chooser: what would go
         // into the archive is the thing that has to be agreed to before the file
         // naming, not after it.
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
         agentButton_.onClick = [this] {
+           #if JUCE_WINDOWS
             agentPanel_ = std::make_unique<AgentPanel> (proc_.getControlServer());
+           #else
+            agentPanel_ = std::make_unique<posixagent::Panel> (proc_.getControlServer(),
+                                                              ErraSynthAudioProcessor::erraSynthFactoryModulesDir());
+           #endif
             agentPanel_->setBounds (card_.reduced (2));
             addAndMakeVisible (*agentPanel_);
             agentPanel_->toFront (true);
@@ -4355,7 +4362,7 @@ namespace osui
             portRow.removeFromLeft (Layout::gutter + Layout::blockGap);
             controlPort_.setBounds (portRow.removeFromLeft (120));
             portRow.removeFromLeft (Layout::blockGap);
-           #if JUCE_WINDOWS
+           #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
             agentButton_.setBounds (portRow.removeFromRight (110));
            #endif
             controlPortNote_.setBounds (portRow);
@@ -8974,7 +8981,7 @@ void ErraSynthEditor::openStartupCard()
     {
         startupCard_ = std::make_unique<osui::StartupCard>();
         startupCard_->onClose = [this] { closeStartupCard(); };
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
         if (aiPage_ != nullptr)
             startupCard_->onAgent = [this] {
                 closeStartupCard();

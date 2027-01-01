@@ -12,6 +12,8 @@
 #include "../ControlServer.h"
 #if JUCE_WINDOWS
 #include "AgentPanel.h"
+#elif JUCE_MAC || JUCE_LINUX
+#include "PosixAgentPanel.h"
 #endif
 #include "../FxBridge.h"
 #include "../ErraTrace.h"           // which teardown step froze the host
@@ -2772,7 +2774,7 @@ public:
     {
         buildTools();
 
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
         for (auto* b : { &inside_, &outside_ })
         {
             addAndMakeVisible (*b);
@@ -3446,13 +3448,17 @@ public:
     // folded line both toggle it, and each has to leave the other agreeing. The
     // caret owns the toggle state - it is what the caret is painted from - so it
     // is set here rather than in two click handlers that could drift apart.
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
     void openAgent()
     {
         waves_.stopListening();
         if (! external_ || external_->bridgeLocationChanged())
         {
+           #if JUCE_WINDOWS
             external_ = std::make_unique<AgentPanel> (&server_);
+           #else
+            external_ = std::make_unique<posixagent::Panel> (&server_, ErraSynthAudioProcessor::erraSynthFactoryModulesDir());
+           #endif
             addChildComponent (*external_);
         }
         external_->setBounds (getLocalBounds().withTrimmedTop (review_.heightNeeded()));
@@ -4236,7 +4242,7 @@ public:
         review_.setBounds (area.removeFromTop (review_.heightNeeded()));
         auto r = area.reduced (osui::metrics::kPageEdgeX);
 
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
         auto routes = r.removeFromTop (34);
         inside_.setBounds (routes.removeFromLeft (routes.getWidth() / 2).reduced (3, 0));
         outside_.setBounds (routes.reduced (3, 0));
@@ -7693,10 +7699,14 @@ private:
 
     // The disclosure for the connection rows and the line shown in their place
     // when they are folded away.
-   #if JUCE_WINDOWS
+   #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
     juce::TextButton inside_ { "CHAT IN ERRASYNTH    /    Set up your API" };
     juce::TextButton outside_ { "EXTERNAL AGENT    /    Copy prompt or connect MCP" };
+   #if JUCE_WINDOWS
     std::unique_ptr<AgentPanel> external_;
+   #else
+    std::unique_ptr<posixagent::Panel> external_;
+   #endif
    #endif
     FoldCaret settingsFold_;
     ConnSummary summary_;

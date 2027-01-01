@@ -163,7 +163,7 @@ def probe(compiler, package, work, fx, execute):
         raise ValueError('Unsafe test probe')
     write(shared, code)
     exe = work / (label + '.exe')
-    flags = ['/DNoVst2', '/DAppVersion=0.4.29'] + ([] if fx else ['/DLiteInstrument'])
+    flags = ['/DNoVst2', '/DAppVersion=0.4.30'] + ([] if fx else ['/DLiteInstrument'])
     build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
                             '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if build.returncode:
@@ -222,7 +222,7 @@ def probe(compiler, package, work, fx, execute):
         assert (app / 'Uninstall-Standalone-VST3/unins000.exe').is_file()
         access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access) as uninstall_key:
-            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.29'
+            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.30'
         uninstall()
         for item in (key, bridge_key):
             try:

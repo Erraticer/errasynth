@@ -5,6 +5,7 @@
 #include <thread>
 #include "sample_source.h"
 #include "usermod/wasm_module_chain.h"
+#include "ui/PosixAgentPanel.h"
 #if JUCE_WINDOWS
 #include "ui/AgentPanel.h"
 #include "ui/AiPage.h"
@@ -23,6 +24,44 @@
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc == 2 && juce::String (argv[1]) == "--posix-agent")
+    {
+        using namespace osui::posixagent;
+        // No settings, sockets or clipboard. These paths are deliberately not
+        // on the filesystem. Shell quoting must never leak into JSON argv.
+        Target t { 9768, "0123456789abcdef0123456789abcdef", "/usr/bin/python3",
+                   juce::String::fromUTF8 ("/tmp/Piano's 音色 $1/AgentBridge/tools/errasynth_mcp.py"), "/tmp/A B" };
+        if (! t.runnable() || ! t.command().contains ("Piano'\\''s ")
+            || ! t.command().endsWith ("--session 9768 " + t.id)
+            || ! t.command().startsWith ("XDG_CONFIG_HOME='/tmp/A B' ")
+            || ! t.prompt (true).contains (t.id) || ! t.prompt (false).contains ("port:9768")) return 101;
+        const auto obj = juce::JSON::parse (t.config()).getProperty ("mcpServers", {}).getProperty ("errasynth", {});
+        const auto args = obj.getProperty ("args", {});
+        const auto env = obj.getProperty ("env", {});
+        if (obj.getProperty ("command", {}).toString() != t.interpreter
+            || ! args.isArray() || args.size() != 5 || args[4].toString() != t.script
+            || env.getProperty ("XDG_CONFIG_HOME", {}).toString() != t.xdg
+            || env.getProperty ("ERRASYNTH_HEARING", {}).toString() != "0") return 102;
+        t.xdg.clear();
+        if (t.config().contains ("XDG_CONFIG_HOME") || ! t.command().startsWith ("'/usr/bin/python3'")) return 103;
+        t.script += "\n";
+        if (t.runnable() || t.config().isNotEmpty() || t.command().isNotEmpty()
+            || ! t.prompt (false).contains ("get_status") || t.prompt (false).contains ("--session")) return 104;
+        t.script = "relative";
+        if (t.runnable()) return 105;
+        t.port = 0;
+        if (t.valid() || t.prompt (true).isNotEmpty()) return 106;
+        t.port = 9765;
+        t.id = "wrong";
+        if (t.valid() || t.prompt (false).isNotEmpty()) return 107;
+        auto base = juce::File::getCurrentWorkingDirectory();
+        if (resources (base.getChildFile ("Contents/MacOS/Modules")) != base.getChildFile ("Contents/Resources/AgentBridge")
+            || resources (base.getChildFile ("Contents/x86_64-linux/Modules")) != base.getChildFile ("Contents/Resources/AgentBridge")
+            || resources (base.getChildFile ("Modules")) != base.getChildFile ("AgentBridge")
+            || resources (juce::File()) != juce::File()) return 108;
+        std::puts ("PASS POSIX prompt, JSON, target identity and bundle paths");
+        return 0;
+    }
    #if JUCE_WINDOWS
     if (argc == 2 && juce::String (argv[1]) == "--bridge-location")
     {
