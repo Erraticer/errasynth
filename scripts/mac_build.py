@@ -197,8 +197,14 @@ def bridge(bundle, product, check=False):
         require(not os.path.lexists(dest), 'Unexpected Bridge in FX')
 
 
+def package_name(version, archs):
+    require(archs in (['arm64'], ['x86_64'], ['arm64', 'x86_64']), 'Bad package architecture')
+    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Bad package version')
+    return 'ErraSynth-' + version + '-macOS-' + (archs[0] if len(archs) == 1 else 'universal')
+
+
 def stage(work, cfg, products, formats, archs, version, revision):
-    out = work / 'internal'
+    out = work / package_name(version, archs)
     symbols = work / 'symbols'
     out.mkdir()
     symbols.mkdir()
@@ -243,8 +249,17 @@ def stage(work, cfg, products, formats, archs, version, revision):
         target = out / 'licences' / path.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
-    (out / 'VERSION.txt').write_text(f'{version} {revision}-dirty {cfg} {archs} {products} {formats}\n'
-                                     'Local test only. Ad hoc, not notarized. Basic Pitch unavailable.\n', encoding='utf8')
+    manifest = ROOT / 'manifest.json'
+    meta = json.loads(manifest.read_bytes())
+    commit = os.environ.get('ERRA_VERIFIED_MAC_COMMIT', '')
+    require(not commit or re.fullmatch('[0-9a-f]{40}', commit), 'Invalid CI revision')
+    (out / 'VERSION.txt').write_text(
+        f'ErraSynth {version} macOS experimental preview / 实验版\n'
+        f'Architecture: {", ".join(archs)}\nConfiguration: {cfg}\n'
+        f'Products: {", ".join(products)}\nFormats: {", ".join(formats)}\n'
+        f'Base: {meta["base"]}\nProduct tree: {meta["tree"]}\nSnapshot: {revision}\n'
+        f'Manifest SHA256: {sha(manifest)}\nBuild commit: {commit or "local source kit"}\n'
+        'Ad hoc signed, not notarized. Basic Pitch unavailable.\n', encoding='utf8')
     (out / 'README.txt').write_text(
         'ErraSynth ' + version + ' macOS / ' + ', '.join(archs) + '\n'
         '实验版，临时签名，未公证。遇到系统阻止请停止并保留安全设置。先用空白工程。\n'
@@ -256,10 +271,13 @@ def stage(work, cfg, products, formats, archs, version, revision):
         'and ~/Library/Audio/Plug-Ins/Components/. Do not overwrite existing installations.\n'
         'The instrument includes a Python bridge. Use Python 3.10+ with -I -B and the absolute '
         'path to Contents/Resources/AgentBridge/tools/errasynth_mcp.py followed by --version. '
+        'The panel checks /opt/homebrew/bin/python3, /usr/local/bin/python3, then /usr/bin/python3. '
+        'Check that the chosen interpreter runs --version. An Apple command line tools stub may be unavailable. '
+        'If needed, use a working Python 3.10+ absolute path in the client. Keep -I -B -X utf8. '
         'Use --discover only for your own local instances. Do not share its output.\n'
         'No duplicate bridge in FX, transcription, Windows draft worker or skill registration.\n'
         'See licences/ and the matching source archive for this build.\n', encoding='utf8')
-    run('ditto', '-c', '-k', '--norsrc', '--noextattr', '--noacl', '--keepParent', out, work / 'internal.zip')
+    run('ditto', '-c', '-k', '--norsrc', '--noextattr', '--noacl', '--keepParent', out, work / (out.name + '.zip'))
     print('Internal staging:', out)
 
 
@@ -403,13 +421,13 @@ def execute(report):
     parser.add_argument('--universal', action='store_true')
     parser.add_argument('--live-demo', action='store_true', help='run just the live DEMO regression after the build')
     parser.add_argument('--probes', action='store_true', help='run preset and offline synth tests on a test account')
-    parser.add_argument('--installed', type=Path, metavar='INTERNAL', help='compare four user plug-ins to internal/ and exit')
+    parser.add_argument('--installed', type=Path, metavar='EXTRACTED', help='compare four user plug-ins to the extracted folder and exit')
     parser.add_argument('--auval', action='store_true', help='validate both already installed test AUs only')
     parser.add_argument('--fx', '--with-fx', action='store_true', help='include FX')
     parser.add_argument('--all-formats', action='store_true', help='also build VST3 and AU')
     parser.add_argument('--build-only', action='store_true', help='skip staging and signing')
     args = parser.parse_args(sys.argv[2:])
-    require(sys.version_info >= (3, 9), 'Python 3.9+ required')
+    require(sys.version_info >= (3, 10), 'Python 3.10+ required')
     print('Python', platform.python_version(), args)
     if args.live_demo and (args.verify or args.installed or args.auval or args.probes):
         parser.error('--live-demo is a build option and already included with --probes')
@@ -488,6 +506,7 @@ def execute(report):
         '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
         '-DJUCE_PATH:PATH=' + str(ROOT / 'JUCE'), '-DVITAL_SRC:PATH=' + str(work / 'vital'),
         '-DERRA_FX_PROBE=' + ('ON' if args.probes and args.fx else 'OFF'),
+        '-DERRA_MAC_PINNED_TREE=' + ('ON' if re.fullmatch('[0-9a-f]{40}', m['tree']) else 'OFF'),
         '-DERRA_MAC_REVISION=' + rev, '-DERRA_WASMTIME_LIB:FILEPATH=' + str(lib),
         '-DPython3_EXECUTABLE=' + sys.executable, '-DERRA_FX_PLUGIN=' + ('ON' if args.fx else 'OFF'))
     stamp = build / 'generated/erra_build_stamp.h'
@@ -522,7 +541,7 @@ def execute(report):
         run(build / 'ErraAgentProbe', '--posix-agent', cwd=work, env=env, timeout=60)
         reliability(work, build / 'ErraReliabilityTest')
         modules = (SRC / 'faust/out' if args.build_only else
-                   work / 'internal/ErraSynth.app/Contents/Resources/Modules')
+                   work / package_name(m['version'], archs) / 'ErraSynth.app/Contents/Resources/Modules')
         run(build / 'ErraFactoryProbe', modules, cwd=work, env=env, timeout=180)
         run(build / 'ErraPresetAssetsProbe', cwd=work, env=env, timeout=180)
         run(build / 'ErraOfflineProbe', '--candidate', cwd=work, env=env, timeout=180)

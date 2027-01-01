@@ -29,22 +29,28 @@ def inventory(folder, mac):
     return rows
 
 
-def unpack(work, mac):
-    archive = work / "internal.zip"
-    origin = work / "internal"
+def unpack(work, mac, arch, lock):
+    stem = mac.package_name("0.4.30", [arch])
+    archive = work / (stem + ".zip")
+    before = mac.sha(archive)
+    origin = work / stem
     expected = {name + "." + ext for name, *_ in mac.PRODUCTS.values() for ext in mac.FORMATS.values()}
     need({p.name for p in origin.iterdir()} == expected | {"licences", "VERSION.txt", "README.txt"},
          "Staged inventory mismatch")
     contents = inventory(origin, mac)
     with zipfile.ZipFile(archive) as z:
         names = [i.filename for i in z.infolist() if not i.is_dir()]
-        need(len(names) == len(contents) and set(names) == {"internal/" + f for f in contents},
+        need(len(names) == len(contents) and set(names) == {stem + "/" + f for f in contents},
              "Unexpected zip members")
     folder = work / "独立测试 Mac"
     folder.mkdir()
     sp.run(["ditto", "-x", "-k", archive, folder], check=True, capture_output=True)
-    extracted = folder / "internal"
+    extracted = folder / stem
     need(inventory(extracted, mac) == contents, "Extracted files changed")
+    version = (extracted / "VERSION.txt").read_text(encoding="utf8")
+    need("Manifest SHA256: " + lock in version and "Architecture: " + arch in version and
+         "Build commit: " + os.environ.get("ERRA_VERIFIED_MAC_COMMIT", "local source kit") in version and
+         "experimental preview" in version, "Wrong package provenance")
     for product, (name, *_) in mac.PRODUCTS.items():
         for ext in mac.FORMATS.values():
             bundle = extracted / (name + "." + ext)
@@ -54,7 +60,8 @@ def unpack(work, mac):
             with contextlib.redirect_stdout(io.StringIO()):
                 mac.bridge(bundle, product, check=True)
             sp.run(["codesign", "--verify", "--strict", bundle], check=True, capture_output=True)
-    return extracted
+    need(mac.sha(archive) == before, 'Archive changed while extracting')
+    return extracted, before
 
 
 def source(kit, dest, lock):
@@ -79,18 +86,15 @@ def source(kit, dest, lock):
     need(not files, "Source incomplete")
 
 
-def collect(kit, work, dest, arch, lock, mac, fetch):
+def collect(kit, work, dest, arch, lock, mac, tested):
     dest.mkdir()
-    stem = "ErraSynth-0.4.30-macOS-" + arch + "-experiment"
-    binary = dest / (stem + ".zip")
-    shutil.copyfile(work / "internal.zip", binary)
-    need(mac.sha(work / "internal.zip") == mac.sha(binary), "Candidate changed")
-    source(kit, dest / (stem + "-source.tar.gz"), lock)
-    # Fixed upstream vendored source of the static runtime. No local dependency cache.
-    vendor = fetch(work, None, "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/",
-                   "wasmtime-v49.0.1-src.tar.gz", 201445354,
-                   "147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3")
-    shutil.copyfile(vendor, dest / vendor.name)
+    stem = mac.package_name("0.4.30", [arch])
+    candidate = stem + "-experiment"
+    binary = dest / (candidate + ".zip")
+    shutil.copyfile(work / (stem + ".zip"), binary)
+    need(mac.sha(work / (stem + ".zip")) == mac.sha(binary) == tested, "Candidate changed")
+    source(kit, dest / (candidate + "-source.tar.gz"), lock)
     lines = "".join(mac.sha(p) + "  " + p.name + "\n" for p in sorted(dest.iterdir()))
     (dest / "SHA256SUMS").write_text(lines, encoding="ascii")
+    need(len(list(dest.iterdir())) == 3, "Unexpected artifact contents")
     print(lines, flush=True)

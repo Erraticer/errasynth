@@ -259,7 +259,7 @@ def run(kit, lock, arch):
     sys.path.insert(0, str(kit / 'opensynth/scripts'))
     import mac_build as mac
     import delivery
-    folder = delivery.unpack(work, mac)
+    folder, tested = delivery.unpack(work, mac, arch, lock)
     render(work, kit, mac, bundles(work, mac, arch, folder), known, arch)
     print('PASS extracted six bundles, two VST3 renders and instrument Bridge. AU metadata only. No device or DAW test.')
-    return work, mac
+    return work, mac, tested

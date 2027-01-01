@@ -16,8 +16,77 @@ def need(ok, reason):
         raise SystemExit("Bridge: " + reason)
 
 
+def panel_python():
+    # Match PosixAgentPanel.h exactly, only in this disposable native job.
+    for name in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
+        if Path(name).is_file():
+            return name
+    raise SystemExit("Bridge: panel Python not found")
+
+
+def mcp(entry, work, env, python, version, target=None):
+    from queue import Empty, Queue
+    from threading import Thread
+
+    env = dict(env, ERRASYNTH_PROFILE="sound", ERRASYNTH_HEARING="0")
+    cmd = [python, "-I", "-B", "-X", "utf8", entry]
+    proc = sp.Popen(cmd, cwd=work, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    replies = Queue()
+
+    def read():
+        for line in proc.stdout:
+            replies.put(line)
+        replies.put(None)
+
+    reader = Thread(target=read, daemon=True)
+    reader.start()
+
+    def send(method, seq=None, **params):
+        msg = dict(jsonrpc="2.0", method=method, params=params)
+        if seq is not None:
+            msg["id"] = seq
+        proc.stdin.write(json.dumps(msg).encode() + b"\n")
+        proc.stdin.flush()
+        if seq is None:
+            return
+        try:
+            line = replies.get(timeout=20)
+        except Empty:
+            raise SystemExit("Bridge: MCP reply timeout") from None
+        need(line, "MCP closed before reply")
+        reply = json.loads(line)
+        need(reply.get("id") == seq and reply.get("jsonrpc") == "2.0" and "result" in reply, "MCP reply")
+        return reply["result"]
+
+    try:
+        init = send("initialize", 1, protocolVersion="2025-06-18", capabilities={},
+                    clientInfo=dict(name="ErraMacOffline", version="1"))
+        need(init["serverInfo"] == {"name": "errasynth", "version": version} and
+             init["protocolVersion"] == "2025-06-18", "MCP hello")
+        send("notifications/initialized")
+        names = {t["name"] for t in send("tools/list", 2)["tools"]}
+        need({"list_instances", "get_status", "get_parameter", "set_parameters"} <= names and
+             not names.intersection({"listen", "draft_preset"}), "MCP profile")
+        if target:
+            port, ident, pid = target
+            result = send("tools/call", 3, name="get_status", arguments={"instance": f"port:{port}@{ident}"})
+            need(not result.get("isError"), "MCP status failed")
+            status = json.loads(result["content"][0]["text"])
+            need(status["current"] == {"pid": pid, "port": port} and status["instanceId"] == ident,
+                 "MCP wrong target")
+        proc.stdin.close()
+        need(proc.wait(timeout=10) == 0, "MCP exit")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        reader.join(timeout=2)
+        proc.stdout.close()
+    print("PASS MCP stdio initialize, tools/list" + (", bound get_status" if target else ""), flush=True)
+
+
 def run_cli(entry, work, env, *args, data=None, fail=False):
-    cmd = [sys.executable, "-I", "-B", entry, *args]
+    cmd = [sys.executable, "-I", "-B", "-X", "utf8", entry, *args]
     if data is not None:
         cmd.append("--stdin")
     result = sp.run(cmd, cwd=work, env=env, capture_output=True, timeout=25,
@@ -26,7 +95,7 @@ def run_cli(entry, work, env, *args, data=None, fail=False):
     return json.loads(result.stdout)
 
 
-def exercise(call, pid, previous):
+def exercise(call, pid, previous, check_mcp=None):
     deadline = time.monotonic() + 45
     while True:
         found = call("--discover")
@@ -54,6 +123,8 @@ def exercise(call, pid, previous):
         return call("--session", session[1], target, "set_parameters",
                     data={"strict": True, "values": {"mod_wheel": value}}, fail=fail)
 
+    if check_mcp:
+        check_mcp((item["port"], ident, pid))
     initial = read()
     need(math.isfinite(initial) and 0 <= initial <= 1 and read() == initial, "invalid initial MOD")
     value = 0.6 if initial < 0.5 else 0.2
@@ -76,11 +147,13 @@ def run(host, files, mac, work):
                PYTHONDONTWRITEBYTECODE="1")
     (profile / "offline.json").write_text('{"version":"0.4.30"}', encoding="utf8")
     entries = {}
+    python = panel_python()
     for fmt in mac.FORMATS:
         bundle = files["ErraSynth", fmt]
         entries[fmt] = bundle / "Contents/Resources/AgentBridge/tools/errasynth_mcp.py"
         version = run_cli(entries[fmt], profile, env, "--version")["bridgeVersion"]
         need(re.fullmatch(r"\d+\.\d+\.\d+", version), "invalid version")
+        mcp(entries[fmt], profile, env, python, version)
         print("PASS packaged Python", fmt, version, flush=True)
     prev = None
     for index, fmt in enumerate(("Standalone", "VST3")):
@@ -92,7 +165,7 @@ def run(host, files, mac, work):
             def call(*args, **kwargs):
                 need(proc.poll() is None, "isolated VST3 host exited")
                 return run_cli(entries[fmt], profile, env, *args, **kwargs)
-            prev = exercise(call, proc.pid, prev)
+            prev = exercise(call, proc.pid, prev, lambda target: mcp(entries[fmt], profile, env, python, version, target))
             stop.touch()
             need(proc.wait(timeout=25) == 0, "unclean host shutdown")
         finally:

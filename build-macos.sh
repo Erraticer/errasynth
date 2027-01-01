@@ -28,7 +28,7 @@ trap finish EXIT
     uname -sm
     if [ "$(uname -s)" = Darwin ]; then
         sw_vers
-        if ! command -v python3 >/dev/null; then echo 'Need Python 3.9+'; exit 2; fi
+        if ! command -v python3 >/dev/null; then echo 'Need Python 3.10+'; exit 2; fi
         py=python3
     else
         py=python

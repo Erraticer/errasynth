@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
-LOCK = '2375e3426bd52b718483f050b2667a974e21726eee3a54a512a006f94ee54a1f'
+LOCK = '2a90863f5474e5ed013c4e0e4b5e82ba81ae4675bd2562bd0e5e950097935514'
 JUCE = '51a8a6d7aeae7326956d747737ccf1575e61e209'
 VITAL = 'errasynth-vital-source-0.4.21'
 PINS = {
@@ -150,6 +150,11 @@ def main():
                       GIT_ALLOW_PROTOCOL='file' if cache else 'https', PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
     if not cache:
         native(args.arch)
+        os.environ.pop('ERRA_VERIFIED_MAC_COMMIT', None)
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            rev = sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=SOURCE, text=True).strip()
+            require(rev == os.environ.get('GITHUB_SHA'), 'Wrong workflow revision')
+            os.environ['ERRA_VERIFIED_MAC_COMMIT'] = rev
     with tempfile.TemporaryDirectory(prefix='erra-mac-') as tmp:
         home = Path(tmp) / 'home'
         home.mkdir()
@@ -166,10 +171,10 @@ def main():
 
         sys.path.insert(0, str(SOURCE / 'scripts/mac_intel_host'))
         import acceptance
-        work, mac = acceptance.run(kit, LOCK, args.arch)
+        work, mac, tested = acceptance.run(kit, LOCK, args.arch)
         if args.output:
             import delivery
-            delivery.collect(kit, work, args.output.resolve(), args.arch, LOCK, mac, asset)
+            delivery.collect(kit, work, args.output.resolve(), args.arch, LOCK, mac, tested)
 
 
 if __name__ == '__main__':
