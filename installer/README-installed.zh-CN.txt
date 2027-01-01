@@ -20,7 +20,8 @@ ErraSynth Sessions
 连接外部 Agent
 --------------
 Windows 乐器安装器每次都会安装或更新 Agent Bridge，仅安装 VST3 时也一样。
-当前用户的技能注册可以取消，首次安装默认勾选。技能位于 ~/.agents/skills/errasynth。
+安装或升级时，首次显示任务页会默认勾选为当前用户注册技能，可手动取消。
+静默安装和命令行指定的任务设置不变。技能位于 ~/.agents/skills/errasynth。
 支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
 在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
 把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。

@@ -36,6 +36,23 @@ def audit_ready_advice(text, fx, sessions=False):
         for lang in ('english', 'chinesesimplified'):
             if bool(re.search(rf'(?m)^{lang}\.{key}=\S', text)) != expected:
                 raise ValueError(f'Unexpected translation for {lang}.{key}')
+    task = re.findall(r'(?im)^\s*Name:\s*"agentskill";[^\n]*$', text)
+    if fx:
+        if task or 'OfferAgentSkill(' in text:
+            raise ValueError('FX must not register the instrument skill')
+    else:
+        if len(task) != 1 or re.search(r'(?i)\b(?:unchecked|checkedonce|components)\b', task[0]):
+            raise ValueError('Offer the skill by default for every instrument format')
+        offer = text.partition('procedure OfferAgentSkill(')[2].partition('end;')[0]
+        page = text.partition('procedure CurPageChanged(')[2].partition('end;')[0]
+        if ('OfferAgentSkill(CurPageID);' not in page
+                or 'if (CurPageID <> wpSelectTasks) or SkillDefaultShown or WizardSilent then Exit;' not in offer
+                or 'SkillDefaultShown := True;' not in offer
+                or "if not ExplicitSetupTasks then WizardSelectTasks('agentskill');" not in offer
+                or not all(f"Pos('/{key}=', Arg)" in text for key in ('TASKS', 'MERGETASKS', 'LOADINF'))):
+            raise ValueError('Offer the skill once without overriding unattended or explicit choices')
+        if re.search(r'(?im)^UsePreviousTasks\s*=\s*(no|false)\b', text):
+            raise ValueError('Preserve unrelated upgrade choices')
     body = text.split('function PersonalTaskAdvice:', 1)[-1].split('end;', 1)[0]
     if 'if not IsAdminInstallMode then Exit;' not in body:
         raise ValueError('Personal task advice must be scoped to all-users mode')
@@ -163,7 +180,7 @@ def probe(compiler, package, work, fx, execute):
         raise ValueError('Unsafe test probe')
     write(shared, code)
     exe = work / (label + '.exe')
-    flags = ['/DNoVst2', '/DAppVersion=0.4.30'] + ([] if fx else ['/DLiteInstrument'])
+    flags = ['/DNoVst2', '/DAppVersion=0.4.31'] + ([] if fx else ['/DLiteInstrument'])
     build = subprocess.run([compiler, *flags, '/DReleaseDir=' + str(package), '/O' + str(work),
                             '/F' + label, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if build.returncode:
@@ -222,7 +239,7 @@ def probe(compiler, package, work, fx, execute):
         assert (app / 'Uninstall-Standalone-VST3/unins000.exe').is_file()
         access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, access) as uninstall_key:
-            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.30'
+            assert winreg.QueryValueEx(uninstall_key, 'DisplayVersion')[0] == '0.4.31'
         uninstall()
         for item in (key, bridge_key):
             try:
@@ -253,6 +270,8 @@ def probe(compiler, package, work, fx, execute):
         assert 'Standalone app    Skipped' in a
         assert not dll.exists() and standalone.exists()
         a = run('upgrade')
+        # Keep an explicit opt-out when a silent upgrade inherits its task list.
+        assert re.search(r'QA tasks *$', a, re.MULTILINE)
         assert 'Standalone app    Skipped' in a and 'Another VST3 copy exists' in a
         a = run('standalone', '/COMPONENTS=standalone', '/TASKS=desktopicon')
         assert 'VST3    Skipped' in a and 'QA tasks desktopicon' in a
@@ -268,8 +287,8 @@ def probe(compiler, package, work, fx, execute):
         assert standalone.exists() and not binary.exists() and not dll.exists()
 
     # Compile both upgrade seeds before any wizard is allowed to run.
-    def seed(components):
-        tag = label + ('-optional' if components else '-prior')
+    def seed(components, normal=False):
+        tag = label + ('-normal' if normal else '-optional' if components else '-prior')
         legacy = work / (tag + '.iss')
         listing = ''
         if components:
@@ -287,14 +306,14 @@ Name: "bridge"; Description: "optional"; Types: full
         write(legacy, f"""[Setup]
 AppId={uid}
 AppName={uid}
-AppVersion={'0.4.28' if components else '0.4.18'}
+AppVersion={'0.4.30' if normal else '0.4.28' if components else '0.4.18'}
 DefaultDirName={app}
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=no
 {listing}[Tasks]
 Name: "desktopicon"; Description: "desktop"
-Name: "agentskill"; Description: "skill"; Flags: unchecked
+Name: "agentskill"; Description: "skill"{'' if normal else '; Flags: unchecked'}
 [Code]
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
@@ -309,7 +328,8 @@ end;
 
     prior = seed(False)
     optional = None if fx else seed(True)
-    print(name, 'compiled and audited', uid, 'including', 1 if fx else 2, 'upgrade seeds', flush=True)
+    normal = None if fx else seed(True, normal=True)
+    print(name, 'compiled and audited', uid, 'including', 1 if fx else 3, 'upgrade seeds', flush=True)
     if not execute:
         return
     marker.parent.mkdir(parents=True)
@@ -318,6 +338,20 @@ end;
         current()
     finally:
         uninstall()
+    if normal:
+        # A .30-like task that defaults on, deliberately deselected on this test AppId.
+        try:
+            subprocess.run([normal, *common, '/COMPONENTS=vst3', '/TASKS='], check=True, timeout=60)
+            a = run('normal-optout')
+            assert 'Standalone app    Skipped' in a and re.search(r'QA tasks *$', a, re.MULTILINE)
+            assert binary.exists() and bridge.exists() and not standalone.exists()
+            a = run('normal-reenable', '/MERGETASKS=agentskill')
+            assert re.search(r'QA tasks agentskill *$', a, re.MULTILINE)
+            a = run('normal-disable', '/MERGETASKS=!agentskill')
+            assert re.search(r'QA tasks *$', a, re.MULTILINE)
+            print('PASS default-on task, inherited opt-out and explicit merge', flush=True)
+        finally:
+            uninstall()
     if optional:
         try:
             subprocess.run([optional, *common, '/COMPONENTS=vst3', '/TASKS='], check=True, timeout=60)
