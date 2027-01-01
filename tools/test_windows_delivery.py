@@ -60,6 +60,32 @@ class Packaging(unittest.TestCase):
         with self.assertRaises(ValueError):
             delivery.stage_check(self.root, {}, env)
 
+    def test_bridge_notice_rejects_unknown_input(self):
+        for files in ({}, {'Windows-BRIDGE.md': b'changed'}):
+            with patch.object(delivery, 'supplement', return_value=files):
+                with self.assertRaisesRegex(ValueError, 'Unexpected Windows Bridge notice'):
+                    delivery.distribution_supplement('fixture')
+        path = self.root / 'wrong.zip'
+        path.write_bytes(b'not the pinned archive')
+        with self.assertRaisesRegex(ValueError, 'Unexpected Windows licence ZIP'):
+            delivery.distribution_supplement(path)
+
+    @unittest.skipUnless(os.getenv('ERRA_WINDOWS_LICENCES'), 'Windows supplement required')
+    def test_bridge_notice_only(self):
+        path = os.environ['ERRA_WINDOWS_LICENCES']
+        raw = delivery.supplement(path)
+        with redirect_stderr(io.StringIO()):
+            actual = delivery.check_inputs({'ERRA_WINDOWS_LICENCES': path})
+        name = 'Windows-BRIDGE.md'
+        self.assertEqual(set(raw), set(actual))
+        self.assertEqual([k for k in raw if raw[k] != actual[k]], [name])
+        self.assertIn(b'VST3-only installations', actual[name])
+        self.assertIn(b'personal Skill is optional', actual[name])
+        self.assertIn(b'FX installer and FX ZIP do not include', actual[name])
+        tail = b' The frozen console'
+        self.assertIn(tail, raw[name])
+        self.assertTrue(actual[name].endswith(raw[name][raw[name].index(tail):]))
+
     def test_source_receipt(self):
         env = {'ERRA_PUBLIC_WINDOWS': '1', 'ERRA_SOURCE_URL': delivery.REPO,
                'ERRA_COMPILER_SOURCE_URL': delivery.REPO + '/releases/download/test/' + delivery.COMPILER}

@@ -72,6 +72,22 @@ def supplement(path):
         return {n.split('/')[1]: z.read(n) for n in names}
 
 
+def distribution_supplement(path):
+    """Verify the original archive first. Only our packaging note differs on disk."""
+    files = supplement(path)
+    name = 'Windows-BRIDGE.md'
+    old = ('# Windows x64 · optional ErraSynth Agent Bridge\n\n'
+           'The instrument can include the Bridge. FX does not need the Bridge.').encode()
+    new = ('# Windows x64 · ErraSynth Agent Bridge\n\n'
+           'The Windows instrument installer installs or updates the Bridge even for '
+           'VST3-only installations. Registering the personal Skill is optional. '
+           'The instrument ZIP includes the Bridge under Standalone/AgentBridge/. '
+           'The FX installer and FX ZIP do not include the Bridge.').encode()
+    require(files.get(name, b'').startswith(old), 'Unexpected Windows Bridge notice')
+    files[name] = new + files[name][len(old):]
+    return files
+
+
 def check_inputs(env):
     mode = env.get('ERRA_PUBLIC_WINDOWS', '0')
     require(mode in ('0', '1'), 'Set ERRA_PUBLIC_WINDOWS to 0 or 1')
@@ -80,7 +96,7 @@ def check_inputs(env):
     if kit:
         require(not env.get('ERRA_MODULE_KIT_NPM_CACHE'), 'Choose offline kit OR npm cache')
         kit_files(Path(kit), source_input=True)
-    extra = supplement(archive) if archive else {}
+    extra = distribution_supplement(archive) if archive else {}
     portable = env.get('ERRA_PORTABLE_SOURCE')
     if portable:
         require(extra, 'SDK notices require the Windows supplement')
