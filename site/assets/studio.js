@@ -7,22 +7,72 @@ const meta = document.querySelector('meta[name="description"]')
 const desc = meta.dataset.enContent ?? meta.content
 for (const el of texts) el.dataset.en ??= el.textContent
 for (const img of alts) img.dataset.enAlt ??= img.alt
-const channel = document.getElementById('channel')
-const downloadLinks = document.querySelectorAll('[data-href-zh]')
-let preferredChannel
-try { preferredChannel = localStorage.getItem('errasynth.channel') } catch {}
-function setChannel(value) {
-  channel.value = value
-  for (const link of downloadLinks) {
-    link.href = value === 'mirror' ? link.dataset.hrefZh : link.dataset.hrefEn
+// The official URL always remains usable, including before the lookup and without JS.
+// A user's explicit choice wins over network location and display language.
+function setupDownloads() {
+  const picker = document.getElementById('channel')
+  const library = document.getElementById('sessions-channel')
+  const prefix = picker.dataset.mirror
+  if (!prefix || !library) return
+  const selectors = [picker, library]
+  const labels = {zh: ['自动 · GitHub 直连', '自动 · 第三方中转'], en: ['Auto · GitHub', 'Auto · Third-party mirror']}
+  const key = 'errasynth.channel'
+  const releases = /^https:\/\/github\.com\/Erraticer\/errasynth\/releases\/download\/v\d+\.\d+\.\d+(?:-(?:linux-pilot|macos-beta)\.\d+)?\/[\w.-]+\.(?:exe|zip|tar\.gz)$/
+  // Keep the checksum source, documentation, history and app update URLs independent.
+  const links = [...document.querySelectorAll('#download a[href], #sessions-download')]
+    .filter(a => !a.hasAttribute('data-official') && releases.test(a.href))
+    .map(a => [a, a.href])
+  let choice = 'auto'
+  try {
+    const saved = localStorage.getItem(key)
+    if (saved === 'github' || saved === 'mirror') choice = saved
+  } catch {}
+  let localMirror = false
+  let lookup
+  function apply() {
+    const useMirror = choice === 'mirror' || (choice === 'auto' && localMirror)
+    for (const [link, direct] of links) link.href = useMirror ? prefix + direct : direct
+    for (const select of selectors) {
+      select.value = choice
+      const auto = select.options[0]
+      auto.dataset.zh = labels.zh[+localMirror]
+      auto.dataset.en = labels.en[+localMirror]
+      auto.textContent = auto.dataset[root.lang === 'zh-Hans' ? 'zh' : 'en']
+    }
   }
+  async function locate() {
+    if (location.origin !== 'https://errasynth.pages.dev' || !window.AbortController) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 1500)
+    try {
+      // Only read the country code from this site's own edge. Never persist the response.
+      const res = await fetch('/cdn-cgi/trace', {mode:'same-origin', credentials:'omit',
+        referrerPolicy:'no-referrer', cache:'no-store', redirect:'error', signal:controller.signal})
+      if (!res.ok || !/^text\/plain\b/i.test(res.headers.get('content-type') || '')) return
+      const matches = (await res.text()).match(/^loc=[^\r\n]*\r?$/gm)
+      localMirror = matches?.length === 1 && matches[0].trim() === 'loc=CN'
+      if (choice === 'auto') apply()
+    } catch {
+      // GitHub is already selected. No delay, extra IP lookup service or automatic retry.
+    } finally { clearTimeout(timer) }
+  }
+  function refresh() {
+    apply()
+    if (choice === 'auto' && !lookup) lookup = locate()
+  }
+  for (const select of selectors) {
+    select.parentElement.hidden = false
+    select.onchange = () => {
+      choice = select.value
+      try {
+        if (choice === 'auto') localStorage.removeItem(key)
+        else localStorage.setItem(key, choice)
+      } catch {}
+      refresh()
+    }
+  }
+  refresh()
 }
-channel.onchange = () => {
-  preferredChannel = channel.value
-  setChannel(preferredChannel)
-  try { localStorage.setItem('errasynth.channel', preferredChannel) } catch {}
-}
-channel.parentElement.hidden = false
 function translate(lang) {
   const zh = lang === 'zh'
   document.getElementById('guide-link').href = zh ? '/zh/guide/' : '/guide/'
@@ -33,7 +83,6 @@ function translate(lang) {
   meta.content = zh ? meta.dataset.zhContent : desc
   for (const el of texts) el.textContent = el.dataset[lang]
   for (const img of alts) img.alt = img.dataset[lang + 'Alt']
-  setChannel(['github', 'mirror'].includes(preferredChannel) ? preferredChannel : (zh ? 'mirror' : 'github'))
   for (const btn of langs) btn.setAttribute('aria-pressed', btn.dataset.lang === lang)
 }
 let language
@@ -49,6 +98,7 @@ if (fromPage?.origin === location.origin && performance.getEntriesByType('naviga
 const chineseHome = location.pathname === '/zh/' || location.pathname === '/zh'
 if (chineseHome) language = 'zh'
 translate(language)
+setupDownloads()
 for (const btn of langs) btn.onclick = () => {
   translate(btn.dataset.lang)
   if (address) address.hidden = true
@@ -146,30 +196,55 @@ try {
   const saved = localStorage.getItem('errasynth.platform')
   if (downloads.some(panel => panel.id === saved)) preference = saved
 } catch {}
-function selectPlatform(name) {
+// One release-notes link next to the platform switch. With scripts disabled
+// each pair stays inside its own section, beside the corresponding packages.
+const headingBar = document.querySelector('.download-title')
+const histories = downloads.map(panel => panel.querySelector('.platform-notes'))
+headingBar.append(...histories)
+const mac = document.getElementById('macos')
+const chips = [...mac.querySelectorAll('.chip-links a')]
+const builds = chips.map(a => document.getElementById(a.getAttribute('aria-controls')))
+const available = id => builds.some(el => el.id === id && !el.querySelector('.unavailable'))
+let preferredCPU = 'macos-arm64'
+try {
+  const saved = localStorage.getItem('errasynth.cpu')
+  if (available(saved)) preferredCPU = saved
+} catch {}
+let selectedCPU = preferredCPU
+function selectCPU(id) {
+  selectedCPU = id
+  mac.dataset.chip = id
+  for (const [i, build] of builds.entries()) {
+    build.hidden = build.id !== id
+    if (build.hidden) chips[i].removeAttribute('aria-current')
+    else chips[i].setAttribute('aria-current', 'true')
+  }
+}
+function selectPlatform(name, cpu = selectedCPU) {
   choices.forEach((choice, i) => {
     const selected = downloads[i].id === name
     choice.setAttribute('aria-selected', selected)
     choice.tabIndex = selected ? 0 : -1
-    downloads[i].hidden = !selected
+    downloads[i].hidden = histories[i].hidden = !selected
   })
   platform.value = name
-  // Linux only has an instrument. Identify the Windows FX link before a click.
-  fxLabel.hidden = name !== 'linux'
-  fxLink.href = name === 'linux' ? '#windows' : '#download'
+  selectCPU(cpu)
+  // FX is a separate Windows package and ships with each verified Mac instrument.
+  const macFX = name === 'macos' && available(cpu)
+  fxLabel.hidden = name === 'windows' || macFX
+  fxLink.href = macFX ? '#' + cpu : '#windows-fx'
 }
 selectPlatform(preference)
 platform.parentElement.hidden = false
 function rememberPlatform(name) {
   preference = name
-  selectPlatform(name)
+  selectPlatform(name, preferredCPU)
   try { localStorage.setItem('errasynth.platform', preference) } catch {}
 }
 for (const choice of choices) {
   choice.onclick = e => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
     rememberPlatform(choice.hash.slice(1))
-    // Repeating an anchor skips hashchange and otherwise scrolls past the picker.
     if (choice.hash === location.hash) {
       e.preventDefault()
       reveal()
@@ -179,6 +254,45 @@ for (const choice of choices) {
 platform.onchange = () => {
   rememberPlatform(platform.value)
   history.replaceState(null, '', '#' + preference)
+  orderPackages()
+}
+for (const a of chips) {
+  a.onclick = e => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+    const id = a.hash.slice(1)
+    if (available(id)) {
+      preferredCPU = id
+      try { localStorage.setItem('errasynth.cpu', id) } catch {}
+    }
+    if (a.hash === location.hash) {
+      e.preventDefault()
+      reveal()
+    }
+  }
+}
+// On narrow screens, put the requested Windows package first, in DOM and tab
+// order. Both cards then share the same visible version and channel controls.
+const stacked = matchMedia('(max-width:820px)')
+const synthCard = document.getElementById('windows-synth')
+const fxCard = document.getElementById('windows-fx')
+function orderPackages() {
+  const first = stacked.matches && ['#windows-fx', '#fx-download'].includes(location.hash) ? fxCard : synthCard
+  if (first.previousElementSibling) first.parentElement.prepend(first)
+}
+stacked.addEventListener('change', orderPackages)
+function landOn(owner, target) {
+  // Keep the switch and the warning in view if possible. On short screens
+  // bring the chosen package into view without dropping the user on its sibling.
+  const fx = target.closest('#windows-fx')
+  const card = fx || (owner === mac ? document.getElementById(selectedCPU) : owner)
+  const action = card.querySelector('.primary,.unavailable')
+  const heading = document.getElementById('download')
+  if (!action) return heading.scrollIntoView()
+  const limit = action.getBoundingClientRect().bottom - innerHeight + 12
+  const candidates = [heading, owner, card, card.querySelector('article,.mac-card,.native-card')]
+  const first = candidates.find(el => el && el.getBoundingClientRect().top >= limit)
+  if (first) first.scrollIntoView()
+  else action.scrollIntoView({block:'end'})
 }
 function reveal() {
   const target = document.getElementById(location.hash.slice(1))
@@ -187,19 +301,24 @@ function reveal() {
     return
   }
   const owner = downloads.find(panel => panel.contains(target))
-  // Generic anchors such as #download keep the active deep-linked panel.
-  if (owner) selectPlatform(owner.id)
-  const detail = target?.closest('details')
+  if (!owner) return
+  if (owner.id === 'windows' && (target === owner || target.closest('#windows-fx'))) orderPackages()
+  const build = builds.find(el => el.contains(target))
+  // An explicit architecture always wins over the visitor's saved preference.
+  selectPlatform(owner.id, build ? build.id : owner === mac ? preferredCPU : selectedCPU)
+  const detail = target.closest('details')
   if (detail) detail.open = true
-  if (owner && (target === owner || ['mac-beta', 'mac-download', 'linux-pilot', 'linux-download'].includes(target.id))) {
-    document.getElementById('download').scrollIntoView()
-  } else if (owner) {
-    target.scrollIntoView()
-  }
+  const entry = target === owner || target === build || [
+    'windows-fx', 'fx-download', 'mac-beta', 'mac-download', 'intel-download',
+    'linux-x86_64', 'linux-pilot', 'linux-download'
+  ].includes(target.id)
+  if (entry) landOn(owner, target)
+  else target.scrollIntoView()
 }
 window.addEventListener('hashchange', reveal)
 window.addEventListener('pageshow', reveal)
 reveal()
+
 // A shared link opens the same library regardless of platform or download channel.
 const share = document.getElementById('sessions-share')
 const address = document.getElementById('sessions-address')

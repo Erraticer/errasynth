@@ -12,12 +12,12 @@
 <meta property="og:title" content="ErraSynth · 开源波表合成器">
 <meta property="og:description" content="三个波表振荡器，十种效果器。Windows、macOS 和 Linux 共用 1,616 个免费原厂预设。">
 <meta property="og:url" content="https://errasynth.pages.dev/">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.29-dc44730-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.30-f6e6496-r1">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=library28">
-<script defer src="assets/studio.js?v=library28"></script>
+<link rel="stylesheet" href="assets/studio.css?v=routes30">
+<script defer src="assets/studio.js?v=routes30"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
 <script defer src="assets/solo/catalog.js?v=e16754be73f1-cd1892e13ea8"></script>
 <script defer src="assets/solo/solo.js?v=sessions4"></script>
@@ -48,18 +48,21 @@
     <div class="intro">
       <div class="eyebrow"><i></i><span data-zh="免费开源 · 波表合成器">Free &amp; open-source synth</span></div>
       <h1>ErraSynth</h1>
-      <p data-zh="三个波表振荡器，十种效果器。另有 1,616 个原厂预设可免费下载。">Three wavetable oscillators and ten effects. Download 1,616 factory presets for free.</p>
+      <p class="hero-summary">
+        <span data-zh="三个波表振荡器，十种效果器。">Three wavetable oscillators, ten effects.</span>
+        <span data-zh="另有 1,616 个原厂预设可免费下载。">Download 1,616 factory presets for free.</span>
+      </p>
       <div class="actions"><a class="primary" href="#download" data-zh="免费下载">Free download</a>
       <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听">Listen</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
-        <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v0.4.29</a>
+        <a href="#windows" id="tab-windows" aria-controls="windows">Windows x64 · v0.4.30</a>
         <a class="mac-link" href="#macos" id="tab-macos" aria-controls="macos" data-zh="macOS 实验版">macOS beta</a>
         <a class="linux-link" href="#linux" id="tab-linux" aria-controls="linux" data-zh="Linux 实验版">Linux pilot</a>
       </div>
     </div>
     <figure>
       <button class="zoom"><img fetchpriority="high" src="assets/notes/v0.4.25/osc.png" width="2120" height="1402" alt="Three active oscillators" data-zh-alt="三个振荡器均已开启"></button>
-      <figcaption data-zh="ErraSynth · 0.4.29">ErraSynth · 0.4.29</figcaption>
+      <figcaption data-zh="ErraSynth · 0.4.30">ErraSynth · 0.4.30</figcaption>
     </figure>
   </div>
 </section>
@@ -215,13 +218,21 @@
       <p id="sessions-note" data-zh="已有完整音色库无需重下。macOS 和 Linux 尚未完成整库真机试听。">Already have the full set? Skip this download. We haven’t tested every preset on macOS or Linux.</p>
     </div>
     <div class="bank-actions">
-      <a id="sessions-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth-Sessions-1616-v0.4.29.zip" aria-describedby="sessions-title sessions-note">
+      <div class="channel" hidden>
+        <label for="sessions-channel" data-zh="下载慢可换下载源">Slow download? Switch source</label>
+        <select id="sessions-channel">
+          <option value="auto" data-zh="自动 · GitHub 直连">Auto · GitHub</option>
+          <option value="github" data-zh="GitHub 直连">GitHub</option>
+          <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
+        </select>
+      </div>
+      <a id="sessions-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth-Sessions-1616-v0.4.30.zip" aria-describedby="sessions-title sessions-note">
         <span data-zh="下载音色库">Download presets</span><span>ZIP · 150.5 MiB</span>
       </a>
       <div class="bank-tools">
         <a class="localized" lang="zh-Hans" href="/zh/guide/#sessions">导入说明</a>
         <a class="localized" lang="en" href="/guide/#sessions">Import guide</a>
-        <a id="sessions-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Sessions.txt" data-zh="SHA-256 校验表">SHA-256 sums</a>
+        <a id="sessions-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Sessions.txt" data-zh="SHA-256 校验表">SHA-256 sums</a>
         <button id="sessions-share" type="button" hidden aria-live="polite" data-zh="复制链接">Copy link</button>
       </div>
       <output id="sessions-address" hidden></output>
@@ -319,10 +330,10 @@
     <div><div class="eyebrow"><i></i><span data-zh="独立效果器">Standalone effect</span></div>
       <h2>ErraSynth FX</h2>
       <p data-zh="把合成器的十种效果和模块机架，用在你的吉他、人声或鼓组上。">Bring the synth’s ten effects and module rack to your guitars, vocals and drums.</p>
-      <a class="more" href="#download"><span data-zh="下载效果器 ↓">Download FX ↓</span><span id="fx-platform" hidden> · Windows x64</span></a>
+      <a class="more" href="#windows-fx"><span data-zh="下载效果器">Download FX</span><span id="fx-platform" hidden> · Windows x64</span></a>
     </div>
     <figure><button class="zoom"><img src="assets/notes/v0.4.25/fx-product.png" width="2120" height="1250" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
-      <figcaption data-zh="ErraSynth FX · 0.4.29">ErraSynth FX · 0.4.29</figcaption>
+      <figcaption data-zh="ErraSynth FX · 0.4.30">ErraSynth FX · 0.4.30</figcaption>
     </figure>
   </div>
 </section>
@@ -330,79 +341,79 @@
   <div class="heading">
     <div class="download-title">
       <h2 data-zh="免费下载">Free download</h2>
-      <a class="localized" lang="en" href="/changelog/">Release notes →</a>
-      <a class="localized" lang="zh-Hans" href="/zh/changelog/">更新日志 →</a>
     </div>
-    <div class="platform" hidden>
-      <label for="platform" data-zh="选择平台">Platform</label>
-      <select id="platform" aria-controls="windows macos linux">
-        <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
-        <option value="macos" data-zh="macOS · Apple Silicon 实验版">macOS · Apple Silicon Beta</option>
-        <option value="linux" data-zh="Linux · Ubuntu 24.04 实验版">Linux · Ubuntu 24.04 Pilot</option>
-      </select>
-    </div>
-  </div>
-  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a> · <a href="#linux">Linux · Ubuntu 24.04 Pilot</a> · <a href="#sessions">Sessions</a></p></noscript>
-  <section id="windows" aria-labelledby="win-version">
-    <div class="win-tools">
-      <span class="eyebrow" id="win-version">v0.4.29 · Windows x64</span>
+    <div class="download-options">
+      <div class="platform" hidden>
+        <label for="platform" data-zh="选择平台">Platform</label>
+        <select id="platform" aria-controls="windows macos linux">
+          <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
+          <option value="macos" data-zh="macOS · 实验版">macOS · Beta</option>
+          <option value="linux" data-zh="Linux · Ubuntu 24.04 实验版">Linux · Ubuntu 24.04 Pilot</option>
+        </select>
+      </div>
       <div class="channel" hidden>
-        <label for="channel" data-zh="下载渠道">Download from</label>
-        <select id="channel">
+        <label for="channel" data-zh="下载慢可换下载源">Slow download? Switch source</label>
+        <select id="channel" data-mirror="https://hk.gh-proxy.com/">
+          <option value="auto" data-zh="自动 · GitHub 直连">Auto · GitHub</option>
           <option value="github" data-zh="GitHub 直连">GitHub</option>
           <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
         </select>
       </div>
     </div>
-    <div class="safety" id="windows-formats">
-      <span data-zh="独立版和 VST3，不含 VST2。旧工程不会自动转换，请保留原插件。">Standalone and VST3 only. Keep your VST2 plug-ins for older projects. They won’t convert automatically.</span>
+  </div>
+  <noscript><p><a href="#windows">Windows</a> · <a href="#windows-fx">FX</a> · <a href="#macos">macOS</a> · <a href="#linux">Linux</a> · <a href="#sessions">Sessions</a></p></noscript>
+  <section id="windows" aria-labelledby="win-version">
+    <div class="win-tools">
+      <span class="eyebrow" id="win-version">v0.4.30 · Windows x64</span>
     </div>
-    <div class="safety" id="windows-presets">
-      <span data-zh="乐器安装器默认勾选 Sessions，可取消。乐器 ZIP 已含音色库。FX 不含音色库。">Sessions is optional in the synth installer and included in the synth ZIP. FX omits the library.</span>
-      <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a>
-      <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
+    <div class="win-shortcuts">
+      <span data-zh="独立版和 VST3 · 不含 VST2 · 未签名">Standalone and VST3 only · Unsigned</span>
+      <a href="#upgrade" data-zh="升级说明">Upgrading</a>
+      <a href="#control" data-zh="连接外部 Agent">Connect an Agent</a>
+      <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#windows">Windows 更新日志</a><a class="localized" lang="en" href="/changelog/#windows">Windows release notes</a></span>
     </div>
     <div class="packages">
-      <article>
+      <article id="windows-synth" aria-labelledby="synth-product-title">
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
         <h3 id="synth-product-title">ErraSynth</h3>
-        <p data-zh="波表合成器，含 Agent Bridge 1.15.1">Wavetable synth with Agent Bridge 1.15.1</p>
-        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Setup_v0.4.29_dc44730.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Setup_v0.4.29_dc44730.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Setup_v0.4.29_dc44730.exe" data-zh="合成器安装包 · 88.3 MB ↓">Synth installer · 88.3 MB ↓</a>
+        <p data-zh="波表合成器，含 Agent Bridge 1.15.2">Wavetable synth with Agent Bridge 1.15.2</p>
+        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Setup_v0.4.30_f6e6496.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Setup_v0.4.30_f6e6496.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Setup_v0.4.30_f6e6496.exe" data-zh="合成器安装包 · 88.4 MB ↓">Synth installer · 88.4 MB ↓</a>
 <details class="zip-package" id="synth-zip">
           <summary aria-labelledby="synth-product-title synth-zip-label synth-zip-size">
             <span id="synth-zip-label" data-zh="免安装 ZIP">No-install ZIP</span>
             <span id="synth-zip-size" class="zip-size">216.9 MB</span>
           </summary>
           <div class="zip-guide">
-            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <p data-zh="退出宿主和独立版，完整解压到新目录。插件不要和安装版混用。">Quit your DAW and standalone apps. Extract the whole ZIP to a new folder. Avoid duplicate plug-ins from the installer.</p>
             <dl>
               <dt data-zh="独立版">Standalone</dt>
               <dd><span data-zh="运行">Run</span> <code>Standalone\ErraSynth.exe</code></dd>
               <dt>VST3</dt>
               <dd data-zh="将 VST3\ErraSynth.vst3 整个文件夹复制到宿主的插件目录并重新扫描。写入系统目录可能需要管理员权限。">Copy the entire VST3\ErraSynth.vst3 folder to your DAW’s plug-in folder and rescan. System folders may need admin rights.</dd>
             </dl>
-            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。Agent Bridge 需手动配置。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Set up Agent Bridge manually.</p>
+            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。外接助手时请保留 Standalone 下的 AgentBridge 文件夹，单用 VST3 也需要它。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Keep Standalone/AgentBridge for external control, even with VST3 only.</p>
             <p data-zh="程序未签名。设置和素材仍保存在用户目录。">Unsigned. Settings and content are saved in your user folder.</p>
             <div class="zip-links">
-              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Windows_x64_v0.4.29_dc44730.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Windows_x64_v0.4.29_dc44730.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_Windows_x64_v0.4.29_dc44730.zip" data-zh="下载合成器 ZIP ↓">Download Synth ZIP ↓</a>
-              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
+              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Windows_x64_v0.4.30_f6e6496.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Windows_x64_v0.4.30_f6e6496.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Windows_x64_v0.4.30_f6e6496.zip" data-zh="下载合成器 ZIP ↓">Download Synth ZIP ↓</a>
+              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
             </div>
-            <div class="zip-hash">SHA-256 <code>16c4150fa8f6fabd6993b8d9d02da3fb31ff959ec7a22cca52c249ff6d3c3ebd</code></div>
+            <div class="zip-hash">SHA-256 <code>a8c66d7fa694930247e6dc02e26f9d4824614c6ddb8c5c33269c9a716538ee47</code></div>
           </div>
         </details>
       </article>
-      <article id="fx-download">
+      <article id="windows-fx" aria-labelledby="fx-product-title">
+        <span id="fx-download"></span>
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
         <h3 id="fx-product-title">ErraSynth FX</h3>
-        <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
-        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Setup_v0.4.29_dc44730.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Setup_v0.4.29_dc44730.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Setup_v0.4.29_dc44730.exe" data-zh="效果器安装包 · 24.5 MB ↓">FX installer · 24.5 MB ↓</a>
+        <p data-zh="音轨效果器，不含 Bridge 或音色库">Effects processor without Bridge or presets</p>
+        <a class="primary" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Setup_v0.4.30_f6e6496.exe" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Setup_v0.4.30_f6e6496.exe" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Setup_v0.4.30_f6e6496.exe" data-zh="效果器安装包 · 24.5 MB ↓">FX installer · 24.5 MB ↓</a>
 <details class="zip-package" id="fx-zip">
           <summary aria-labelledby="fx-product-title fx-zip-label fx-zip-size">
             <span id="fx-zip-label" data-zh="免安装 ZIP">No-install ZIP</span>
             <span id="fx-zip-size" class="zip-size">31.3 MB</span>
           </summary>
           <div class="zip-guide">
-            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <p data-zh="退出宿主和独立版，完整解压到新目录。插件不要和安装版混用。">Quit your DAW and standalone apps. Extract the whole ZIP to a new folder. Avoid duplicate plug-ins from the installer.</p>
             <dl>
               <dt data-zh="独立版">Standalone</dt>
               <dd><span data-zh="运行">Run</span> <code>Standalone\ErraSynth FX.exe</code></dd>
@@ -412,135 +423,197 @@
             <p data-zh="使用时需接入音频源。FX 不含音色库和 Agent Bridge。">Connect an audio source. FX omits the preset library and Agent Bridge.</p>
             <p data-zh="程序未签名。设置和素材仍保存在用户目录。">Unsigned. Settings and content are saved in your user folder.</p>
             <div class="zip-links">
-              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Windows_x64_v0.4.29_dc44730.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Windows_x64_v0.4.29_dc44730.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth_FX_Windows_x64_v0.4.29_dc44730.zip" data-zh="下载效果器 ZIP ↓">Download FX ZIP ↓</a>
-              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
+              <a class="zip-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip" data-zh="下载效果器 ZIP ↓">Download FX ZIP ↓</a>
+              <a class="zip-checks" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Windows-ZIP.txt" data-zh="校验表 ↗">Checksums ↗</a>
             </div>
-            <div class="zip-hash">SHA-256 <code>5d1d92d21d58af91fd4536112c6de163e7c2f06f19529e93ab51d5d4f7c2cead</code></div>
+            <div class="zip-hash">SHA-256 <code>4b4e70bd4eab3e0bd1dcdc20f59ffb61839903bd8411b0977aa224e17957e664</code></div>
           </div>
         </details>
       </article>
     </div>
-    <div class="safety">
-      <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
-      <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/SHA256SUMS.txt">SHA256SUMS.txt</a>
-      <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.29" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
-      <span id="windows-start" data-zh="在自己的 Windows 桌面双击安装器，按系统提示授权。无需右键选择「以管理员身份运行」。">Double-click the installer from your usual Windows desktop and approve elevation when prompted. No need to select “Run as administrator”.</span>
+    <div class="safety" id="windows-presets">
+      <span data-zh="首次安装乐器默认勾选 Sessions，可取消。升级时请核对选择。乐器 ZIP 已含音色库。">Sessions is preselected on a fresh synth install. Check your choice when upgrading. The synth ZIP already includes it.</span>
+      <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a>
+      <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
     </div>
+    <div class="safety" id="win-checks">
+      <span data-zh="安装前核对文件">Verify before installing</span>
+      <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS.txt">SHA256SUMS.txt</a>
+      <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.30" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
+    </div>
+    <details id="upgrade"><summary data-zh="升级与旧工程">Upgrades and older projects</summary>
+      <p data-zh="保存工程，备份音色。退出宿主、独立版、Bridge 和 Draft。沿用原安装范围和目录，无需先卸载。">Save your projects and back up your presets. Quit your DAW, standalone apps, Bridge and Draft. Keep the original install scope and folder. No need to uninstall first.</p>
+      <p id="windows-start" data-zh="在自己的 Windows 桌面双击安装器，按系统提示授权。无需右键选择「以管理员身份运行」。安装器未签名，Windows 可能提示无法验证发布者。">Double-click the installer from your usual Windows desktop and approve elevation when prompted. No need to select “Run as administrator”. These installers are unsigned and Windows may show an unknown publisher warning.</p>
+      <p id="windows-formats" data-zh="不含 VST2，旧工程不会自动转换。保留原来的 VST2 和用户音色。同一款插件只用一种安装方式，别让宿主同时扫描安装版和 ZIP 版。">VST2 projects won’t convert automatically. Keep your old VST2 plug-ins and personal presets. Use one install method per plug-in so your DAW doesn’t scan both the installed and ZIP copies.</p>
+      <p data-zh="ZIP 请完整解压到新目录。替换整个 .vst3 插件包，重新扫描，再用工程副本试开。">Extract a ZIP to a new folder. Replace the whole .vst3 bundle and rescan. Test with a copy of your project.</p>
+    </details>
+    <details id="control"><summary data-zh="连接外部 Agent">Connect an external Agent</summary>
+      <p data-zh="乐器必装 Agent Bridge 1.15.2，只选 VST3 也一样。个人 Skill 注册可取消。FX 不含 Bridge，可复用乐器的版本。">The synth installer always installs Agent Bridge 1.15.2, even for VST3-only installs. Per-user Skill registration is optional. FX can reuse the synth’s Bridge.</p>
+      <p data-zh="在乐器的 AI → EXTERNAL AGENT 点 CHECK &amp; COPY（检查并复制），通过后把提示粘贴给助手。也可直接用 COPY PROMPT。本地 MCP 客户端用 COPY MCP CONFIG。">In AI → EXTERNAL AGENT, choose CHECK &amp; COPY. Paste the prompt into your assistant after the check succeeds. Use COPY PROMPT to skip the check. For local MCP clients, use COPY MCP CONFIG.</p>
+      <p data-zh="助手和乐器要在同一台电脑、同一用户账户下运行。本机检查通过后，仍需在助手里确认实例。">Run the assistant and instrument on the same computer under the same user account. After the local check, confirm the target instance in the assistant.</p>
+      <div class="sources"><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-windows">接入步骤与排查</a><a class="localized" lang="en" href="/guide/#agent-windows">Setup and troubleshooting</a><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30/docs/AGENT_QUICKSTART_ZH.md" data-zh="Bridge 文档">Bridge docs (中文)</a></div>
+    </details>
     <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
       <p>Windows 10 / 11 x64 · Standalone / VST3</p>
       <ol>
-        <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
-        <li><p data-zh="先核对下方的 SHA-256。升级前保存工程，关闭宿主、独立版、Bridge 和 Draft。尽量沿用原安装范围和目录，无需先卸载。">Check the SHA-256 below. Before upgrading, save your work and close your DAW, standalone apps, Bridge and Draft. Keep the same install scope and folder if possible. No need to uninstall first.</p></li>
-        <li><p data-zh="乐器安装器自带 Agent Bridge，只装 VST3 也一样。个人 Skill 注册可取消。升级后请在宿主中重新扫描 VST3。">The instrument installer includes Agent Bridge even for VST3-only installs. Per-user skill registration is optional. Rescan VST3 plug-ins in your DAW after upgrading.</p></li>
+        <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。">Play notes with ErraSynth or process a track with ErraSynth FX.</p></li>
+        <li><p data-zh="安装后请在宿主中重新扫描 VST3。">Rescan VST3 plug-ins in your DAW after installation.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
         <li id="first-demo"><p data-zh="在 PRESETS 按住带 DEMO 的音色约 350 毫秒试听，松手停止。点 DEMO 可以边听边切页，弹下琴键即可接管。">In PRESETS, hold a sound with a DEMO for about 350 ms to listen. Release to stop. Click DEMO to listen across pages, or play a note to take over.</p></li>
       </ol>
-      <p id="sessions-import"><span data-zh="若已勾选 Sessions 但导入未完成，请用目标账户以普通权限运行安装目录下的">If the selected Sessions library did not import, sign in as the intended user and run this file without elevation from the install folder</span> <samp>Sessions\AddSessions.exe</samp></p>
-      <p><a href="https://github.com/Erraticer/errasynth/blob/v0.4.29/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
+      <p id="sessions-import"><span data-zh="乐器安装时已勾选 Sessions，换用其他管理员账户授权后仍缺音色？请用目标账户以普通权限运行安装目录下的">If you selected Sessions in the synth installer but presets are missing after another administrator approved the install, run this file in the install folder as the intended user without elevation</span> <samp>Sessions\AddSessions.exe</samp></p>
       <strong>SHA-256</strong>
-      <p>ErraSynth_Setup_v0.4.29_dc44730.exe<br><code>4fc70399c8467f38a1681726823ea1fd5eda866d5fd178f749039694ceaee5f2</code></p>
-      <p>ErraSynth_FX_Setup_v0.4.29_dc44730.exe<br><code>af331307186985f7d92e13b4a7cac11f8c5255866ed65602a06818585f110176</code></p>
+      <p>ErraSynth_Setup_v0.4.30_f6e6496.exe<br><code>8fd51495cdeb7347d12925ac254b5e6a51c978a696071e3af4ad0944ba10f7e2</code></p>
+      <p>ErraSynth_FX_Setup_v0.4.30_f6e6496.exe<br><code>5a9c56e6f3ab39f1d49e5eed14dff24f302c6dc4a0a42d388a7dfc3509328f10</code></p>
     </details>
     <details id="windows-faq"><summary data-zh="常见问题 · 旧工程与试听">FAQ · Older projects and demos</summary>
-      <strong data-zh="旧工程找不到 VST2 怎么办？">Why is VST2 missing from my project?</strong>
-      <p data-zh="本版只安装独立版和 VST3。请保留工程原来使用的 VST2，先备份工程。若要改用 VST3，请在工程副本中手动迁移并核对音色和自动化。">This release installs only the standalone app and VST3. Keep the VST2 version the project used and make a backup. To switch to VST3, migrate manually in a copy and check the sound and automation.</p>
+      <p><a href="#upgrade" data-zh="旧工程依赖 VST2？查看升级说明">Need VST2 for an older project? See upgrade instructions.</a></p>
       <strong data-zh="没有 DEMO 乐句，怎么试听？">How can I play a preset without a demo?</strong>
       <p data-zh="在 OSC 页按住屏幕琴键即可。选装 Sessions 后，可在 PRESETS 里挑选带 MIDI 的音色。">Hold an on-screen key in OSC. If you installed Sessions, choose a sound with embedded MIDI in PRESETS to play an example.</p>
     </details>
-    <details id="release-notes"><summary data-zh="版本更新 · 0.4.29">Release notes · 0.4.29</summary>
-      <p data-zh="修复 FX 切换过采样后重开工程声音可能改变的问题。SAVE 会按所选格式补全扩展名，乐器和 FX 可分别升级。">Fixed a change in FX sound after adjusting oversampling and reopening a project. SAVE adds the chosen file extension. The instrument and FX can be upgraded separately.</p>
+    <details id="release-notes"><summary data-zh="版本更新 · 0.4.30">Release notes · 0.4.30</summary>
+      <p data-zh="Windows 乐器新增「检查并复制」，可把当前实例的连接提示交给外部 Agent。更新时会打开对应的乐器或 FX 下载区。">CHECK &amp; COPY verifies the current Windows instrument instance before copying a prompt for an external Agent. Update links now open the matching synth or FX download.</p>
       <p data-zh="回退请用工程副本。0.4.26 重存会丢失 PROJECT 调制轮数据，请先在新版另存副本并导出 PROJECT MIDI。">Use a copy if you go back to 0.4.26. Saving there drops PROJECT mod-wheel data. Save a separate copy in the newer version and export PROJECT MIDI first.</p>
-      <a class="localized" lang="zh-Hans" href="/zh/changelog/#v0.4.29">更新详情与校验 →</a>
-      <a class="localized" lang="en" href="/changelog/#v0.4.29">Details and checksums →</a>
-    </details>
-    <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
-      <p data-zh="在目标实例的 AI → EXTERNAL AGENT 点 TEST CONNECTION，核对实例后再复制提示。助手需支持本机命令或本地 MCP。">In AI → EXTERNAL AGENT, use TEST CONNECTION to verify the instance before copying the prompt. Your assistant needs local command access or a local MCP connection.</p>
-      <a href="https://github.com/Erraticer/errasynth/blob/v0.4.29/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
+      <a class="localized" lang="zh-Hans" href="/zh/changelog/#v0.4.30">更新详情与校验 →</a>
+      <a class="localized" lang="en" href="/changelog/#v0.4.30">Details and checksums →</a>
     </details>
     <details id="source"><summary data-zh="源码与许可 · GPLv3">Source and licence · GPLv3</summary>
-      <p data-zh="构建 dc44730 请使用同版项目、Vital 和 ModuleKit 源码。完整 Wasmtime 源码沿用 Linux 实验版的同一份归档。">Use the matching project, Vital and ModuleKit sources for dc44730. The full Wasmtime source archive is shared with the Linux pilot.</p>
+      <p data-zh="构建 f6e6496 请使用同版项目、Vital 和 ModuleKit 源码。完整 Wasmtime 源码沿用 Linux 实验版的同一份归档。">Use the matching project, Vital and ModuleKit sources for f6e6496. The full Wasmtime source archive is shared with the Linux pilot.</p>
       <div class="sources">
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-source-0.4.29.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-source-0.4.29.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-source-0.4.29.tar.gz">errasynth-source-0.4.29.tar.gz</a>
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-vital-source-0.4.29.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-vital-source-0.4.29.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-vital-source-0.4.29.tar.gz">errasynth-vital-source-0.4.29.tar.gz</a>
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-source-0.4.30.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-source-0.4.30.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-source-0.4.30.tar.gz">errasynth-source-0.4.30.tar.gz</a>
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-vital-source-0.4.30.tar.gz" data-href-en="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-vital-source-0.4.30.tar.gz" data-href-zh="https://hk.gh-proxy.com/https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-vital-source-0.4.30.tar.gz">errasynth-vital-source-0.4.30.tar.gz</a>
       </div>
       <div class="sources" id="windows-build-sources">
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/ErraSynth-ModuleKit-Windows-source-0.4.24.zip" data-zh="ModuleKit 源码 ZIP · GitHub ↗">ModuleKit source ZIP · GitHub ↗</a>
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/wasmtime-v49.0.1-src.tar.gz" data-zh="Wasmtime 完整源码 · GitHub ↗">Full Wasmtime source · GitHub ↗</a>
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth-ModuleKit-Windows-source-0.4.24.zip" data-zh="ModuleKit 源码 ZIP">ModuleKit source ZIP</a>
+        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/wasmtime-v49.0.1-src.tar.gz" data-zh="Wasmtime 完整源码">Full Wasmtime source</a>
       </div>
-      <p>GitHub · <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-source-0.4.29.tar.gz" data-zh="项目源码">Project</a> · <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.29/errasynth-vital-source-0.4.29.tar.gz">Vital</a> · <a href="https://github.com/Erraticer/errasynth/blob/v0.4.29/NOTICE.md">NOTICE.md</a></p>
+      <p>GitHub · <a data-official href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-source-0.4.30.tar.gz" data-zh="项目源码">Project</a> · <a data-official href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30/errasynth-vital-source-0.4.30.tar.gz">Vital</a> · <a href="https://github.com/Erraticer/errasynth/blob/v0.4.30/NOTICE.md">NOTICE.md</a></p>
       <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
     </details>
   </section>
-  <section id="macos" aria-labelledby="mac-title">
-    <div id="mac-beta">
-      <div class="mac-card">
-        <div class="eyebrow"><i></i>macOS · 0.4.15 · Beta 1</div>
-        <h3 id="mac-title">ErraSynth + ErraSynth FX</h3>
-        <p data-zh="合成器和效果器均含独立版、VST3 和 AU。仅支持 Apple Silicon（M 系列），不支持 Intel Mac。">Both the synth and effects processor include standalone apps, VST3 and AU plug-ins. Apple Silicon (M series) only. Intel Macs are unsupported.</p>
-        <p class="sessions-tip"><span data-zh="可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">This beta loads Sessions presets but cannot play embedded demos. Saving drops demo MIDI and tags, so keep the originals.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
-        <div id="mac-risk">
-          <strong data-zh="下载前请注意">Before you download</strong>
-          <p data-zh="仅有临时签名，未经 Apple 公证，macOS 可能拦截。实际 DAW 兼容性尚未充分验证。请先备份，只在空白工程中试用，勿用于重要工程。">This experimental build has an ad hoc signature and is not notarized by Apple. macOS may block it. DAW compatibility has not been fully tested. Back up your work first. Use a blank project only, never an important session.</p>
-        </div>
-        <a class="primary" id="mac-download" aria-describedby="mac-risk" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/ErraSynth-0.4.15-macOS-arm64-beta.1.zip" data-zh="下载 Mac 实验版 · 102.1 MB ↓">Experimental Mac ZIP · 102.1 MB ↓</a>
-        <a class="mac-guide" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/README-macOS.md" data-zh="安装与测试说明 ↗">Setup and testing guide ↗</a>
+  <section id="macos" aria-labelledby="tab-macos">
+    <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#macos">macOS 更新日志</a><a class="localized" lang="en" href="/changelog/#macos">macOS release notes</a></span>
+    <div class="chip-choice">
+      <div class="chip-links">
+        <a href="#macos-arm64" aria-controls="macos-arm64">Apple Silicon</a>
+        <a href="#macos-x86_64" aria-controls="macos-x86_64">Intel</a>
       </div>
-      <details id="mac-checks"><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
-        <p data-zh="核对 SHA-256 后解压，在 internal 文件夹中打开 ErraSynth.app，选择音频输出，按住屏幕琴键试听。ErraSynth FX.app 需要音频输入。">Verify the SHA-256 and unzip. Open ErraSynth.app in the internal folder, select an audio output and hold down an on-screen key. ErraSynth FX.app needs audio input.</p>
-        <p data-zh="本版不含独立版 Agent Bridge 安装器和音频转 MIDI 功能。">This beta does not include the standalone Agent Bridge installer or audio-to-MIDI transcription.</p>
-        <p>ErraSynth-0.4.15-macOS-arm64-beta.1.zip<br>SHA-256<br><code>02fb83b346fca6d3d010e099b3a7018f94407413763faaf8e3cdde38687d48b9</code></p>
+      <span data-zh="苹果菜单 → 关于本机，查看处理器和系统版本。">Check your processor and macOS version in Apple menu → About This Mac.</span>
+    </div>
+    <div id="macos-arm64" class="mac-build">
+      <!-- native:macos-arm64 -->
+<div id="mac-beta" class="native-card">
+        <div class="eyebrow" data-zh="0.4.30 · Beta 1 · 实验版">0.4.30 · Beta 1 · Experimental</div>
+        <h3 id="mac-title">Apple Silicon · arm64</h3>
+        <p data-zh="需要 macOS 13 或更高版本。乐器和 FX 均含独立版、VST3 和 AU。">Requires macOS 13 or later. Synth and FX in standalone, VST3 and AU formats.</p>
+        <p class="notice" id="mac-risk" data-zh="临时签名，未经 Apple 公证，系统可能拦截。真实 DAW 兼容性待验证。请先备份，只用空白工程试用。">Ad hoc signed, not notarized. macOS may block it. DAW testing is limited. Back up first and try a blank project only.</p>
+        <a class="primary" id="mac-download" aria-describedby="mac-title mac-risk" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/ErraSynth-0.4.30-macOS-arm64-experiment.zip" data-zh="Apple Silicon 实验版 ZIP · 105.7 MiB">Apple Silicon Beta ZIP · 105.7 MiB</a>
         <div class="sources">
-          <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/SHA256SUMS.txt">SHA256SUMS.txt</a>
-          <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.15-macos-beta.1/ErraSynth-0.4.15-macOS-source-beta.1.tar.gz" data-zh="Mac 实验版源码">Mac beta source</a>
-          <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1" data-zh="GitHub 预发布页 ↗">GitHub pre-release ↗</a>
+          <a id="mac-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/SHA256SUMS" data-zh="SHA256SUMS">SHA256SUMS</a>
+          <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1" data-zh="预发布说明">Pre-release notes</a>
+        </div>
+      </div>
+      <details class="native-notes" id="mac-checks">
+        <summary data-zh="安装、升级与文件校验">Install, update and verify</summary>
+        <p data-zh="把选中的程序包和 SHA256SUMS 放在同一目录。在此打开终端，确认校验结果为 OK 后再解压。">Save your ZIP and SHA256SUMS together. Run this in that folder and wait for OK before extracting.</p>
+        <pre><code id="mac-verify">grep -F '  ErraSynth-0.4.30-macOS-arm64-experiment.zip' SHA256SUMS | shasum -a 256 -c -</code></pre>
+        <p>SHA-256<br><code id="mac-digest">4dc871c1bedf31a194f62ed4e193607454fe41707ec8e1fe1d0a0576d5573639</code></p>
+        <p data-zh="退出宿主和独立版，备份音色。解压到新目录，整体替换同架构的应用、VST3 或 AU 包，不要合并资源目录。重开宿主后重新扫描插件。">Quit the host and standalone apps. Back up your presets and unzip into a new folder. Replace entire app, VST3 or AU bundles for this chip. Don’t merge resources. Restart the host and rescan.</p>
+        <p data-zh="更新提示按芯片打开下载区，需手动换包。无音频转 MIDI 或离线 Draft。Sessions 音色库单独下载。若系统拦截，请停止并反馈，保留系统安全设置。">The update prompt opens downloads for your chip. Replace the app and plug-ins manually. No audio-to-MIDI or offline Draft. Sessions is separate. If macOS blocks the file, stop and report it. Keep security settings intact.</p>
+        <p data-zh="弹奏无需 Python。连接外部 Agent 需 Python 3.10+。保留完整的 AgentBridge，助手与乐器在同机、同一账户运行。">No Python is needed to play. For an external Agent, keep the entire AgentBridge folder and use Python 3.10+ on the same computer and user account as the instrument.</p>
+      </details>
+      <details class="native-notes" id="mac-archive">
+        <summary data-zh="源码与构建说明">Source and build instructions</summary>
+        <div class="sources"><a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/ErraSynth-0.4.30-macOS-arm64-experiment-source.tar.gz" data-zh="项目源码">Project source</a> <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/wasmtime-v49.0.1-src.tar.gz" data-zh="Wasmtime 源码">Wasmtime source</a></div>
+        <div class="sources">
+          <a href="https://github.com/Erraticer/errasynth/tree/050915d5e71e4fb11588ef3095a293824a2a7e2b" data-zh="源码 · 050915d5e7">Source · 050915d5e7</a>
+          <a href="https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1" data-zh="按标签构建 · v0.4.30-macos-beta.1">Build from tag · v0.4.30-macos-beta.1</a>
+          <span class="localized" lang="zh-Hans"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md">构建指南</a></span>
+          <span class="localized" lang="en"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md">Build guide</a></span>
         </div>
       </details>
+      <!-- /native:macos-arm64 -->
     </div>
+    <div id="macos-x86_64" class="mac-build">
+      <!-- native:macos-x86_64 -->
+<div id="intel-beta" class="native-card">
+        <div class="eyebrow" data-zh="0.4.30 · Beta 1 · 实验版">0.4.30 · Beta 1 · Experimental</div>
+        <h3 id="intel-title">Intel Mac · x86_64</h3>
+        <p data-zh="需要 macOS 13 或更高版本。乐器和 FX 均含独立版、VST3 和 AU。">Requires macOS 13 or later. Synth and FX in standalone, VST3 and AU formats.</p>
+        <p class="notice" id="intel-risk" data-zh="临时签名，未经 Apple 公证，系统可能拦截。真实 DAW 兼容性待验证。请先备份，只用空白工程试用。">Ad hoc signed, not notarized. macOS may block it. DAW testing is limited. Back up first and try a blank project only.</p>
+        <a class="primary" id="intel-download" aria-describedby="intel-title intel-risk" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/ErraSynth-0.4.30-macOS-x86_64-experiment.zip" data-zh="Intel 实验版 ZIP · 118.7 MiB">Intel Mac Beta ZIP · 118.7 MiB</a>
+        <div class="sources">
+          <a id="intel-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/SHA256SUMS" data-zh="SHA256SUMS">SHA256SUMS</a>
+          <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1" data-zh="预发布说明">Pre-release notes</a>
+        </div>
+      </div>
+      <details class="native-notes" id="intel-checks">
+        <summary data-zh="安装、升级与文件校验">Install, update and verify</summary>
+        <p data-zh="把选中的程序包和 SHA256SUMS 放在同一目录。在此打开终端，确认校验结果为 OK 后再解压。">Save your ZIP and SHA256SUMS together. Run this in that folder and wait for OK before extracting.</p>
+        <pre><code id="intel-verify">grep -F '  ErraSynth-0.4.30-macOS-x86_64-experiment.zip' SHA256SUMS | shasum -a 256 -c -</code></pre>
+        <p>SHA-256<br><code id="intel-digest">07f0941b25b20be4a9b8b74be723490aba7a0555452aadd5c8192dbac11f45f5</code></p>
+        <p data-zh="退出宿主和独立版，备份音色。解压到新目录，整体替换同架构的应用、VST3 或 AU 包，不要合并资源目录。重开宿主后重新扫描插件。">Quit the host and standalone apps. Back up your presets and unzip into a new folder. Replace entire app, VST3 or AU bundles for this chip. Don’t merge resources. Restart the host and rescan.</p>
+        <p data-zh="更新提示按芯片打开下载区，需手动换包。无音频转 MIDI 或离线 Draft。Sessions 音色库单独下载。若系统拦截，请停止并反馈，保留系统安全设置。">The update prompt opens downloads for your chip. Replace the app and plug-ins manually. No audio-to-MIDI or offline Draft. Sessions is separate. If macOS blocks the file, stop and report it. Keep security settings intact.</p>
+        <p data-zh="弹奏无需 Python。连接外部 Agent 需 Python 3.10+。保留完整的 AgentBridge，助手与乐器在同机、同一账户运行。">No Python is needed to play. For an external Agent, keep the entire AgentBridge folder and use Python 3.10+ on the same computer and user account as the instrument.</p>
+      </details>
+      <details class="native-notes" id="intel-archive">
+        <summary data-zh="源码与构建说明">Source and build instructions</summary>
+        <div class="sources"><a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/ErraSynth-0.4.30-macOS-x86_64-experiment-source.tar.gz" data-zh="项目源码">Project source</a> <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-macos-beta.1/wasmtime-v49.0.1-src.tar.gz" data-zh="Wasmtime 源码">Wasmtime source</a></div>
+        <div class="sources">
+          <a href="https://github.com/Erraticer/errasynth/tree/050915d5e71e4fb11588ef3095a293824a2a7e2b" data-zh="源码 · 050915d5e7">Source · 050915d5e7</a>
+          <a href="https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1" data-zh="按标签构建 · v0.4.30-macos-beta.1">Build from tag · v0.4.30-macos-beta.1</a>
+          <span class="localized" lang="zh-Hans"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md">构建指南</a></span>
+          <span class="localized" lang="en"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md">Build guide</a></span>
+        </div>
+      </details>
+      <!-- /native:macos-x86_64 -->
+    </div>
+    <p class="sessions-tip"><a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-macos">外部 Agent 指南</a><a class="localized" lang="en" href="/guide/#agent-macos">External Agent guide</a></p>
   </section>
   <section id="linux" aria-labelledby="linux-title">
-    <div id="linux-pilot">
-      <div class="linux-intro">
-        <div class="eyebrow" data-zh="Linux 实验版 · 0.4.23 · Pilot 1">Linux · 0.4.23 · Pilot 1</div>
-        <h3 id="linux-title">Ubuntu 24.04 <span>x86_64</span></h3>
-        <p data-zh="含独立版和 VST3 乐器，不含 FX、VST2 或音频转 MIDI。">Standalone and VST3 instrument. No FX, VST2 or audio-to-MIDI transcription.</p>
-        <p class="sessions-tip"><span data-zh="可播放内嵌 DEMO。添加 Sessions 后，在 PRESETS → Options 选 Refresh library。">This pilot supports embedded demos. After adding Sessions, choose PRESETS → Options → Refresh library.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
-        <p id="linux-risk" data-zh="未签名，无安装器或自动更新。请用新目录和空白工程试用。">Unsigned. No installer or auto-update. Use a fresh folder and a blank project.</p>
-        <div class="linux-actions">
-          <a class="primary" id="linux-download" aria-describedby="linux-risk linux-files" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz" data-zh="下载乐器实验版 · 42.5 MiB ↓">Download synth pilot · 42.5 MiB ↓</a>
-          <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/SHA256SUMS" id="linux-sums">SHA256SUMS ↓</a>
-        </div>
-        <p id="linux-files"><span data-zh="试用只需乐器包（tar.gz）和校验清单。">For playback, get only the tar.gz instrument archive and checksums.</span> <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1" data-zh="预发布说明 ↗">Pre-release notes ↗</a></p>
-        <div class="linux-actions">
-          <a class="linux-guide" href="https://github.com/Erraticer/errasynth/blob/main/docs/LINUX.md" data-zh="构建与试用指南 ↗">Build and test guide ↗</a>
-          <a href="https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f" data-zh="源码 · 24093852b2 ↗">Source · 24093852b2 ↗</a>
+    <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#linux">Linux 更新日志</a><a class="localized" lang="en" href="/changelog/#linux">Linux release notes</a></span>
+    <div id="linux-x86_64">
+      <!-- native:linux-x86_64 -->
+<div id="linux-pilot" class="native-card">
+        <div class="eyebrow" data-zh="0.4.30 · Pilot 1 · 实验版">0.4.30 · Pilot 1 · Experimental</div>
+        <h3 id="linux-title">Ubuntu 24.04 · x86_64</h3>
+        <p data-zh="独立乐器和 VST3，均带 Bridge 1.15.2。无 FX、VST2 或音频转 MIDI。">Standalone and VST3 instrument with Bridge 1.15.2. No FX, VST2 or audio-to-MIDI.</p>
+        <p class="notice" id="linux-risk" data-zh="未签名，无安装器。真实声卡、DAW 和 XWayland 待验证。先备份，用空白工程试用。">Unsigned, no installer. Real audio hardware, DAWs and XWayland are untested. Back up and use a blank project.</p>
+        <a class="primary" id="linux-download" aria-describedby="linux-title linux-risk" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-with-sessions.tar.gz" data-zh="下载程序和 1,616 个预设 · 193.4 MiB">Get app + 1,616 presets · 193.4 MiB</a>
+        <a class="light-download" id="linux-light-download" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4.tar.gz" aria-describedby="linux-title linux-risk" data-zh="已有音色库？仅下载程序 · 42.9 MiB">Have the library? App only · 42.9 MiB</a>
+        <div class="sources">
+          <a id="linux-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS-With-Sessions.txt" data-zh="完整版校验表">Full package sums</a>
+          <a id="linux-light-sums" href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS" data-zh="仅程序校验表">App-only sums</a>
+          <a href="https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1" data-zh="预发布说明">Pre-release notes</a>
         </div>
       </div>
-      <aside aria-labelledby="linux-test-title">
-        <h4 id="linux-test-title" data-zh="在你的设备上试一试">Try it on your setup</h4>
-        <p data-zh="自动测试使用虚拟 X11 和空音频设备。X11 或 XWayland 桌面、实体声卡、MIDI 和 DAW 仍待实测。">Automated tests used virtual X11 and a dummy audio device. Real X11 or XWayland desktops, audio interfaces, MIDI and DAWs still need testing.</p>
-        <p data-zh="请注明桌面会话、声卡、宿主版本和复现步骤。分享日志前请删去个人信息。">Include your desktop session, audio device, DAW version and steps to reproduce. Remove personal details from logs.</p>
-        <a href="https://github.com/Erraticer/errasynth/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1 ↗">Share feedback on GitHub Issue #1 ↗</a>
-      </aside>
+      <details class="native-notes" id="linux-checks">
+        <summary data-zh="安装、升级与文件校验">Install, update and verify</summary>
+        <p data-zh="将所选程序包和对应校验表放在同一目录。只运行对应的一条命令，显示 OK 后再解压。 完整版 · SHA256SUMS-With-Sessions.txt">Save the package and matching checksum file together. Run only its command. Wait for OK before extracting. With presets · SHA256SUMS-With-Sessions.txt</p>
+        <pre><code id="linux-verify">grep -F '  ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-with-sessions.tar.gz' SHA256SUMS-With-Sessions.txt | sha256sum -c -</code></pre>
+        <p>SHA-256<br><code id="linux-digest">81c4450101dc197699561cf06048769de3b1b7dfe23201e4ff559d8bb98f802b</code></p>
+        <p data-zh="仅程序 · SHA256SUMS">App only · SHA256SUMS</p>
+        <pre><code id="linux-light-verify">grep -F '  ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4.tar.gz' SHA256SUMS | sha256sum -c -</code></pre>
+        <p>SHA-256<br><code id="linux-light-digest">b14f5df939fae4cb3c339db1bc9973c9bebb32a0b2b34ebfa39d5a388d4e7230</code></p>
+        <p data-zh="退出宿主和独立版，备份音色，完整解压到新目录。首次使用完整版，在解压目录运行 ./Start-with-Sessions.sh。已设置的内容目录优先。两种包均可运行 ./Standalone/ErraSynth。">Back up, close the host and app, and extract to a new folder. On a fresh setup run ./Start-with-Sessions.sh from the full package. A saved content path takes priority. Both packages support ./Standalone/ErraSynth.</p>
+        <p data-zh="宿主只扫描一份完整的 VST3。用随包音色时，将 SETTINGS → CONTENT 指向 Sessions 目录，在 PRESETS → Options 刷新。已有个人音色时只补缺失文件。">Scan only one copy of the complete VST3. To use the bundled presets, point SETTINGS → CONTENT at Sessions and refresh under PRESETS → Options. Keep your edits by copying only missing presets.</p>
+        <p data-zh="保留 Modules 和 AgentBridge。更新检查需 HTTPS 和系统 CA 证书。更新提示只打开下载页，需手动换包。无离线 Draft。">Keep Modules and AgentBridge. Checking for updates requires HTTPS and system CA certificates. The prompt opens this page for a manual update. No offline Draft.</p>
+        <p data-zh="弹奏无需 Python。连接外部 Agent 需 Python 3.10+。保留完整的 AgentBridge，助手与乐器在同机、同一账户运行。">No Python is needed to play. For an external Agent, keep the entire AgentBridge folder and use Python 3.10+ on the same computer and user account as the instrument.</p>
+        <a href="https://github.com/Erraticer/errasynth/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1">GitHub Issue #1</a>
+      </details>
+      <details class="native-notes" id="linux-archive">
+        <summary data-zh="源码与构建说明">Source and build instructions</summary>
+        <div class="sources"><a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-project-source.tar.gz" data-zh="项目源码">Project source</a> <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-patched-source.tar.gz" data-zh="已打补丁的依赖">Patched dependencies</a> <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/wasmtime-v49.0.1-src.tar.gz" data-zh="Wasmtime 源码">Wasmtime source</a></div>
+        <div class="sources">
+          <a href="https://github.com/Erraticer/errasynth/tree/77de8d1eb438af3b4d166bca2c836aa62c5fb4ce" data-zh="源码 · 77de8d1eb4">Source · 77de8d1eb4</a>
+          <a href="https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1" data-zh="按标签构建 · v0.4.30-linux-pilot.1">Build from tag · v0.4.30-linux-pilot.1</a>
+          <span class="localized" lang="zh-Hans"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_ZH.md">构建指南</a></span>
+          <span class="localized" lang="en"><a href="https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md">Build guide</a></span>
+        </div>
+      </details>
+      <!-- /native:linux-x86_64 -->
     </div>
-    <details id="linux-checks">
-      <summary data-zh="校验乐器包与首次试听">Verify the archive and play your first note</summary>
-      <p data-zh="将乐器包和 SHA256SUMS 放在同一个新目录，在此打开终端。下面的命令只核对乐器包。看到 OK 再解压。">Save the instrument and SHA256SUMS in the same new folder. Open a terminal there. This command checks only the instrument. Extract it only if you see OK.</p>
-      <pre><code id="linux-verify">grep -F '  ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz' SHA256SUMS | sha256sum -c -</code></pre>
-      <p>SHA-256<br><code id="linux-digest">d547c8c7d4d7771e4490798ca03b155ccd15173d471f8e7dce9f101cce18c127</code></p>
-      <p data-zh="进入解压后的乐器目录，用包内清单再校验一次。两次都通过后，启动独立版。">In the extracted instrument folder, verify its contents with the included manifest. Launch the standalone app only if both checks pass.</p>
-      <pre><code>sha256sum -c SHA256SUMS &amp;&amp; ./Standalone/ErraSynth</code></pre>
-      <p data-zh="调低音量，选择 ALSA 输出并按键试听。关闭独立版后，让宿主扫描整个 VST3 目录，保留插件包和旁边的资源。">Lower the volume, select an ALSA output and play a note. Close the app, then point your DAW at the VST3 folder. Keep the whole plug-in bundle and its resources together.</p>
-    </details>
-    <details id="linux-archive">
-      <summary data-zh="配套源码与构建说明">Matching source archives and build instructions</summary>
-      <p data-zh="校验清单共列四份归档。除乐器包外，以下三份供源码构建使用。">The manifest covers the instrument and these three source archives.</p>
-      <div class="sources">
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2-project-source.tar.gz" data-zh="项目源码">Project source</a>
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2-patched-source.tar.gz" data-zh="已打补丁的依赖">Patched dependencies</a>
-        <a href="https://github.com/Erraticer/errasynth/releases/download/v0.4.23-linux-pilot.1/wasmtime-v49.0.1-src.tar.gz">Wasmtime</a>
-        <a href="https://github.com/Erraticer/errasynth/blob/24093852b2d6fb8189a110cdb196af1d1257956f/docs/LINUX_NOTICES.md" data-zh="许可说明 ↗">Licences ↗</a>
-      </div>
-    </details>
+    <p class="sessions-tip"><a class="sessions-link" href="#sessions" data-zh="单独下载音色库">Get presets separately</a><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-linux">外部 Agent 指南</a><a class="localized" lang="en" href="/guide/#agent-linux">External Agent guide</a></p>
   </section>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>

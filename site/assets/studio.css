@@ -38,7 +38,7 @@ i{display:block;width:8px;height:8px;border-radius:100%;background:currentColor;
 .intro{padding-bottom:24px}
 .actions{margin:36px 0 18px;gap:28px}
 .primary{border-radius:9px;padding:14px 24px;color:#150c27;background:var(--accent);gap:20px}
-.primary:hover,.packages article:last-child .primary:hover{background:white;color:var(--base)}
+.primary:hover,#windows-fx .primary:hover{background:white;color:var(--base)}
 .actions .primary{min-width:9em}
 .actions .more{min-height:44px}
 .meta,figcaption{font-size:13px;color:#c1bbd0;letter-spacing:0}
@@ -133,10 +133,7 @@ figcaption{text-align:center;margin-top:17px}
   .bank-tools{font-size:13px}
 }
 .win-tools{justify-content:space-between;margin:26px 0 12px}
-#windows-formats{margin-bottom:4px}
-#windows-presets{margin-bottom:20px}
 #windows-presets a:last-child{margin-left:0}
-#windows>.packages+.safety{margin-bottom:22px}
 .platform{font-size:15px;color:var(--muted)}
 .platform select{max-width:100%;min-height:48px;padding:9px 34px 9px 15px;font-family:inherit;font-size:16px;font-weight:600;color:var(--text);background:#251d37;border:1px solid #bda2ff99;border-radius:9px;cursor:pointer}
 .platform select:hover{border-color:var(--accent)}
@@ -144,14 +141,14 @@ figcaption{text-align:center;margin-top:17px}
 .mac-card{padding:clamp(22px,3vw,44px);margin-bottom:26px;border-radius:18px;background:radial-gradient(ellipse at top right,#35264f,transparent 72%),#17151e;border:1px solid #bda2ff45}
 .mac-card h3{font-size:clamp(25px,3vw,36px);margin:14px 0 10px}
 .mac-card p{max-width:80ch;font-size:16px;color:#d7d3e1;line-height:1.65}
-#mac-risk{padding-left:16px;border-left:3px solid #ffcc91;margin:22px 0 26px}
-#mac-risk strong{display:block;color:#ffcc91;margin-bottom:5px}
+#mac-risk{padding-left:16px;border-left:3px solid var(--mint);margin:22px 0 26px}
+#mac-risk strong{display:block;color:var(--mint);margin-bottom:5px}
 #mac-download{font-size:15px;text-align:center}
 .mac-guide{display:inline-block;font-size:15px;margin-left:20px}
 #mac-checks .sources{padding:2px 0 12px}
 .packages{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin:0 0 24px}
 .packages article{--tint:var(--accent);padding:clamp(24px,3vw,48px);border:1px solid var(--line);border-radius:18px;background:radial-gradient(ellipse at right top,#382854,transparent 72%),#17151e}
-.packages article:last-child{--tint:var(--mint);background:radial-gradient(ellipse at right top,#1e4143,transparent 72%),#13191d}
+#windows-fx{--tint:var(--mint);background:radial-gradient(ellipse at right top,#1e4143,transparent 72%),#13191d}
 .packages svg{float:right;width:40px;fill:none;stroke:var(--tint);stroke-width:2.6;stroke-linecap:round}
 .packages h3{font-size:32px}
 .packages p{margin:12px 0 32px}
@@ -236,7 +233,7 @@ html[lang=en] .localized[lang=zh-Hans],html[lang=zh-Hans] .localized[lang=en]{di
 #linux-checks p{max-width:80ch}
 #linux-pilot #linux-files{font-size:14px;color:var(--muted);margin:14px 0}
 #linux-files a{white-space:nowrap}
-#linux-checks pre{padding:12px 16px;margin:0 0 18px;white-space:pre-wrap;background:#191724;border-radius:8px;overflow-wrap:anywhere}
+#linux-checks pre,.native-notes pre{padding:12px 16px;margin:0 0 18px;white-space:pre-wrap;background:#191724;border-radius:8px;overflow-wrap:anywhere}
 #linux-checks code{user-select:all}
 .linux-actions{min-width:0}
 @media(max-width:960px){
@@ -304,7 +301,7 @@ h1{font-size:clamp(55px,14vw,90px);margin:16px 0}
 .mac-guide{display:block;margin:16px 0 0;text-align:center}
 .win-tools,#macos{margin-top:22px}
 .win-tools{gap:12px}
-.win-tools .channel{width:100%;justify-content:space-between}
+
 #mac-risk{padding-left:12px;margin:18px 0 22px}
 
 .bar{gap:12px;font-size:13px}
@@ -362,4 +359,102 @@ footer .brand{flex-basis:100%}
   #showcase .heading{gap:8px}
   #showcase-title{font-size:clamp(23px,6vw,30px)}
   #sound-player{min-height:870px}
+}
+
+/* Package choices share one platform switch. Anchors work without scripting. */
+.win-shortcuts,.chip-choice,.chip-links{display:flex;align-items:center;flex-wrap:wrap}
+.win-shortcuts,.chip-choice{gap:2px 20px;color:var(--muted);font-size:14px;margin-bottom:18px}
+.win-shortcuts a,.chip-links a{display:inline-flex;align-items:center;min-height:42px;font-weight:600}
+.win-shortcuts a{color:var(--accent)}
+.win-shortcuts a:hover,.win-shortcuts a:focus-visible{color:white;text-decoration:underline;text-underline-offset:4px}
+#windows-fx,#windows-synth,.mac-build,#linux-x86_64,.native-card{scroll-margin-top:12px}
+#fx-download{display:block}
+#download .packages article:target,#windows-fx:has(#fx-download:target){border-color:var(--tint)}
+#windows-presets{margin-block:8px 4px}
+#windows-presets .sessions-link{color:var(--mint)}
+#win-checks{margin-bottom:22px}
+#win-checks a:last-child{margin-left:6px}
+.chip-links{gap:0 22px;font-size:16px}
+.chip-links a{border-bottom:2px solid transparent}
+.chip-links a[aria-current],.chip-choice:has(+ .mac-build:target) a:first-child{color:var(--mint);border-bottom-color:currentColor}
+.mac-build[hidden],#macos:not([data-chip]):has(#macos-x86_64:target) #macos-arm64,#macos:not([data-chip]) .mac-build:has(.unavailable):not(:target){display:none}
+#linux-pilot.native-card{display:block}
+.unavailable,.native-card{border-block:1px solid var(--line);padding:22px 0}
+.unavailable h3,.native-card h3{font-size:clamp(24px,3vw,33px);margin:8px 0 14px}
+.native-card p,.unavailable p,.legacy-note{max-width:76ch;color:#d7d3e1}
+.native-card .primary{font-size:15px;max-width:100%;text-align:center;margin:15px 0 8px}
+.native-card .notice{font-size:15px;margin-top:12px;color:var(--text)}
+.native-card .sources{padding:0}
+#download .legacy-note,#download .sessions-tip{font-size:14px;margin:18px 0}
+.native-card .sources a,.native-notes .sources a{overflow-wrap:anywhere}
+#macos .native-card .primary{background:var(--mint)}
+#macos .native-card .primary:hover{background:white}
+#download .native-notes pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+#download .native-notes code{word-break:break-all;user-select:all}
+#download .native-notes pre code{white-space:inherit;word-break:normal;color:var(--text)}
+#download .native-card .sources,#download .native-notes .sources{align-items:center;gap:0 20px}
+#download .native-card .sources a,#download .native-notes .sources a{display:inline-flex;align-items:center;min-height:44px}
+#download .native-card .primary{padding-inline:12px;min-height:52px;margin:16px 0 3px}
+#download .native-card .notice{line-height:1.55}
+#macos .native-card .notice{border-inline-start:3px solid var(--mint);padding-inline-start:12px}
+#macos:not([data-chip]):has(#macos-arm64:target) #macos-x86_64{display:none}
+#macos:not([data-chip]):has(#macos-x86_64:target) .chip-links a:last-child{color:var(--mint);border-bottom-color:currentColor}
+#download .mac-card,#download .native-card{overflow-wrap:anywhere}
+#download .native-card .eyebrow{line-height:1.55}
+@media(max-width:720px){
+ .win-shortcuts,.chip-choice{gap:0 16px;margin-bottom:12px}
+ .win-shortcuts span{flex-basis:100%}
+ .win-shortcuts a,.chip-links a{min-height:44px}
+ .chip-choice span{margin:8px 0}
+ #macos .mac-card{padding:18px}
+ #macos .mac-card p,#linux-pilot p,.native-card p{font-size:14px;line-height:1.55}
+ #macos .mac-card h3,#linux-title,.native-card h3{font-size:23px}
+ #macos .mac-card .primary,.native-card .primary{width:100%;padding-inline:10px}
+ #download .native-card .primary{font-size:14px;padding-inline:7px}
+ #win-checks a:last-child{margin-left:0}
+ #download .win-tools{row-gap:8px}
+}
+
+#download .sessions-tip{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
+#download .sessions-tip .localized,.platform-notes a{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
+#download .platform-notes a{font-size:14px;min-height:44px;align-content:center}
+#download .platform-notes{line-height:1.4}
+#download .download-title{column-gap:16px}
+#download .platform-notes a:hover{color:#fff}
+#macos:has(.unavailable):not([data-chip="macos-x86_64"]):not(:has(#macos-x86_64:target)) .chip-choice{display:none}
+#macos .chip-choice>span{flex:1 1 230px}
+@media(max-width:720px){
+  .chip-choice{justify-content:space-between}
+  #macos .chip-choice>span{order:3;flex-basis:100%}
+  #download .sessions-tip{gap:0 18px}
+  #download .sessions-tip a{align-content:center;min-height:44px}
+}
+/* One source preference for the platform picker and the standalone preset library. */
+.download-options{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 20px;max-width:100%}
+.download-options .platform:not([hidden]),.download-options .channel:not([hidden]){display:grid;gap:6px}
+.download-options label,.bank-actions .channel label{font-size:14px;line-height:1.45;color:var(--muted)}
+.download-options .channel select{min-height:48px}
+.channel select{max-width:100%;min-width:0;font-size:15px}
+.bank-actions .channel:not([hidden]){justify-content:space-between;align-items:center;gap:6px 8px;margin:0 0 12px}
+.bank-actions .channel select{min-height:44px;flex:1 1 auto}
+.channel option{background:#191722;color:var(--text)}
+@media(max-width:720px){
+  .download-options{width:100%;align-items:center}
+  .download-options .channel:not([hidden]){display:flex;align-items:center;justify-content:space-between;width:100%}
+  .channel select{min-height:44px;flex:1 1 auto}
+  .channel label{white-space:nowrap}
+  .download-options .channel select{min-height:44px}
+}
+#linux-pilot.native-card .light-download{display:flex;width:fit-content;min-height:44px;align-items:center;color:#c1dcfa;font-size:15px;text-underline-offset:4px;text-decoration:underline}
+#linux-pilot.native-card .light-download:hover{color:white}
+#linux-checks p{overflow-wrap:anywhere}
+@media(max-width:720px){
+  #linux-pilot.native-card .light-download{font-size:14px;text-align:center;margin-inline:auto}
+  #linux-pilot.native-card .sources{column-gap:14px}
+}
+.intro .hero-summary span{display:block;text-wrap:balance}
+:lang(en) .intro .hero-summary{max-width:28em}
+@media(max-width:359px){
+  .intro .hero-summary{font-size:clamp(15px,5vw,17px)}
+  :lang(en) .intro .hero-summary{font-size:15px}
 }

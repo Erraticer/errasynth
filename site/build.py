@@ -43,6 +43,7 @@ import release_pages
 import note_archive
 import factory_media
 import windows_zip
+import native_channels
 
 SITE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SITE)
@@ -193,7 +194,7 @@ def showcase_markup(lang):
     return body + download + '<footer>' + note + '</footer>'
 
 
-def build(check_only, verify_downloads=None, verify_mac=None):
+def build(check_only, verify_downloads=None, verify_mac=None, verify_linux=None):
     facts = json.load(open(os.path.join(SITE, "facts.json"), encoding="utf-8"))
     want = parse_acceptance()
     c = facts["controls"]
@@ -325,8 +326,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
                     f"update check reads latest.json from main")
 
     # Download mirrors are prepended verbatim to a GitHub asset URL, so a typo
-    # is a dead download button that only shows up for Chinese-language
-    # visitors.  Only the bare prefix shape is allowed: https, a host, and a
+    # can break all mirrored downloads. Only accept HTTPS, a host and a
     # trailing slash.  No path, no query -- anything else means the prefix was
     # pasted from a full link and would double the URL.
     mirrors = facts.get("download_mirrors") or []
@@ -451,13 +451,8 @@ def build(check_only, verify_downloads=None, verify_mac=None):
     source_url = asset_url(source_assets[0]) if source_assets else ""
     vital_source_url = asset_url(source_assets[1]) if len(source_assets) > 1 else ""
 
-    # The Chinese page points downloads at a mirror prefix glued in front of
-    # the same GitHub asset URL (`https://hk.gh-proxy.com/https://github.com/...`);
-    # the English page keeps GitHub itself.  Language is the visitor's own
-    # explicit choice, not a guessed region.  Only the first prefix is used, so
-    # there is exactly one link per file; `download_mirrors` is a list so a
-    # dead prefix is swapped by editing facts.json, never the template.  With
-    # no prefixes configured the Chinese links fall back to GitHub.
+    # Default every static href to its release on GitHub. The shared live selector
+    # uses this prefix only for verified package URLs, independently of language.
     mirror_prefixes = [m for m in (facts.get("download_mirrors") or []) if m]
     def mirrored(u):
         return mirror_prefixes[0] + u if mirror_prefixes and u else u
@@ -496,7 +491,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
 
     try:
         mac_values = mac_release_values(facts, repo_url)
-        if verify_mac is not None:
+        if verify_mac is not None and not any(k.startswith("macos-") for k in facts.get("native_channels", {})):
             pin = facts["mac_prerelease"]
             archive = dict(pin, bytes=f'{pin["bytes"]:,}', size=mac_values["MAC_SIZE"])
             verify_installers(verify_mac, [archive], (pin["source"], "README-macOS.md"))
@@ -506,10 +501,32 @@ def build(check_only, verify_downloads=None, verify_mac=None):
 
     try:
         linux_values, linux_public, history_pages = release_pages.prepare(SITE, facts)
+        channels = native_channels.load(SITE, facts)
+        if verify_linux is not None and native_channels.LINUX not in channels:
+            raise ValueError("No approved Linux update to verify")
+        checked = set()
+        for key, row in channels.items():
+            directory = verify_linux if key == native_channels.LINUX else verify_mac
+            if directory is not None and row["tag"] not in checked:
+                native_channels.verify_payload(directory, row)
+                checked.add(row["tag"])
     except (ValueError, TypeError, KeyError, OSError) as exc:
         return die(f"release history: {exc}")
 
+    # Show the one-click workflow only for a version that actually ships it.
+    one_click = tuple(map(int, facts["version"].split("."))) >= (0, 4, 30)
+    if one_click and facts["version"] == "0.4.30" and facts.get("agent_bridge_version") != "1.15.2":
+        return die("Windows 0.4.30 requires the instrument's Agent Bridge 1.15.2")
+    action_zh = ("点 CHECK &amp; COPY（检查并复制），通过后把提示粘贴给助手。"
+                 if one_click else "点 TEST CONNECTION 检查实例，再用 COPY PROMPT 复制提示。")
+    action_en = ("choose CHECK &amp; COPY. Paste the prompt into your assistant after the check succeeds."
+                 if one_click else "use TEST CONNECTION, then COPY PROMPT.")
     vals = {
+        "WIN_AGENT_ZH": "在乐器的 AI → EXTERNAL AGENT " + action_zh +
+                        ("也可直接用 COPY PROMPT。" if one_click else "") + "本地 MCP 客户端用 COPY MCP CONFIG。",
+        "WIN_AGENT_EN": "In AI → EXTERNAL AGENT, " + action_en +
+                        (" Use COPY PROMPT to skip the check." if one_click else "") +
+                        " For local MCP clients, use COPY MCP CONFIG.",
         **linux_values,
         **windows_zip.render(SITE, facts, human),
         "FACTORY_REV": factory_media.catalog_revision(),
@@ -534,6 +551,7 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         "SESSION_PREVIEW": f'{sessions["preview"]:,}',
         "SOURCE_URL": source_url,
         "VITAL_SOURCE_URL": vital_source_url,
+        "MIRROR_PREFIX": mirror_prefixes[0] if mirror_prefixes else "",
         "SYNTH_URL_CN": synth_url_cn,
         "FX_URL_CN": fx_url_cn,
         "SOURCE_URL_CN": source_url_cn,
@@ -592,7 +610,8 @@ def build(check_only, verify_downloads=None, verify_mac=None):
         if name == "index.template.html":
             try:
                 raw = release_pages.linux_links(raw, linux_public)
-            except ValueError as exc:
+                raw = native_channels.render(SITE, raw, channels)
+            except (ValueError, KeyError, OSError) as exc:
                 return die(str(exc))
         unresolved = sorted(set(re.findall(r"\{\{([A-Z0-9_]+)\}\}", raw)) - set(vals))
         if unresolved:
@@ -640,6 +659,8 @@ if __name__ == "__main__":
     ap.add_argument("--verify-downloads", type=Path, metavar="DIR",
                     help="verify both Windows installers and SHA256SUMS.txt in DIR")
     ap.add_argument("--verify-mac", type=Path, metavar="DIR",
-                    help="verify macOS beta files against their own SHA256SUMS.txt")
+                    help="verify the selected macOS beta files and checksum table")
+    ap.add_argument("--verify-linux", type=Path, metavar="DIR",
+                    help="verify the selected Linux package, sources and checksum table")
     args = ap.parse_args()
-    sys.exit(build(args.check, args.verify_downloads, args.verify_mac))
+    sys.exit(build(args.check, args.verify_downloads, args.verify_mac, args.verify_linux))

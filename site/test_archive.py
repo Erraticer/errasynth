@@ -3,6 +3,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import unittest
+import re
+import platform_timeline
 
 import archive_docs
 import note_archive
@@ -142,7 +144,11 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(content.count('href="' + fields[key] + '"'), 1)
         self.assertNotIn("data-sessions-slot", content)
         self.assertEqual(content.count('id="sessions-download"'), 1)
-        self.assertIn("另存会丢失示范 MIDI 和标签", content)
+        if "macos-arm64" in self.facts.get("native_channels", {}):
+            self.assertNotIn("此版应用包不含 Agent Bridge", content)
+            self.assertIn("0.4.15 Beta 1", (SITE / "zh/guide/index.html").read_text("utf8"))
+        else:
+            self.assertIn("另存会丢失示范 MIDI 和标签", content)
         for route in ("guide", "zh/guide"):
             guide = (SITE / route / "index.html").read_text("utf8")
             for step in ("#sessions", "PRESETS → REFRESH", "Refresh library",
@@ -238,11 +244,65 @@ class ArchiveTests(unittest.TestCase):
                             windows_zip.check_archive(SITE, self.facts, row)
                         item[key] = original
 
+    def test_agent_routes_match_each_visible_platform(self):
+        home = (SITE / "index.html").read_text(encoding="utf8")
+        for prefix in ("/", "/zh/"):
+            guide = (SITE / prefix.lstrip("/") / "guide/index.html").read_text(encoding="utf8")
+            for platform in ("windows", "macos", "linux"):
+                section = home.split(f'<section id="{platform}"', 1)[1].split("</section>", 1)[0]
+                self.assertIn(f'href="{prefix}guide/#agent-{platform}"', section)
+                self.assertEqual(guide.count(f'id="agent-{platform}"'), 1)
+            self.assertIn('href="#agent"', guide)
+            self.assertIn('tools/errasynth_mcp.py', guide)
+            self.assertIn('Standalone/AgentBridge', guide)
+            self.assertIn('Contents/Resources/AgentBridge', guide)
+            if self.facts["release_tag"] == "v0.4.30":
+                for target in (home, guide):
+                    self.assertIn("CHECK &amp; COPY", target)
+                    self.assertIn("COPY MCP CONFIG", target)
+                    self.assertIn("1.15.2", target)
+                self.assertIn("乐器必装 Agent Bridge 1.15.2", home)
+                self.assertIn("always installs Agent Bridge 1.15.2", home)
+                self.assertIn('id="agent-question"', guide)
+                self.assertIn('id="agent-copy"', guide)
+            for platform in ("linux", "macos"):
+                if any(k.startswith(platform + "-") for k in self.facts.get("native_channels", {})):
+                    topic = guide.split(f'id="agent-{platform}"', 1)[1].split("</details>", 1)[0]
+                    for text in ("COPY PROMPT", "Python Bridge", "3.10+", "pluginKind", "1.15.2"):
+                        self.assertIn(text, topic)
+                    for text in ("TEST CONNECTION", "CHECK &amp; COPY", "检查并复制"):
+                        self.assertNotIn(text, topic)
+            if "linux-x86_64" in self.facts.get("native_channels", {}):
+                self.assertIn("Python 3.10+", guide)
+                self.assertIn("/docs/LINUX_ZH.md", home)
+                self.assertIn("/docs/LINUX_FIRST.md", home)
+
+    def test_platform_links_target_real_bilingual_sections(self):
+        docs = archive_docs.generate()
+        origin = self.facts["site_url"].rstrip("/")
+        for name, text in docs.items():
+            self.assertNotIn(origin + "https:", text, name)
+            for url in re.findall(r"\]\((https://errasynth[.]pages[.]dev[^)]*)\)", text):
+                path, _, key = url[len(origin):].partition("#")
+                self.assertIn(path, ["/zh/changelog/", "/changelog/"], url)
+                if key:
+                    html = self.pages[path[1:] + "index.html"]
+                    self.assertEqual(html.count('id="' + key + '"'), 1, url)
+        for prefix in ("/zh/changelog/", "/changelog/"):
+            for anchor in ("macos", "linux", "windows", "platform-work"):
+                self.assertIn("(" + origin + prefix + "#" + anchor + ")", docs["README.md"])
+
     def test_repository_index_matches_both_languages(self):
         for name, result in archive_docs.generate().items():
             self.assertEqual((archive_docs.DOCS / name).read_text(encoding="utf8"), result, name)
         for page in self.pages.values():
-            for text in ("file://", "AppData", "WorkBuddy", "localhost", "127.0.0.1", "actions/runs/"):
+            # Workflow links are evidence. They are never binary, source or checksum downloads.
+            history = platform_timeline.load(SITE, self.rows)
+            expected = sorted(platform_timeline.evidence(row) for row in history if "run" in row)
+            self.assertEqual(sorted(re.findall(r'href="([^"]+/actions/runs/[0-9]+)"', page)), expected)
+            for group in re.findall(r'<details class="files">.*?</details>', page, re.S):
+                self.assertNotIn("actions/runs/", group)
+            for text in ("file://", "AppData", "WorkBuddy", "localhost", "127.0.0.1", "/artifacts/"):
                 self.assertNotIn(text, page)
 
 

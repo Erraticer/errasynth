@@ -11,30 +11,33 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth quick start · Preview a Sessions preset">
 <meta property="og:description" content="Get the Sessions library for Windows, macOS and Linux. Play a preset on the on-screen keys and try DEMO playback, effects and Agent Bridge on Windows.">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.29-dc44730-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.30-f6e6496-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/guide/">
 <link rel="icon" href="/assets/favicon.ico">
-<link rel="stylesheet" href="/assets/studio.css?v=nav2">
-<link rel="stylesheet" href="/assets/guide.css?v=library28">
+<link rel="stylesheet" href="/assets/studio.css?v=routes30">
+<link rel="stylesheet" href="/assets/guide.css?v=routes30">
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
-  <a href="/zh/guide/" lang="zh-Hans">中文</a>
+  <a id="guide-language" href="/zh/guide/" lang="zh-Hans">中文</a>
   <a class="small" href="/#download" aria-label="Download ErraSynth">Download</a>
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · QUICK START</div>
+  <nav class="quick-links"><a href="#agent">External Agent</a><a href="#windows-install">Upgrade</a><a href="#sessions">Import presets</a></nav>
   <h1 id="roll-demo">Preview a Sessions preset</h1>
-  <p class="lead">Windows, macOS and Linux share the same Sessions library. The Windows synth installer offers it as an option. The synth ZIP already includes it.</p>
+  <p class="lead">All platforms share 1,616 presets. The Windows synth installer offers them as an option. The synth ZIP and the full Linux package include them. Skip the extra download if you already have the library.</p>
   <section class="copy" id="sessions">
     <h2>Import the library</h2>
     <div>
       <p>Unzip the <a href="/#sessions">separate library</a>. Copy the inner <strong>ErraSynth Sessions</strong> folder into <strong>Presets</strong> under the location shown in <strong>SETTINGS → CONTENT</strong>. Back up any existing folder and copy only missing presets.</p>
-      <p><strong>Windows 0.4.29</strong> · In <strong>PRESETS → Options</strong>, choose <strong>Open presets folder</strong> to open the active folder. After copying, choose <strong>Refresh library</strong> from the same menu.</p>
-      <p><strong>Linux Pilot 1</strong> · Look for <code>ErraSynth/Presets/</code> under the system Documents folder, then choose <strong>PRESETS → Options → Refresh library</strong>. This build supports embedded demos.</p>
-      <p><strong>macOS</strong> · In Finder press ⇧⌘G and go to <code>~/Documents/ErraSynth/Presets/</code>. After copying, click <strong>PRESETS → REFRESH</strong>. Apple Silicon 0.4.15 Beta 1 does not play embedded demos. Saving a preset drops demo MIDI and tags, so keep the original.</p>
-      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.29.</p>
+      <p><strong>Windows 0.4.30</strong> · In <strong>PRESETS → Options</strong>, choose <strong>Open presets folder</strong> to open the active folder. After copying, choose <strong>Refresh library</strong> from the same menu.</p>
+      <p><strong>Linux 0.4.30</strong> · For a fresh setup, extract the full package and run <code>./Start-with-Sessions.sh</code>. A saved content path takes priority. For VST3, set <strong>SETTINGS → CONTENT</strong> to the extracted <code>Sessions</code> folder, then choose <strong>PRESETS → Options → Refresh library</strong>.</p>
+      <p>To keep an existing content folder, copy only missing sounds from <code>Sessions/Presets/ErraSynth Sessions</code> to the current <code>Presets/ErraSynth Sessions</code>. This preserves your edits. If your library is complete, choose the app-only version.</p>
+      <p><strong>macOS 0.4.30</strong> · Choose <strong>PRESETS → Options → Open presets folder</strong>. After copying, choose <strong>Refresh library</strong>.</p>
+      <p><strong>Older Mac 0.4.15 Beta 1</strong> · In Finder press ⇧⌘G and go to <code>~/Documents/ErraSynth/Presets/</code>. After copying, click <strong>PRESETS → REFRESH</strong>. This version does not play embedded demos. Saving a preset drops demo MIDI and tags, so keep the original.</p>
+      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.30.</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -71,13 +74,36 @@
     </div>
   </section>
   </details>
-  <section class="copy">
-    <h2>Ask an Agent</h2>
+  <section class="copy" id="agent">
+    <h2>Connect an external Agent</h2>
     <div>
-      <p><strong>Built-in chat.</strong> In the Windows instrument’s AI tab, configure a compatible endpoint, a model that supports tool calls and any required key. Provider fees may apply.</p>
-      <p><strong>External Agent.</strong> The Windows instrument installer includes Agent Bridge. In <strong>AI → EXTERNAL AGENT</strong>, use <strong>TEST CONNECTION</strong> to verify the instance. Choose COPY PROMPT for clients that can run local commands or COPY MCP CONFIG for a local MCP client.</p>
-      <p>Try the prompt below on a fresh default patch. A parameter readback confirms the value. Listen yourself if your model cannot receive audio.</p>
-      <blockquote>Change only ENV 1 Attack to 120 ms. Read the value back. Leave the oscillator, modulation and effects untouched.</blockquote>
+      <p>Run the assistant and instrument on the same computer under the same user account. Open <strong>AI → EXTERNAL AGENT</strong> in the target instance and keep it open.</p>
+      <details id="agent-windows" open>
+        <summary>Windows</summary>
+        <p><strong>Instrument</strong> · Choose <strong>CHECK &amp; COPY</strong>. After a successful check, paste the prompt into an assistant that can run local commands.</p>
+        <p>Switching panels or instances or copying something else cancels the check. Retry or use <strong>TEST CONNECTION</strong> followed by <strong>COPY PROMPT</strong>.</p>
+        <p>The synth installer always installs Bridge 1.15.2, even for VST3 only. Skill registration is optional. Keep <code>Standalone/AgentBridge</code> in a ZIP installation. FX can reuse this Bridge with a manual prompt.</p>
+      </details>
+      <details id="agent-macos" open>
+        <summary>macOS</summary>
+        <p><strong>0.4.30</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
+        <p>Only seeing MCP or a disabled config button? Check Python 3.10+ and the instrument’s AgentBridge folder, then reopen the panel. For “Not listening”, save your project and reopen the plug-in.</p>
+        <p>The instrument includes Bridge 1.15.2 on both chips. Keep <code>Contents/Resources/AgentBridge</code> intact. FX can use an existing local MCP connection.</p>
+        <p><strong>Apple Silicon 0.4.15 Beta 1</strong> · These apps omit the control scripts. Extract the matching project source. In your local MCP client run <code>tools/errasynth_mcp.py</code> with Python 3, passing the full script path as a separate argument.</p>
+      </details>
+      <details id="agent-linux" open>
+        <summary>Linux</summary>
+        <p><strong>0.4.30</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
+        <p>Only seeing MCP or a disabled config button? Check Python 3.10+ and the instrument’s AgentBridge folder, then reopen the panel. For “Not listening”, save your project and reopen the plug-in.</p>
+        <p>Both packages include Bridge 1.15.2. Keep <code>Standalone/AgentBridge</code> for the app or <code>Contents/Resources/AgentBridge</code> in the VST3 bundle.</p>
+        <p><strong>0.4.23 Pilot 1</strong> · The included Python 3 scripts need manual local MCP configuration.</p>
+      </details>
+      <p><strong>Check the target</strong> · Paste the app’s prompt first, then ask your assistant this question.</p>
+      <blockquote id="agent-question">Confirm the instance ID, plug-in type and version. For a synth, read the preset name and ENV 1 Attack. Don’t change any parameters.</blockquote>
+      <div class="agent-copy"><button type="button" id="agent-copy" hidden>Copy test question</button><span role="status" id="agent-status"></span></div>
+      <p>Compare the reply with the sound on screen. If they differ or you reopened the project, copy a fresh prompt. Don’t reuse the old port and ID.</p>
+      <p><strong>Using local MCP</strong> · Choose <strong>COPY MCP CONFIG</strong>, check the paths and merge it into your trusted client. Reconnect, then use <strong>COPY PROMPT</strong> to identify the instance.</p>
+      <p><strong>Built-in chat</strong> · A separate option in the Windows instrument. Set up an endpoint, a model with tool calling and any required provider key. Provider fees may apply.</p>
     </div>
   </section>
   <section class="copy">
@@ -92,13 +118,16 @@
     <h2>Downloads</h2>
     <div>
       <p><a href="/#windows">Windows x64</a> · Standalone and VST3 for both the synth and FX. No VST2 is included. Keep the original plug-in for VST2 projects. They won’t convert automatically. Both installers are unsigned. Check SHA-256 before installing.</p>
-      <p id="windows-install">Double-click the installer from your usual Windows desktop. Approve elevation when Windows asks. You don’t need to select “Run as administrator”. For upgrades, keep the original scope and folder if possible. You don’t need to uninstall first.</p>
-      <p><a href="/#macos">Apple Silicon beta</a> · Standalone, AU and VST3. Limited DAW testing, no Developer ID signature or Apple notarization. macOS may block it. This beta omits audio-to-MIDI and the Windows Bridge installer.</p>
-      <p><a href="/#linux">Linux pilot</a> · Ubuntu 24.04 x86_64. Standalone synth and VST3 instrument only. Unsigned. Desktop, audio hardware and DAW compatibility still need testing.</p>
+      <p id="windows-install">Double-click the installer from your usual Windows desktop. Approve elevation when Windows asks. You don’t need to select “Run as administrator”. Back up presets, save your project and quit your DAW, standalone apps, Bridge and Draft. Keep the original scope and folder. No need to uninstall first. Keep your VST2 plug-ins and personal presets. Avoid loading both installed and ZIP copies.</p>
+      <p>If you selected Sessions in the synth installer and the library is missing after another administrator approved the install, run <code>Sessions\AddSessions.exe</code> from the install folder as your regular account without elevation. If you skipped Sessions, download the separate library.</p>
+      <p><a href="/#windows-fx">Windows FX</a> · Upgrade FX and the instrument separately. Extract ZIPs to new folders, replace the whole .vst3 bundle and rescan.</p>
+      <p><strong>macOS 13+ · Beta</strong> · <a href="/#macos-arm64">Apple Silicon · arm64</a> · <a href="/#macos-x86_64">Intel Mac · x86_64</a><br>Check your processor and OS in About This Mac and download one ZIP. Back up, quit the host and replace whole app, VST3 or AU bundles. Ad hoc signed and not notarized. If blocked, stop and report it without changing security settings.</p>
+      <p><a href="/#linux-x86_64">Linux pilot</a> · Unsigned standalone and VST3 instrument for Ubuntu 24.04 x86_64. Quit the host and extract to a new folder. Run <code>./Standalone/ErraSynth</code> or scan <code>VST3</code>. Keep Modules and AgentBridge. Real DAWs, audio devices and XWayland remain untested.</p>
     </div>
   </section>
 </main>
 <footer><div class="wrap bar"><a class="brand" href="/">ErraSynth</a>
 <a href="https://github.com/Erraticer/errasynth">GitHub ↗</a>
 <a href="https://github.com/Erraticer/errasynth/blob/main/docs/AGENT_QUICKSTART_ZH.md">Agent Bridge · 中文 ↗</a></div></footer>
+<script src="/assets/guide.js?v=routes30"></script>
 </body></html>

@@ -4,7 +4,7 @@
             <span id="{key}-zip-size" class="zip-size">{size}</span>
           </summary>
           <div class="zip-guide">
-            <p data-zh="全部解压到新目录，保留文件夹结构。">Extract the entire ZIP to a new folder. Keep the folders together.</p>
+            <p data-zh="退出宿主和独立版，完整解压到新目录。插件不要和安装版混用。">Quit your DAW and standalone apps. Extract the whole ZIP to a new folder. Avoid duplicate plug-ins from the installer.</p>
             <dl>
               <dt data-zh="独立版">Standalone</dt>
               <dd><span data-zh="运行">Run</span> <code>Standalone\{product}.exe</code></dd>
@@ -12,7 +12,7 @@
               <dd data-zh="将 VST3\{product}.vst3 整个文件夹复制到宿主的插件目录并重新扫描。写入系统目录可能需要管理员权限。">Copy the entire VST3\{product}.vst3 folder to your DAW’s plug-in folder and rescan. System folders may need admin rights.</dd>
             </dl>
             <!-- synth-only -->
-            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。Agent Bridge 需手动配置。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Set up Agent Bridge manually.</p>
+            <p data-zh="解压不会自动导入音色。需要音色库时，以普通权限运行 Sessions\AddSessions.exe。外接助手时请保留 Standalone 下的 AgentBridge 文件夹，单用 VST3 也需要它。">Extraction does not import presets. To add the library, run Sessions\AddSessions.exe as a regular user. Keep Standalone/AgentBridge for external control, even with VST3 only.</p>
             <!-- /synth-only -->
             <!-- fx-only -->
             <p data-zh="使用时需接入音频源。FX 不含音色库和 Agent Bridge。">Connect an audio source. FX omits the preset library and Agent Bridge.</p>

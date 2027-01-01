@@ -6,13 +6,14 @@
 > **规则**：版本和发布渠道按下方日期核对，其他功能以对应章节的核对日期为准，
 > 所以本文只承诺"功能存在与否"，具体数字一律带日期。
 >
-> **2027-01-01** Windows 公开版为 **v0.4.29**，当前开发版为 **v0.4.30**。
-> **2026-12-26** 另行发布 [0.4.23 Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)，仅面向 Ubuntu 24.04 x86_64 试用。
+> **2027-01-01** Windows 公开版为 **v0.4.30**，当前开发版为 **v0.4.30**。
+> 同版本实验渠道为 [macOS Beta 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) 和 [Linux Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1)，构建和验收各自独立。
+> 分平台更新日志 · [Windows](https://errasynth.pages.dev/zh/changelog/#windows) · [macOS](https://errasynth.pages.dev/zh/changelog/#macos) · [Linux](https://errasynth.pages.dev/zh/changelog/#linux)
 > Windows 乐器支持在 ROLL 中将 DEMO 复制到 PROJECT。兼容乐句可选择保留调制轮（CC1）或仅复制音符。确认后替换音符、循环、摇摆和轮控。PROJECT 使用自己的速度，音符按 1/96 拍取整，轮控点保持原拍位。Save preset + MIDI… 将新示范存入预设副本，普通 SAVE 保留原示范。
 > 用 0.4.26 重存工程会丢失 PROJECT 调制轮控制点。请先在新版另存工程副本并导出 PROJECT MIDI。
 >
 > 同一安装范围更新时沿用原目录和组件，无需先卸载。请先关闭宿主、独立版和 Bridge。可从 PRESETS → Options → Open presets folder 打开当前预设目录。
-> Windows 0.4.29 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。沿用上一版的 420 份正式音色与 1,196 份预览音色，独立听审仍在进行。FX 不含音色库。
+> Windows 0.4.30 乐器可选安装 1,616 份 Sessions 音色，默认勾选，每份均带 MIDI。沿用上一版的 420 份正式音色与 1,196 份预览音色，独立听审仍在进行。FX 不含音色库。
 > Windows、macOS 和 Linux 用户可单独下载同一套 1,616 份预设。Apple Silicon 版 0.4.15 Beta 1 可浏览和载入音色，但不能播放内嵌 DEMO，另存时会丢失 MIDI 和标签。请保留原件，将修改另存为新文件。
 > 在 PRESETS 点按加载音色，按住带示范的条目约 350 毫秒试听，松手停止并保留音色。要跨页播放，请点底部 DEMO。切到 OSC 或 FX 可以边听边调，点顶栏停止。新工程的示例播放独立于宿主走带，旧工程沿用原设置。
 > MODULES 新增 Tidefold 和 Tide Teeth。修复一种多实例杂音，改善中文路径下的模块加载。MPE 上下区主通道的 CC64 现在对区内音符生效，升级前请备份旧工程并检查踏板自动化。
@@ -42,10 +43,10 @@
 | 版本 | 开发版 **0.4.30** | 见 CMakeLists.txt。Windows 公开版以 site/facts.json 为准 |
 | 构建标识 | 形如 `0ee938d` | 安装包文件名里带 commit 短 hash，用于对上是哪次构建 |
 | 许可 | **GPLv3**（整份产品） | 见 §9；引擎 fork 自 vital，所以必须 |
-| 平台 | Windows 10 / 11 x64 正式版，Apple Silicon Mac 实验版，Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
+| 平台 | Windows 10 / 11 x64 正式版、macOS 13 及以上实验版、Ubuntu 24.04 x86_64 实验版 | 各平台独立发布 |
 | 格式（Windows） | Standalone、**VST3** | 乐器和 FX 分别安装 |
-| Linux Pilot 1 | [下载与校验](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [试用与构建](LINUX.md) · [对应源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f) | 仅独立乐器和 VST3 乐器 |
-| macOS 下载 | [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) | 仅 arm64，独立于 Windows 正式版 |
+| Linux Pilot 1 | [下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) · [指南](LINUX.md) · [源码](https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1) | 仅独立乐器和 VST3 乐器 |
+| macOS Beta 1 | [下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) · [指南](MACOS_BUILD.md) · [源码](https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1) | Apple Silicon 和 Intel 分包，均含乐器和 FX |
 | 格式（macOS） | Standalone、**VST3**、**AU** | **不出 VST2**（也借此避开 Steinberg 头文件的分发限制） |
 | 运行时控制项 | **855** | = 789 引擎本体 + 64 用户模块槽 + 2 零散控制 |
 | 引擎静态参数 | **877** | 静态定义数，含未注册到宿主的参数 |
@@ -55,7 +56,7 @@
 | 效果器 | **10 块踏板** | 见 §5 |
 | 引擎结构 | 3 振荡器 · 2 滤波器 · 6 包络 · 8 LFO · 4 随机源 | 来自引擎常量，非估算 |
 | 控制口 | `127.0.0.1`，从 **9765** 起找第一个空闲端口 | 多开实例会看到 9766、9767… |
-| 公开下载 | [v0.4.29](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29) | Windows 合成器与 FX 安装器和免安装 ZIP，另有项目、引擎及 ModuleKit 编译器源码 |
+| 公开下载 | [v0.4.30](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30) | Windows 合成器与 FX 安装器和免安装 ZIP，另有项目、引擎及 ModuleKit 编译器源码 |
 
 > 控制项数量请注明版本、产品和计数方式。编写脚本时应查询目标实例实际提供的参数。
 
@@ -149,7 +150,8 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 
 ### 6.2 外部 Agent 与脚本
 
-- Windows 乐器安装器会安装或更新 Agent Bridge 1.15.1，个人 Skill 注册可选。在 AI → EXTERNAL AGENT 选择 COPY PROMPT 供可运行本机命令的客户端使用，或选择 COPY MCP CONFIG 接入支持本地 MCP 的客户端。无需在合成器内另填模型密钥。
+- Windows 乐器安装器安装或更新 Agent Bridge 1.15.2，个人 Skill 注册可选。FX 沿用乐器桥。Windows 乐器在 AI → EXTERNAL AGENT 用 CHECK & COPY 核对本机实例后复制提示，交给有本机命令权限的可信客户端。COPY PROMPT 跳过检查。支持本地 stdio MCP 的客户端可用 COPY MCP CONFIG。
+- macOS 和 Linux 的外部控制脚本需要本机 Python。客户端需获准启动解释器、读取脚本和访问本机实例。普通演奏无需启动脚本。
 - 先确定目标是乐器还是 FX，再核对端口和实例 ID。同一宿主可加载多个插件，单凭 PID 无法确认目标。详见[接入说明](AGENT_QUICKSTART_ZH.md)。
 - 协议：本机 `127.0.0.1` 上的 TCP，**换行分隔的 JSON**，一问一答。
 - 端口：从 `9765` 起找第一个空闲口；多个实例（独立版 + DAW 里的插件）各占一个。
@@ -246,12 +248,12 @@ reverb 立体声宽度、EQ 的 dry/wet 等）。
 - 安装向导提供简体中文和英文。
 - [官网 Windows 下载区](https://errasynth.pages.dev/#windows) 提供合成器和 FX 两个安装器。两者均未签名，请核对发布页的 SHA-256。
 - Sessions 会保留同名文件。若已勾选但导入未完成，请用目标账户以普通权限运行安装目录下的 `Sessions\AddSessions.exe`。
-- Windows 正式版为 `0.4.29`，构建号 `dc44730`。外部修改预设后，可在 **PRESETS → Options → Refresh library** 重新读取音色。
+- Windows 正式版为 `0.4.30`，构建号 `f6e6496`。外部修改预设后，可在 **PRESETS → Options → Refresh library** 重新读取音色。
 - 默认装到 `C:\Program Files\ErraSynth`（管理员安装）；
   选"仅当前用户"时退到 `%LOCALAPPDATA%\Programs\ErraSynth`。
 - **VST3 装成 bundle**（`ErraSynth.vst3` 文件夹），放公共 VST3 目录，
   因为插件要在自己旁边找 `Modules\`。
-- 0.4.29 不含 VST2。旧工程请保留原有 VST2 插件与目录，安装器不会把工程自动转换成 VST3。
+- 0.4.30 不含 VST2。旧工程请保留原有 VST2 插件与目录，安装器不会把工程自动转换成 VST3。
 
 ### 内容目录（用户的东西都在这）
 
@@ -305,10 +307,10 @@ Documents\ErraSynth\
 
 **要求**
 
-- Windows 10 / 11，**64 位**。使用 0.4.29 插件时，宿主需要支持 VST3。
-- macOS 仅提供 [Apple Silicon 实验版](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)。压缩包包含乐器和 FX 的独立版、AU 和 VST3。未做 Developer ID 签名与 Apple 公证，系统可能拦截。真实 DAW 验证有限。
-- 该实验版不含 Windows 版的 Agent Bridge 安装器及音频转 MIDI 功能。本文其余功能说明以 Windows 乐器为准。
-- Linux Pilot 1 仅面向 Ubuntu 24.04 x86_64，解压后运行独立乐器或让宿主扫描完整 VST3 包。无安装器或自动更新，不含 FX 插件、VST2、旋律转录或额外 Sessions 音色库。
+- Windows 10 / 11，**64 位**。使用 0.4.30 插件时，宿主需要支持 VST3。
+- macOS 13 及以上按硬件选 arm64 或 x86_64。使用临时本机签名，未用 Developer ID 签名，未通过 Apple 公证。系统拦截时请停止并记录提示。
+- 实验包不含 Windows 安装器、独立草稿进程或音频转 MIDI。自动化测试范围按各自发布记录核对。
+- Ubuntu 24.04 x86_64 仅提供乐器。带库包和轻量包均含 Bridge 1.15.2。新用户可用带库包里的启动脚本试听 1,616 个预设。已有完整库可只下载程序。保留完整 VST3 包和资源。没有 FX、VST2 或自动安装更新。
 - [Ubuntu 自动测试](https://github.com/Erraticer/errasynth/actions/runs/51999075885)使用 Xvfb、ALSA 空设备和 JUCE 测试宿主，已验证启动、MIDI 发声、状态恢复及五实例离线渲染。
 - 手动合成和演奏可离线使用，无需 ErraSynth 账号或 iLok。启动更新检查和远程模型请求需要联网。
 
@@ -318,7 +320,7 @@ Documents\ErraSynth\
 |---|---|
 | 签名与公证 | Windows 安装包未签名，Mac 实验版未做 Developer ID 签名和 Apple 公证。Linux 实验包未签名。系统可能拦截。 |
 | Linux | 真实 DAW、实体音频与 MIDI、桌面 X11 和 XWayland 待测。原生 Wayland、JACK、直接 PipeWire 和其他发行版均未验证。 |
-| Mac 实验版 | 只提供 Apple Silicon 预览包，真实宿主兼容性有待验证。 |
+| Mac 实验版 | 两个架构分别验证。VST3 测试宿主不能证明真实 DAW 兼容，也不能证明 AU 注册或实体声卡可用。 |
 | Serum 2 导入有损 | macro / S2 LFO / FX bus 等引擎里没有对应物，会替代并记说明 |
 | 缺波表会缺料 | 预设只是"指向表"的清单；没装 Serum 的 Tables 就读不到 |
 | `.errawt` 不是通用的 | Vital 打不开我们的波表 |

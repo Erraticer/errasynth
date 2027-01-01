@@ -192,3 +192,25 @@ html:has(#viewer[open]){overflow:hidden}
  .shot-nav a::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(102deg,#19171f,#3e325b 42%,#1b4143);opacity:0;transform:translateX(-40%);transition:opacity .24s,transform .36s}
  .shot-nav a:is(:hover,:focus-visible)::before{opacity:1;transform:translateX(0)}
 }
+.scope{display:block;height:0;scroll-margin-top:115px}
+.static-filters{display:flex;gap:16px;flex-wrap:wrap;color:var(--mint);padding:10px 0}
+#macos:target~#releases li:not([data-os=macos]),#linux:target~#releases li:not([data-os=linux]),#windows:target~#releases li:not([data-os=windows]),
+#macos:target~#platform-work [data-work=linux],#linux:target~#platform-work [data-work=macos],#windows:target~#platform-work,
+.scope:target~#timeline{display:none}
+.tools{scroll-margin:16px}
+#platform-work{margin-top:28px}
+#platform-work summary{font-size:clamp(16px,2.2vw,21px);gap:10px}
+#platform-work h3{font-weight:600;font-size:15px;color:var(--mint);margin:0 0 5px}
+#platform-work [data-work=linux] h3{color:#9ccfff}
+#platform-work [data-work=shared] h3{color:var(--accent)}
+#platform-work article{padding:18px 0 10px;grid-template-columns:clamp(160px,22vw,220px) minmax(0,1fr)}
+#platform-work article>div:first-child{flex-wrap:wrap;gap:0 16px}
+#platform-work article .perma{margin-top:0}
+#platform-work .work-lead{margin:0 0 18px;color:var(--soft);font-size:14px}
+.build-proof a{color:var(--mint);margin-right:6px}
+.build-proof a:hover{text-decoration:underline}
+@media(max-width:650px){
+ #platform-work .sha{font-size:12px}
+ #platform-work article>div:first-child{justify-content:space-between}
+ #platform-work>summary{line-height:1.38}
+}

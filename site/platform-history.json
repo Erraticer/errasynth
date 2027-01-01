@@ -1,0 +1,187 @@
+[
+  {
+    "date": "2027-01-01",
+    "target": "linux-x86_64",
+    "commit": "ba45146790d2515ffdffbb4b983afd5df96aa024",
+    "run": 53086395640,
+    "zh": "使用原版程序复测带库启动和仅程序两种用法。核对全部 1,616 个预设，抽查 15 次音色与 DEMO 读取，确认个人改动保留。",
+    "en": "Retested the same binary with and without the library. Verified all 1,616 preset files, checked 15 preset and DEMO reads, and confirmed that user edits survived."
+  },
+  {
+    "date": "2027-01-01",
+    "target": "linux-x86_64",
+    "commit": "77de8d1eb438af3b4d166bca2c836aa62c5fb4ce",
+    "run": 53079179045,
+    "tag": "v0.4.30-linux-pilot.1",
+    "zh": "Xvfb、ALSA 空设备和测试宿主。独立版及 VST3 通过解压后测试。",
+    "en": "The extracted app and VST3 passed tests with Xvfb, ALSA null and a test host."
+  },
+  {
+    "date": "2027-01-01",
+    "target": "macos-arm64",
+    "commit": "050915d5e71e4fb11588ef3095a293824a2a7e2b",
+    "run": 53079647595,
+    "tag": "v0.4.30-macos-beta.1",
+    "zh": "在 Apple Silicon 核对六个程序包，验证乐器和 FX 的 VST3。",
+    "en": "Checked all six Apple Silicon bundles and tested both VST3s."
+  },
+  {
+    "date": "2027-01-01",
+    "target": "macos-x86_64",
+    "commit": "050915d5e71e4fb11588ef3095a293824a2a7e2b",
+    "run": 53079647595,
+    "tag": "v0.4.30-macos-beta.1",
+    "zh": "在 Intel Mac 核对六个程序包，运行乐器与 FX 的 VST3 离线渲染。",
+    "en": "Checked all six Intel bundles and rendered the synth and FX VST3s offline."
+  },
+  {
+    "date": "2026-12-31",
+    "target": "linux-ports",
+    "commit": "0291c7010903acd1ddb42c0efc2fe0c00147d65f",
+    "run": 52917749587,
+    "zh": "在 Linux x86_64 和 ARM64 上重新构建依赖，复测 FXP、移相器和效果器。ARM64 只做验证。",
+    "en": "Rebuilt dependencies and retested FXP, the phaser and FX on Linux x86_64 and ARM64. ARM64 was a test target only."
+  },
+  {
+    "date": "2026-12-31",
+    "target": "linux",
+    "commit": "e5f6523820b795043508eb4172c80ba39f4bca21",
+    "zh": "把 Linux 实验分支中采样分析和波表导入的长度处理带回主线，避免编译器选错函数。",
+    "en": "Brought the Linux pilot’s sample and wavetable length handling to the shared code to avoid a compiler overload conflict."
+  },
+  {
+    "date": "2026-12-30",
+    "target": "shared",
+    "commit": "4f568215e53896dc120cd7a84f9545709f689a77",
+    "zh": "在 PRESETS 的刷新选项旁加入打开当前音色目录的入口，直接查看正在使用的文件夹。",
+    "en": "Added a shortcut next to Refresh library in PRESETS to open the active preset folder."
+  },
+  {
+    "date": "2026-12-27",
+    "target": "macos-x86_64",
+    "commit": "d97eda347ebee7a24647da407dda2b1672c27ced",
+    "run": 52134076155,
+    "zh": "修复 VST3 输入队列在 Mac 上的编译冲突。基于 0.4.25 源码，乐器和 FX 的独立版、AU、VST3 六个目标通过复测。",
+    "en": "Resolved a Mac build conflict in the VST3 input queue. All six targets passed on the 0.4.25 source baseline, covering the standalone app, AU and VST3 for both the instrument and FX."
+  },
+  {
+    "date": "2026-12-27",
+    "target": "macos-x86_64",
+    "commit": "ac17d5d59f4c8c9d03e50f231a4da0c40b803028",
+    "run": 52099617181,
+    "zh": "在 Intel Mac 上验证乐器和 FX 的独立版、AU 与 VST3 六个目标，并离线渲染两款 VST3。",
+    "en": "Checked all six Intel Mac targets for the synth and FX (standalone, AU and VST3) and rendered both VST3 plug-ins offline."
+  },
+  {
+    "date": "2026-12-27",
+    "target": "macos-x86_64",
+    "commit": "30abd965c43f2bade2c0dce7bbd518899a661ab6",
+    "run": 52084787072,
+    "zh": "先在 Intel Mac 验证乐器和内嵌 DEMO 试听流程。",
+    "en": "Checked the instrument and its embedded DEMO playback on Intel Mac."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "24093852b2d6fb8189a110cdb196af1d1257956f",
+    "run": 51999075885,
+    "zh": "用包内模块验证 DEMO，核对依赖说明。",
+    "en": "Checked DEMO playback with packaged modules and reviewed the dependency notices.",
+    "tag": "v0.4.23-linux-pilot.1"
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "08d28bb23417f33555e3cc0ef37969e7653bd90d",
+    "run": 51944011505,
+    "zh": "调整非英文文件名的测试样本，再次检查大小写不同的音色路径和索引。",
+    "en": "Adjusted the Unicode filename fixture and retested the preset index with paths differing only in case."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "6ffdb3f7b76d059bf31ca2390eedfeac7c29c39c",
+    "run": 51924613209,
+    "zh": "测试索引不可用时的回退、手动刷新音色信息和播放内嵌 DEMO。",
+    "en": "Checked index fallback, manual preset metadata refresh and live DEMO playback."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "shared",
+    "commit": "813a130da7fbdad1051cce61177e70c6e9f55297",
+    "zh": "手动刷新音色库时重新读取元数据，文件大小和时间戳没变也能重新检查。",
+    "en": "Changed a manual library refresh to read metadata again even when file size and timestamp stay the same."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "shared",
+    "commit": "a367348b4ebf46085cac76bc30253726841f965a",
+    "zh": "保留音色路径里的大小写，避免在区分大小写的文件系统上把两个文件当成同一个。",
+    "en": "Preserved letter case in preset paths so distinct files on case-sensitive volumes no longer share a cache entry."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "2c850b9f85e5a41e95aba699ba61352629f47e6e",
+    "run": 51907083939,
+    "zh": "在 Ubuntu 24.04 检查界面、通过 XDG 目录发现实例，以及包内 Python MCP 脚本的连接流程。",
+    "en": "Checked the UI, XDG instance discovery and the packaged Python MCP bridge on Ubuntu 24.04."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "9fd7bcb91c84e74f9442ee47e0e2be520552c849",
+    "run": 51901375339,
+    "zh": "以 0.4.23 源码为基础，在 JUCE 测试宿主中检查五个乐器实例和 Tide 模块。",
+    "en": "Used the 0.4.23 source baseline to check five instrument instances and the Tide module in a JUCE test host."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "ada45b03f91ea1d0b1b72f5dda17ec21c30ede09",
+    "run": 51879992781,
+    "zh": "调整四个以上引擎的机架注册，在同一个宿主中验证五个 VST3 乐器实例。",
+    "en": "Adjusted rack registration beyond four engines and checked five VST3 instrument instances in one host."
+  },
+  {
+    "date": "2026-12-26",
+    "target": "linux-x86_64",
+    "commit": "473d633a412e1787e1018f066428485cdef2063a",
+    "run": 51870991584,
+    "zh": "在 JUCE 测试宿主里检查 VST3 乐器的 MIDI 输入和状态保存。",
+    "en": "Checked VST3 MIDI input and plug-in state in a JUCE test host."
+  },
+  {
+    "date": "2026-12-25",
+    "target": "linux-x86_64",
+    "commit": "6bbc2d5a8f08b143fe381582fc9e756b7830aa19",
+    "run": 51823136316,
+    "zh": "在虚拟 X11 桌面和隔离的 ALSA 配置下检查乐器启动，未测试实体声卡。",
+    "en": "Tested instrument startup with a virtual X11 display and an isolated ALSA configuration. No hardware audio interface was involved."
+  },
+  {
+    "date": "2026-12-25",
+    "target": "linux-x86_64",
+    "commit": "a7d06266d23f4956945b80e31ce7f5251d57ebae",
+    "run": 51819872317,
+    "zh": "解决 Linux 上 64 位长度计算的编译冲突，完成首轮构建检查。",
+    "en": "Resolved a Linux build conflict in 64-bit length calculations and completed the first build check."
+  },
+  {
+    "date": "2026-12-21",
+    "target": "macos-arm64",
+    "commit": "4bb0aeac1eddb038a878158feaf91475ecc03373",
+    "run": 50805058959,
+    "zh": "基于 0.4.16 源码在 Apple Silicon 上通过构建验证。已安装的 0.4.15 Beta 1 不会随之升级。",
+    "en": "A build based on the 0.4.16 source passed checks on Apple Silicon. This did not update installed copies of 0.4.15 Beta 1."
+  },
+  {
+    "date": "2026-12-20",
+    "target": "macos-arm64",
+    "commit": "2be78bdcbe1c0b0784df055e3c2076e679adee48",
+    "run": 50605631675,
+    "zh": "验证原厂主题、音色状态和 AU 注册。",
+    "en": "Checked the factory themes, preset state and AU registration.",
+    "tag": "v0.4.15-macos-beta.1"
+  }
+]

@@ -52,9 +52,27 @@ python -B -X utf8 -m unittest discover -s site
 
 ## 下载平台
 
-`#windows` 与 `#macos` 分别直达 Windows 正式版和 Apple Silicon 实验版。`#mac-beta` 仍可用。手动选择的平台和 Windows 下载渠道分别保存在本机。旧版下载、试听、源码及更新日志锚点仍指向 Windows 内容。
+根页和中文页支持相同的直达地址。Windows 乐器用 `#windows`，FX 用 `#windows-fx`。Mac 分为 `#macos-arm64` 和 `#macos-x86_64`，Linux 为 `#linux-x86_64`。`#macos`、`#mac-beta`、`#linux`、`#linux-pilot` 等旧链接仍可使用。独立音色库使用 `#sessions`，原厂试听使用 `#listen`。中英文日志按 `#windows`、`#macos`、`#linux` 筛选，永久链接保留版本标签。
 
-Mac 标签、包名、源码名、字节数和 SHA-256 独立记录在 `facts.json` 的 `mac_prerelease`，使用同仓库 GitHub Pre-release 的四个附件。更新 Mac 时保持 Windows 的 `version`、`release_tag`、`installer_override` 和更新清单不变。请先核实公开的标签、资产和摘要，运行 `python -B -X utf8 site/build.py --check --verify-mac MAC_DIR --verify-downloads WINDOWS_DIR`，确认风险说明在下载按钮前可见。QQ 群仅用于交流与反馈。正式发布仅上传 `site/_dist/`。
+Windows 的安装器、ZIP、独立库和 `version.json` 对应正式版。实验版按实际附件登记到 `release-history.json`，在 `platform-history.json` 记录该架构的原生验证。只有验收过的公开版本才配置 `facts.json` 的 `native_channels` 及对应的 `version-<平台>.json`。每份只写 `version`、`platform`、`url` 和完整编译提交 `commit`。撤回一条渠道时一起删除该键和更新文件，重建并检查对应入口。保留旧版 `mac_prerelease` 和 `linux_pilot` 用于旧档及回退。
+
+Mac 两种架构共用同版本的 SHA256SUMS。Linux 完整版仅使用 `SHA256SUMS-With-Sessions.txt`，仅程序版和三份源码使用 `SHA256SUMS`。更新前核对同仓库的公开附件，再在仓库根目录验证三组文件。
+
+```text
+python -B -X utf8 site/build.py --check --verify-downloads WINDOWS_DIR --verify-mac MAC_DIR --verify-linux LINUX_DIR
+python -B -X utf8 site/archive_docs.py --check
+python -B -X utf8 -m unittest discover -s site
+```
+
+### 下载源
+
+独立音色库与三个平台共用下载源。网页在自动模式下只读本站 Cloudflare 的
+`/cdn-cgi/trace` 地区字段，CN 使用已配置的第三方中转，其余地区、超时、不可用或关闭
+JavaScript 时均可直接从 GitHub 下载。不会持久化地区或 IP。选择手动线路会跳过查询，
+重新选择自动可取消偏好。校验表、更新源和历史附件仍链接官方地址。修改
+`facts.json` 中的 `download_mirrors` 后重新生成站点即可换中转，清空数组可禁用。
+
+### 早期维护记录
 
 > 2026-12-19 同步 0.4.13（a7794a4）的合成器和 FX 安装包、源码、校验文件与两个更新清单，发布双语界面更新和皮肤说明。
 

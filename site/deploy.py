@@ -194,6 +194,12 @@ def stage(root, factory_media=None):
         actual = re.findall(r'<details class="zip-package".*?</details>', html, re.S)
         if actual != [block for block in pair.values() if block]:
             return fail("Stale Windows ZIP links. Rebuild the home page.")
+        import native_channels
+        try:
+            channels = native_channels.load(SITE, facts)
+            native_channels.render(SITE, html, channels, check=True)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            return fail(f"Native update channel rejected: {exc}")
         # Sessions is independent of the selected application and preview player.
         if facts.get("sessions_tag") or 'id="sessions-download"' in html:
             import release_pages
@@ -230,7 +236,7 @@ def stage(root, factory_media=None):
                     refs.add(url[1:])
                 elif url.startswith("/zh/#") and f'id="{url[5:]}"' in html:
                     continue
-                elif not (url.startswith(("https://", "/#")) or url in (*guides, "/")):
+                elif not (url.startswith(("https://", "/#")) or url in (*guides, "/", "/zh/")):
                     return fail(f"unexpected guide link: {url}")
         refs.difference_update(guides)
         refs = {ref for ref in refs if ref.partition("#")[0] not in guides}
@@ -349,6 +355,12 @@ def stage(root, factory_media=None):
     if not str(vdoc.get("url", "")).startswith("https://"):
         return fail(f"version.json url is not absolute: {vdoc.get('url')!r}")
     shutil.copy2(vpath, os.path.join(DIST, "version.json"))
+    if root == "release":
+        for channel in channels:
+            # Copy the exact reviewed file from Git, including the measured native commit.
+            name = f"version-{channel}.json"
+            shutil.copy2(Path(SITE) / name, Path(DIST) / name)
+            copied.append(name)
 
     # --- 6. host config ------------------------------------------------------
     # Cloudflare Pages reads these; other hosts ignore them harmlessly.

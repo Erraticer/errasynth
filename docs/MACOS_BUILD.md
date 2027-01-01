@@ -1,3 +1,39 @@
+# ErraSynth 0.4.30 · macOS 13+ · Beta 1
+
+[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md) · [Release notes](https://errasynth.pages.dev/changelog/#macos) · [更新日志](https://errasynth.pages.dev/zh/changelog/#macos)
+
+Choose **arm64** for Apple Silicon or **x86_64** for Intel. Each ZIP contains the instrument and FX as standalone apps, VST3 bundles and Audio Units. Compare `shasum -a 256` for your file with the release checksum table. Extract to a new folder and keep each bundle intact. The builds use ad hoc signatures and lack Developer ID signing and Apple notarization. If macOS blocks a file, stop and report the message.
+
+Apple Silicon 选 **arm64**，Intel 选 **x86_64**。用 `shasum -a 256` 核对下载文件和发布页校验表，解压到空目录。乐器和效果器各有独立版、VST3 和 AU。先在空白工程试用，保留完整程序包。系统提示拦截时请停止并记录提示，不要关闭系统安全保护。
+
+## External control / 外部控制
+
+Playing does not require Python. For a local client, use a working **Python 3.10+** and the instrument’s `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`. FX has no second copy. Check `python3 --version` before configuring the client. The panel can find a path that is only a developer tools stub. A sandboxed host may hide sessions.
+
+演奏无需 Python。外部控制需让可信客户端执行本机 Python 3.10+、读取乐器包内脚本并连接本机实例。先查解释器版本，路径存在并不保证能执行。重开后重新核对产品、端口和实例 ID。FX 沿用乐器脚本。没有 Windows 乐器的 CHECK & COPY、离线草稿进程或音频转 MIDI。
+
+For FX, configure MCP from the instrument, then use **COPY PROMPT** on the intended FX instance. If the panel only offers an existing MCP connection, check the instrument’s full bundle and the selected interpreter.
+
+控制 FX 时，可先用乐器配置 MCP，再回到目标 FX 实例点 **COPY PROMPT**。若面板只提示使用已有 MCP，请检查乐器包是否完整、所选解释器是否可运行。
+
+## Native build / 原生构建
+
+Use the matching architecture’s source archive, its `START.md` and the [tagged instructions](https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md). From its root on a native Mac with Xcode command line tools, CMake, Ninja and Python 3.10+, run `bash build-macos.sh --verify` first. The full build uses `bash build-macos.sh --jobs 2 --fx --all-formats --probes --fetch`. The fetch step can download the pinned Wasmtime C API.
+
+请用对应架构的源码包，在全新目录按标签说明构建。自动检查覆盖范围以本次发布记录为准。VST3 测试宿主和 AU 文件检查不能证明 AU 注册成功、真实 DAW 兼容或硬件工作正常。
+
+## Earlier releases / 历史版本
+
+[0.4.15 Beta 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1) is Apple Silicon only. Keep original presets because saving in that beta drops embedded MIDI and tags. 该旧版不播放内嵌示范，编辑请另存新文件。
+
+[Historical build notes / 早期构建记录](https://github.com/Erraticer/errasynth/blob/bcde8b5c7e20feb545cbc36294b2df0036323451/docs/MACOS_BUILD.md) apply to an older source layout.
+
+<details>
+<summary>Archive only · 060610c macOS · 历史记录，不适用于 0.4.30</summary>
+
+> These earlier instructions do not apply to the current packages. Keep platform security protections enabled.
+> 以下内容仅供旧版查阅。请勿按旧步骤改变安全设置。
+
 # macOS 端构建与打包 —— 操作指导
 
 > **适用坐标**：`060610c`（2026-10-15），外加本轮 `build-macos.sh` 的**树根修复**
@@ -359,3 +395,5 @@ python <skill>/scripts/verify_citations.py docs/MACOS_BUILD.md .
 ```
 
 期望：`引用 N 条，异常 0 条`，且无「裸缩写」告警。**改动源码后重跑一次**，行号漂了它会指出来。
+
+</details>

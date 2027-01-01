@@ -10,14 +10,14 @@
 <link rel="alternate" hreflang="zh-Hans" href="$origin/zh/changelog/">
 <link rel="alternate" hreflang="x-default" href="$origin/changelog/">
 <link rel="icon" href="/assets/favicon.ico">
-<link rel="stylesheet" href="/assets/releases.css?v=4">
-<script defer src="/assets/releases.js?v=4"></script>
+<link rel="stylesheet" href="/assets/releases.css?v=5">
+<script defer src="/assets/releases.js?v=5"></script>
 </head>
 <body id="top">
 <header><div class="bar">
-  <a class="brand" href="/"><img src="/assets/logo.png" alt="" width="44">ErraSynth</a>
+  <a class="brand" href="$home"><img src="/assets/logo.png" alt="" width="44">ErraSynth</a>
   <a id="language" lang="$alt" hreflang="$alt" href="$alt_route">$switch</a>
-  <a id="download" href="/#download">$download <span aria-hidden="true">↓</span></a>
+  <a id="download" href="${home}#download">$download <span aria-hidden="true">↓</span></a>
 </div></header>
 <main>
   <div class="masthead">
@@ -35,10 +35,13 @@
     </div>
   </div>
   <div id="nothing" hidden><span role="status">$empty</span> <button type="button" id="clear">$reset</button></div>
+  <noscript><nav class="static-filters" aria-label="$title"><a href="#top">$all_label</a><a href="#windows">Windows</a><a href="#macos">macOS</a><a href="#linux">Linux</a></nav></noscript>
+  <span id="windows" class="scope"></span><span id="macos" class="scope"></span><span id="linux" class="scope"></span>
   <ol id="releases">$entries</ol>
+  $platform_work
   $timeline
   <a class="back upper" href="#top">$top ↑</a>
-  <a class="back" href="/">← ErraSynth</a>
+  <a class="back" href="$home">← ErraSynth</a>
 </main>
 <dialog id="viewer" aria-label="$title">
   <form method="dialog"><button aria-label="$close" autofocus>×</button></form>

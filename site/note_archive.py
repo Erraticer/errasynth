@@ -35,7 +35,7 @@ def name_for(image):
 
 def windows_sources(version):
     # These releases ship the same compiler archive under their own release tag.
-    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29") else version
+    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29", "0.4.30") else version
     return [f"errasynth-source-{version}.tar.gz", f"errasynth-vital-source-{version}.tar.gz",
             f"ErraSynth-ModuleKit-Windows-source-{kit}.zip"]
 
@@ -58,14 +58,19 @@ def check_downloads(row, match, facts):
                 or not DIGEST.fullmatch(f["sha256"])):
             raise ValueError(f"Missing or malformed public attachment in {tag}")
     names = [f["name"] for f in files]
-    if channel == "macos-beta":
-        if "build" in row:
+    if channel == "macos-beta" and tag == "v0.4.15-macos-beta.1":
+        if "build" in row or row["platform"] != "macOS arm64":
             raise ValueError("A Mac build cannot inherit a Windows revision")
         expected = [f"ErraSynth-{version}-macOS-arm64-beta.{number}.zip",
                     f"ErraSynth-{version}-macOS-source-beta.{number}.tar.gz",
                     "README-macOS.md", "SHA256SUMS.txt"]
     elif not isinstance(build, str) or not REV.fullmatch(build):
         raise ValueError(f"Invalid build for {tag}")
+    elif channel == "macos-beta":
+        import native_channels as native
+        if row["platform"] != native.mac_platform(files):
+            raise ValueError("Mac architecture and binary disagree")
+        expected = native.mac_files(row["platform"], version, build)
     elif channel == "linux-pilot":
         stem = f"ErraSynth-{version}-Linux-x86_64-pilot-{build[:10]}"
         wasmtime = [n for n in names if re.fullmatch(r"wasmtime-v\d+\.\d+\.\d+-src\.tar\.gz", n)]
@@ -73,6 +78,12 @@ def check_downloads(row, match, facts):
             raise ValueError("Missing Wasmtime source")
         expected = [stem + suffix + ".tar.gz" for suffix in ("", "-project-source", "-patched-source")]
         expected += ["SHA256SUMS", *wasmtime]
+        import native_channels as native
+        if tag == "v0.4.30-linux-pilot.1" or native.LINUX_SUMS in names:
+            if tag in native.OLDER:
+                raise ValueError("The original Ubuntu pilot has no bundled library")
+            bundle = native.with_sessions(stem + ".tar.gz")
+            expected += [bundle, native.LINUX_SUMS]
     else:
         expected = [f"ErraSynth{fx}_Setup_{tag}_{build[:7]}.exe" for fx in ("", "_FX")]
         sources = windows_sources(version)
@@ -81,12 +92,12 @@ def check_downloads(row, match, facts):
         if number >= (0, 4, 6):
             expected.append("SHA256SUMS.txt")
         # .27 originally had six assets. Its two ZIPs arrived after the release.
-        # Both .28 and .29 shipped the two complete ZIP groups with 1,616 presets.
-        bundled = tag in ("v0.4.28", "v0.4.29")
-        if bundled or (number >= (0, 4, 27) and WINDOWS_SUMS in names):
+        # From .28 to .30 the two Windows ZIPs and the independent library are required.
+        bundled = tag in ("v0.4.28", "v0.4.29", "v0.4.30")
+        if bundled or number == (0, 4, 27) or (number > (0, 4, 30) and WINDOWS_SUMS in names):
             expected += [f"ErraSynth{fx}_Windows_x64_{tag}_{build[:7]}.zip" for fx in ("", "_FX")]
             expected.append(WINDOWS_SUMS)
-        if bundled or (number > (0, 4, 29) and SESSIONS_SUMS in names):
+        if bundled or (number > (0, 4, 30) and SESSIONS_SUMS in names):
             count = 1616 if bundled else facts["windows_sessions"]["total"]
             expected += [sessions_name(tag, count), SESSIONS_SUMS]
     if Counter(expected) != Counter(names):
@@ -104,6 +115,11 @@ def check_downloads(row, match, facts):
         if tag == facts[key]["tag"]:
             pins = [facts[key]]
     indexed = {a["name"]: a for a in files}
+    if channel == "linux-pilot" and native.LINUX_SUMS in indexed:
+        item, manifest = indexed[bundle], indexed[native.LINUX_SUMS]
+        line = (item["sha256"] + "  " + bundle + "\n").encode("ascii")
+        if len(line) != manifest["bytes"] or sha256(line).hexdigest() != manifest["sha256"]:
+            raise ValueError("The Linux bundle requires its own matching checksum")
     if SESSIONS_SUMS in indexed:
         bank, = [f for f in files if f["name"].startswith("ErraSynth-Sessions-")]
         sums = indexed[SESSIONS_SUMS]
@@ -174,6 +190,9 @@ def file_list(row, kind, language, latest):
                      "Archived build. Back up projects and keep the plug-ins they depend on.")),
     }
     hint = notes[kind][0 if zh else 1]
+    if kind == "macos" and build:
+        hint = ("请按芯片选包。临时签名，未经公证。请备份后用空白工程试用。" if zh else
+                "Match your Mac chip. Ad hoc signed and not notarized. Back up and use a blank project.")
     commit = (('构建 ' if zh else 'Build ') + f'<a class="sha" href="{REPO}/commit/{build}">{build[:7]}</a> · '
               if build else "")
     parts = [f'<details class="files"><summary>{title} · {len(row["files"])}</summary>',

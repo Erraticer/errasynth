@@ -8,6 +8,31 @@
 
 The earliest tree already declared 0.4.0. These entries include work in progress. For downloads, see the public releases.
 
+## macOS 与 Linux 开发记录
+
+以下源码提交和云测未单独发包。下载以对应平台的公开发行记录为准。
+
+[macOS](https://errasynth.pages.dev/zh/changelog/#macos) · [Linux](https://errasynth.pages.dev/zh/changelog/#linux)
+
+- [2027-01-01 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-ba45146) 使用原版程序复测带库启动和仅程序两种用法。核对全部 1,616 个预设，抽查 15 次音色与 DEMO 读取，确认个人改动保留。 [云测 · ba45146](https://github.com/Erraticer/errasynth/actions/runs/53086395640)
+- [2026-12-31 · Linux · x86_64 / ARM64](https://errasynth.pages.dev/zh/changelog/#dev-linux-0291c70) 在 Linux x86_64 和 ARM64 上重新构建依赖，复测 FXP、移相器和效果器。ARM64 只做验证。 [云测 · 0291c70](https://github.com/Erraticer/errasynth/actions/runs/52917749587)
+- [2026-12-31 · Linux](https://errasynth.pages.dev/zh/changelog/#dev-linux-e5f6523) 把 Linux 实验分支中采样分析和波表导入的长度处理带回主线，避免编译器选错函数。 [源码 · e5f6523](https://github.com/Erraticer/errasynth/commit/e5f6523820b795043508eb4172c80ba39f4bca21)
+- [2026-12-30 · macOS / Linux](https://errasynth.pages.dev/zh/changelog/#dev-shared-4f56821) 在 PRESETS 的刷新选项旁加入打开当前音色目录的入口，直接查看正在使用的文件夹。 [源码 · 4f56821](https://github.com/Erraticer/errasynth/commit/4f568215e53896dc120cd7a84f9545709f689a77)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/zh/changelog/#dev-macos-d97eda3) 修复 VST3 输入队列在 Mac 上的编译冲突。基于 0.4.25 源码，乐器和 FX 的独立版、AU、VST3 六个目标通过复测。 [云测 · d97eda3](https://github.com/Erraticer/errasynth/actions/runs/52134076155)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/zh/changelog/#dev-macos-ac17d5d) 在 Intel Mac 上验证乐器和 FX 的独立版、AU 与 VST3 六个目标，并离线渲染两款 VST3。 [云测 · ac17d5d](https://github.com/Erraticer/errasynth/actions/runs/52099617181)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/zh/changelog/#dev-macos-30abd96) 先在 Intel Mac 验证乐器和内嵌 DEMO 试听流程。 [云测 · 30abd96](https://github.com/Erraticer/errasynth/actions/runs/52084787072)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-08d28bb) 调整非英文文件名的测试样本，再次检查大小写不同的音色路径和索引。 [云测 · 08d28bb](https://github.com/Erraticer/errasynth/actions/runs/51944011505)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-6ffdb3f) 测试索引不可用时的回退、手动刷新音色信息和播放内嵌 DEMO。 [云测 · 6ffdb3f](https://github.com/Erraticer/errasynth/actions/runs/51924613209)
+- [2026-12-26 · macOS / Linux](https://errasynth.pages.dev/zh/changelog/#dev-shared-813a130) 手动刷新音色库时重新读取元数据，文件大小和时间戳没变也能重新检查。 [源码 · 813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- [2026-12-26 · macOS / Linux](https://errasynth.pages.dev/zh/changelog/#dev-shared-a367348) 保留音色路径里的大小写，避免在区分大小写的文件系统上把两个文件当成同一个。 [源码 · a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-2c850b9) 在 Ubuntu 24.04 检查界面、通过 XDG 目录发现实例，以及包内 Python MCP 脚本的连接流程。 [云测 · 2c850b9](https://github.com/Erraticer/errasynth/actions/runs/51907083939)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-9fd7bcb) 以 0.4.23 源码为基础，在 JUCE 测试宿主中检查五个乐器实例和 Tide 模块。 [云测 · 9fd7bcb](https://github.com/Erraticer/errasynth/actions/runs/51901375339)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-ada45b0) 调整四个以上引擎的机架注册，在同一个宿主中验证五个 VST3 乐器实例。 [云测 · ada45b0](https://github.com/Erraticer/errasynth/actions/runs/51879992781)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-473d633) 在 JUCE 测试宿主里检查 VST3 乐器的 MIDI 输入和状态保存。 [云测 · 473d633](https://github.com/Erraticer/errasynth/actions/runs/51870991584)
+- [2026-12-25 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-6bbc2d5) 在虚拟 X11 桌面和隔离的 ALSA 配置下检查乐器启动，未测试实体声卡。 [云测 · 6bbc2d5](https://github.com/Erraticer/errasynth/actions/runs/51823136316)
+- [2026-12-25 · Ubuntu · x86_64](https://errasynth.pages.dev/zh/changelog/#dev-linux-a7d0626) 解决 Linux 上 64 位长度计算的编译冲突，完成首轮构建检查。 [云测 · a7d0626](https://github.com/Erraticer/errasynth/actions/runs/51819872317)
+- [2026-12-21 · Apple Silicon](https://errasynth.pages.dev/zh/changelog/#dev-macos-4bb0aea) 基于 0.4.16 源码在 Apple Silicon 上通过构建验证。已安装的 0.4.15 Beta 1 不会随之升级。 [云测 · 4bb0aea](https://github.com/Erraticer/errasynth/actions/runs/50805058959)
+
 ## 0.4.0 公开发布前
 
 日期采用 UTC。文字条目链接至对应改动，图片条目链接至所拍 Windows VST3 构建的源码版本。
@@ -118,6 +143,31 @@ The earliest tree already declared 0.4.0. These entries include work in progress
 - 2026-12-26 · [0e89dae](https://github.com/Erraticer/errasynth/commit/0e89dae4d5a7030ca4eee4606740731f875e4887) · 踩住延音踏板时切换 MPE 分区，松开踏板后，原分区的音符也会停止延音。重置控制器同样能解除延音。
 - 2026-12-27 · [034c966](https://github.com/Erraticer/errasynth/commit/034c9664c1654de5cceb8257e39674fba30bb3e4) · 扫描音色库时，只有遇到同名文件才会沿着文件链接检查重复项，减少了打开文件夹的次数。
 - 2026-12-27 · [1ad5806](https://github.com/Erraticer/errasynth/commit/1ad5806eec9729fe0a94e563612f311d621539bd) · 宿主刚好停止处理音频时，点停止也能结束 DEMO 试听。紧接着再点播放，新一轮试听不会被上一次停止操作打断。
+
+## macOS and Linux development
+
+These commits and checks are not separate releases. See the published builds for each platform.
+
+[macOS](https://errasynth.pages.dev/changelog/#macos) · [Linux](https://errasynth.pages.dev/changelog/#linux)
+
+- [2027-01-01 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-ba45146) Retested the same binary with and without the library. Verified all 1,616 preset files, checked 15 preset and DEMO reads, and confirmed that user edits survived. [Check · ba45146](https://github.com/Erraticer/errasynth/actions/runs/53086395640)
+- [2026-12-31 · Linux · x86_64 / ARM64](https://errasynth.pages.dev/changelog/#dev-linux-0291c70) Rebuilt dependencies and retested FXP, the phaser and FX on Linux x86_64 and ARM64. ARM64 was a test target only. [Check · 0291c70](https://github.com/Erraticer/errasynth/actions/runs/52917749587)
+- [2026-12-31 · Linux](https://errasynth.pages.dev/changelog/#dev-linux-e5f6523) Brought the Linux pilot’s sample and wavetable length handling to the shared code to avoid a compiler overload conflict. [Source · e5f6523](https://github.com/Erraticer/errasynth/commit/e5f6523820b795043508eb4172c80ba39f4bca21)
+- [2026-12-30 · macOS / Linux](https://errasynth.pages.dev/changelog/#dev-shared-4f56821) Added a shortcut next to Refresh library in PRESETS to open the active preset folder. [Source · 4f56821](https://github.com/Erraticer/errasynth/commit/4f568215e53896dc120cd7a84f9545709f689a77)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/changelog/#dev-macos-d97eda3) Resolved a Mac build conflict in the VST3 input queue. All six targets passed on the 0.4.25 source baseline, covering the standalone app, AU and VST3 for both the instrument and FX. [Check · d97eda3](https://github.com/Erraticer/errasynth/actions/runs/52134076155)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/changelog/#dev-macos-ac17d5d) Checked all six Intel Mac targets for the synth and FX (standalone, AU and VST3) and rendered both VST3 plug-ins offline. [Check · ac17d5d](https://github.com/Erraticer/errasynth/actions/runs/52099617181)
+- [2026-12-27 · Intel Mac](https://errasynth.pages.dev/changelog/#dev-macos-30abd96) Checked the instrument and its embedded DEMO playback on Intel Mac. [Check · 30abd96](https://github.com/Erraticer/errasynth/actions/runs/52084787072)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-08d28bb) Adjusted the Unicode filename fixture and retested the preset index with paths differing only in case. [Check · 08d28bb](https://github.com/Erraticer/errasynth/actions/runs/51944011505)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-6ffdb3f) Checked index fallback, manual preset metadata refresh and live DEMO playback. [Check · 6ffdb3f](https://github.com/Erraticer/errasynth/actions/runs/51924613209)
+- [2026-12-26 · macOS / Linux](https://errasynth.pages.dev/changelog/#dev-shared-813a130) Changed a manual library refresh to read metadata again even when file size and timestamp stay the same. [Source · 813a130](https://github.com/Erraticer/errasynth/commit/813a130da7fbdad1051cce61177e70c6e9f55297)
+- [2026-12-26 · macOS / Linux](https://errasynth.pages.dev/changelog/#dev-shared-a367348) Preserved letter case in preset paths so distinct files on case-sensitive volumes no longer share a cache entry. [Source · a367348](https://github.com/Erraticer/errasynth/commit/a367348b4ebf46085cac76bc30253726841f965a)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-2c850b9) Checked the UI, XDG instance discovery and the packaged Python MCP bridge on Ubuntu 24.04. [Check · 2c850b9](https://github.com/Erraticer/errasynth/actions/runs/51907083939)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-9fd7bcb) Used the 0.4.23 source baseline to check five instrument instances and the Tide module in a JUCE test host. [Check · 9fd7bcb](https://github.com/Erraticer/errasynth/actions/runs/51901375339)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-ada45b0) Adjusted rack registration beyond four engines and checked five VST3 instrument instances in one host. [Check · ada45b0](https://github.com/Erraticer/errasynth/actions/runs/51879992781)
+- [2026-12-26 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-473d633) Checked VST3 MIDI input and plug-in state in a JUCE test host. [Check · 473d633](https://github.com/Erraticer/errasynth/actions/runs/51870991584)
+- [2026-12-25 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-6bbc2d5) Tested instrument startup with a virtual X11 display and an isolated ALSA configuration. No hardware audio interface was involved. [Check · 6bbc2d5](https://github.com/Erraticer/errasynth/actions/runs/51823136316)
+- [2026-12-25 · Ubuntu · x86_64](https://errasynth.pages.dev/changelog/#dev-linux-a7d0626) Resolved a Linux build conflict in 64-bit length calculations and completed the first build check. [Check · a7d0626](https://github.com/Erraticer/errasynth/actions/runs/51819872317)
+- [2026-12-21 · Apple Silicon](https://errasynth.pages.dev/changelog/#dev-macos-4bb0aea) A build based on the 0.4.16 source passed checks on Apple Silicon. This did not update installed copies of 0.4.15 Beta 1. [Check · 4bb0aea](https://github.com/Erraticer/errasynth/actions/runs/50805058959)
 
 ## Before the 0.4.0 release
 

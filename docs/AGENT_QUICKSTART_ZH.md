@@ -2,11 +2,13 @@
 
 在目标实例打开 **AI → External Agent**。使用能运行本机命令的桌面助手时，无需先配置 MCP。
 
-- **Windows 乐器**　有「检查并复制 / CHECK & COPY」时，点击后等本机核验通过，再粘给 Codex。使用 0.4.29 或 Windows FX 时，先点 TEST CONNECTION，再点 COPY PROMPT。也可在本机 PowerShell 中只运行提示里以 `&` 开头的命令。
-- **Linux 实验版**　0.4.23 的独立版和 VST3 已附 Python Bridge。请保留整个目录，在外部助手面板复制 MCP 配置，核对脚本路径后合并到本机客户端。移动插件后要更新配置。
-- **macOS 实验版**　0.4.15 Beta 1 的成品不带脚本。如需手动接入，从同版源码包取出完整项目，用本机 Python 3 启动项目的 `tools/errasynth_mcp.py`。请把脚本的绝对路径作为单独的参数，不要套用 Windows 路径。
+- **Windows 乐器**　从 0.4.30 起，点击「检查并复制 / CHECK & COPY」，等本机核验通过，再粘给 Codex。检查期间请停留在面板中，保留当前剪贴板内容。若检查取消，请回到目标实例重试。使用 0.4.29 或 Windows FX 时，先点 TEST CONNECTION，再点 COPY PROMPT。也可以在自己电脑上的 PowerShell 中，只运行该插件刚生成的 `&` 开头的整条命令。
+- **macOS 0.4.30 实验版**　Apple Silicon 和 Intel 各有独立压缩包。乐器的 .app、VST3 和 AU 内均附带 `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`。请保留完整包。FX 可使用乐器附带的脚本。早期 0.4.15 Beta 1 的成品没有这个脚本。
+- **Linux 0.4.30 实验版**　独立乐器脚本在解压目录下的 `Standalone/AgentBridge/tools/errasynth_mcp.py`，VST3 乐器在包内的 `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`。保留完整目录。旧 0.4.23 Pilot 1 也附带了当时版本的脚本。
 
-新构建如果附带 Python Bridge，可在面板中核对脚本和解释器，使用 COPY PROMPT 或 COPY MCP CONFIG。由本机客户端按提示运行，插件不会替你注册或启动它。Python 版没有 Windows Skill 注册和离线 Draft 助手。
+**macOS 和 Linux 的两种入口**　请先确认同机有可用的 Python 3.10 或更高版本。正常演奏不用 Python。在 AI → External Agent 核对解释器和脚本，使用 COPY PROMPT 交给能运行本机命令的助手，或把 COPY MCP CONFIG 的内容合并到本地 MCP 客户端，重新连接。如果客户端的运行环境不同，请把解释器改为该环境里可用的 Python 绝对路径，保留 `-I -B -X utf8` 和单独的脚本路径参数。更换目录后重新复制配置。插件不会替你注册或启动客户端。Python 版没有 Windows Skill 注册和离线 Draft 助手。
+
+**macOS FX 或按钮不可用时**　FX 包内没有第二份脚本。先在同版本的乐器上复制并配置 MCP，再回到目标 FX 点 COPY PROMPT。若面板没有找到可运行的解释器和完整脚本，COPY MCP CONFIG 会变灰，COPY PROMPT 只提供已有 MCP 连接的核验提示。检查乐器包和解释器后重新打开面板。请勿把乐器的实例提示当成 FX 的目标。
 
 本机核验只确认当前端口和实例 ID，不能证明外部客户端已经连上。先请助手只读报告实例、类型和版本，核对后再改音色。重开实例后重新复制，切勿使用别人的端口或旧会话。
 
@@ -22,7 +24,7 @@ Bridge 1.15.1 起，`no_instance` 时可查看 `diagnostics`。若 `cardsSeen=0`
 
 创建全新音色且用户同意离线制作时，在同一 Bridge 使用 `--draft --help`。仅当返回 `available: true`，并列出 `--draft --file PLAN.json` 和 `saveAs` 时才继续。部分旧版即便不支持草稿也会正常退出。修改当前工程时，请保留原目标并等待连接恢复。
 
-如果面板提示 Bridge 版本无法确认或与插件不同，可先点 TEST CONNECTION。核验通过后可以继续使用已支持的实时工具。需要完整功能时，更新 Windows 乐器版，重开宿主后从目标实例重新复制提示。
+如果 Windows 面板提示 Bridge 版本无法确认或与插件不同，可先点 TEST CONNECTION。核验通过后可以继续使用已支持的实时工具。需要完整功能时，更新 Windows 乐器版，重开宿主后从目标实例重新复制提示。
 
 先检查 `pluginKind`。编辑波表请选择 `instrument`。如果是 `effect`，用 `readout` 读取 `effect_chain_order`，检查 `effectChain` 中的顺序、启用项与全局旁通，在宿主中用同一段输入对比。多个实例共用一个宿主 PID 时，请确认目标端口并复用对应的 `sessionArgs`。
 
@@ -226,7 +228,7 @@ loadPct 是累计回调耗时占音频时长的百分比。windowLoadPct 给出�
 
 ## Windows 安装版快速连接
 
-Windows 合成器首次安装默认勾选 Agent Bridge 和当前用户技能注册，可分别取消。技能位于 ~/.agents/skills/errasynth。
+Windows 乐器 0.4.29 起，安装器会安装或更新 Agent Bridge，仅装 VST3 也包含它。当前用户的 Skill 注册可以取消，技能位于 `~/.agents/skills/errasynth`。单独安装 FX 不会安装 Bridge。
 支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
 在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
 把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。
@@ -235,9 +237,9 @@ Windows 合成器首次安装默认勾选 Agent Bridge 和当前用户技能注�
 
 在 AI 页选择 CHAT IN ERRASYNTH，填写服务地址、模型和 API 密钥即可使用内置对话。要使用外部助手，在启动卡或 AI 页选 EXTERNAL AGENT，原有聊天内容会保留。也可以从 SETTINGS → AI AGENT 进入。
 
-**临时连接**  适用于可以执行本机命令的桌面助手。点击 COPY PROMPT，把完整提示粘贴给助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。不需要给助手 API 密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。
+**临时连接**  适用于可以执行本机命令的桌面助手。Windows 0.4.30 乐器优先点 CHECK & COPY，等核验成功后粘贴。Windows 也可点 TEST CONNECTION 检查，再点 COPY PROMPT。macOS 和 Linux 实验版请直接点 COPY PROMPT，先让助手按提示只读核对目标。把完整提示交给可信的本机助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。提示里无需附密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。
 
-**长期使用**  适用于支持本地 stdio MCP 的宿主。在外部面板点 TEST CONNECTION，确认 Bridge 可访问当前实例。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可单独填写 command 和 env。重新连接后调用 list_instances，确认目标端口。无需另装 Python。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
+**长期使用**  适用于支持本地 stdio MCP 的宿主。Windows 可在外部面板点 TEST CONNECTION，确认 Bridge 可访问当前实例。macOS 和 Linux 可通过 COPY PROMPT 中的只读检查核对目标。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可分别填写 command、args 和 env。重新连接后调用 list_instances，再核对目标实例 ID。Windows 随包桥无需另装 Python。macOS 和 Linux 请使用本机可运行的 Python 3.10 或更高版本。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
 
 **仅聊天的模型**  若宿主既不能执行本机命令，也不支持本地 MCP，提示和 Skill 都无法直接控制合成器。可选择内置 API 对话。
 

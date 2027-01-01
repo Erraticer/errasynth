@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import re
 import unittest
 from unittest.mock import patch
 
@@ -39,10 +40,13 @@ class InstallerTests(unittest.TestCase):
         self.template = self.root / "index.template.html"
         self.template.write_bytes((site / self.template.name).read_bytes())
         for route in ("showcase/index.html", "zh/showcase/index.html",
-                      "release-history.json", "development-history.json", "_releases.template.html",
+                      "release-history.json", "development-history.json", "platform-history.json", "_releases.template.html",
                       "windows-zip.json"):
             (self.root / route).parent.mkdir(parents=True, exist_ok=True)
             (self.root / route).write_bytes((site / route).read_bytes())
+
+        for name in ("_native-panel.html", *(f"version-{k}.json" for k in self.facts.get("native_channels", {}))):
+            (self.root / name).write_bytes((site / name).read_bytes())
 
         # Keep the isolated release archive in sync with the tiny installer fixtures.
         history = self.root / "release-history.json"
@@ -112,17 +116,29 @@ class InstallerTests(unittest.TestCase):
         beta = self.facts["mac_prerelease"]
         mac = mac.split("</section>", 1)[0]
         before, after = mac.split('id="mac-download"')
-        self.assertNotIn("<details", before)
-        for word in ("Apple Silicon", "Intel", "VST3", "AU", "独立版", "临时签名",
-                     "未经 Apple 公证", "拦截", "DAW", "空白工程", "备份", "重要工程",
-                     "not notarized", "may block", "Back up", "blank project"):
-            self.assertIn(word, before)
-        self.assertIn("Experimental Mac ZIP", after)
-        self.assertIn("下载 Mac 实验版", after)
-        prefix = self.facts["repo_url"] + "/releases/download/" + beta["tag"] + "/"
-        for name in (beta["name"], beta["source"], "README-macOS.md", "SHA256SUMS.txt"):
-            self.assertIn(f'href="{prefix}{name}"', after)
-        self.assertIn(beta["sha256"], after)
+        if "macos-arm64" in self.facts.get("native_channels", {}):
+            import native_channels
+            root = Path(build.SITE)
+            current = json.loads((root / "facts.json").read_text("utf8"))
+            row = native_channels.load(root, current)[native_channels.APPLE]
+            self.assertIn(native_channels.panel(root, native_channels.APPLE, row), mac)
+            self.assertNotIn(beta["tag"], mac)
+            self.assertNotIn("<details", before)
+            for word in ("Apple Silicon", "VST3", "AU", "临时签名", "未经 Apple 公证",
+                         "拦截", "DAW", "空白工程", "备份", "not notarized", "may block"):
+                self.assertIn(word, before)
+        else:
+            self.assertNotIn("<details", before)
+            for word in ("Apple Silicon", "Intel", "VST3", "AU", "独立版", "临时签名",
+                         "未经 Apple 公证", "拦截", "DAW", "空白工程", "备份", "重要工程",
+                         "not notarized", "may block", "Back up", "blank project"):
+                self.assertIn(word, before)
+            self.assertIn("Experimental Mac ZIP", after)
+            self.assertIn("下载 Mac 实验版", after)
+            prefix = self.facts["repo_url"] + "/releases/download/" + beta["tag"] + "/"
+            for name in (beta["name"], beta["source"], "README-macOS.md", "SHA256SUMS.txt"):
+                self.assertIn(f'href="{prefix}{name}"', after)
+            self.assertIn(beta["sha256"], after)
         self.assertNotRegex(mac, r"(?i)[.]exe|windows|mirror|data-href|VST2|invite.only|暂无公开")
         self.assertNotIn(beta["tag"], win)
         self.assertNotRegex(page, r"(?i)mac-fixture|offline test|离线测试|data-status=")
@@ -217,22 +233,55 @@ class LinuxAndChangelogTests(unittest.TestCase):
         cls.pin = cls.facts["linux_pilot"]
         cls.html = (cls.site / "index.html").read_text("utf8")
 
+    def test_download_source_is_shared_and_static_links_are_official(self):
+        page = self.html
+        prefix = next(iter(self.facts.get("download_mirrors", [])), "")
+        self.assertIn(f'id="channel" data-mirror="{prefix}"', page)
+        self.assertEqual(page.count('data-zh="下载慢可换下载源"'), 2)
+        self.assertNotIn('data-zh="下载渠道"', page)
+        self.assertLess(page.index('id="channel"'), page.index('<section id="windows"'))
+        self.assertLess(page.index('id="sessions-channel"'), page.index('id="sessions-download"'))
+        for element in ("channel", "sessions-channel"):
+            options = page.split(f'<select id="{element}"', 1)[1].split("</select>", 1)[0]
+            self.assertEqual(re.findall(r'<option value="([^"]+)"', options),
+                             ["auto", "github", "mirror"])
+        assets = re.findall(r' href="([^"]+/releases/download/[^"]+)"', page)
+        self.assertTrue(assets)
+        for url in assets:
+            self.assertTrue(url.startswith(self.facts["repo_url"] + "/releases/download/"), url)
+        self.assertNotIn("cdn-cgi/trace", page)
+        script = (self.site / "assets/studio.js").read_text("utf8")
+        self.assertIn("fetch('/cdn-cgi/trace'", script)
+        translate = script.split("function translate(lang)", 1)[1].split("let language", 1)[0]
+        self.assertNotIn("channel", translate.lower())
+        self.assertNotIn("mirror", translate.lower())
+
     def test_linux_is_separate_from_windows_and_mac(self):
         import release_pages
         self.assertNotIn("linux", self.facts["platforms_unavailable"].lower())
         self.assertTrue(release_pages.validate(self.rows, self.facts))
         panel = self.html.split('<section id="linux"', 1)[1].split('</section>', 1)[0]
         before, after = panel.split('id="linux-download"')
-        for label in ("Ubuntu 24.04", "x86_64", "未签名", "Unsigned", "VST3", "无安装器", "No installer"):
-            self.assertIn(label, before)
-        files = self.facts["repo_url"] + "/releases/download/" + self.pin["tag"] + "/"
-        stem = self.pin["name"].removesuffix(".tar.gz")
-        for name in (self.pin["name"], "SHA256SUMS", self.pin["wasmtime"],
-                     stem + "-project-source.tar.gz", stem + "-patched-source.tar.gz"):
-            self.assertEqual(panel.count('href="' + files + name + '"'), 1)
-        for item in ("/blob/main/docs/LINUX.md", "/issues/1", "/tree/" + self.pin["commit"],
-                     "XWayland", "ALSA", "DAW", self.pin["sha256"], "sha256sum -c -"):
-            self.assertIn(item, after)
+        if "linux-x86_64" in self.facts.get("native_channels", {}):
+            import native_channels
+            row = native_channels.load(self.site, self.facts)[native_channels.LINUX]
+            self.assertIn(native_channels.panel(self.site, native_channels.LINUX, row), panel)
+            self.assertNotIn(self.pin["tag"], panel)
+            for label in ("Ubuntu 24.04", "x86_64", "未签名", "Unsigned", "VST3", "无安装器"):
+                self.assertIn(label, before)
+            for label in ("/issues/1", "sha256sum -c -", "/tree/" + row["build"]):
+                self.assertIn(label, after)
+        else:
+            for label in ("Ubuntu 24.04", "x86_64", "未签名", "Unsigned", "VST3", "无安装器", "No installer"):
+                self.assertIn(label, before)
+            files = self.facts["repo_url"] + "/releases/download/" + self.pin["tag"] + "/"
+            stem = self.pin["name"].removesuffix(".tar.gz")
+            for name in (self.pin["name"], "SHA256SUMS", self.pin["wasmtime"],
+                         stem + "-project-source.tar.gz", stem + "-patched-source.tar.gz"):
+                self.assertEqual(panel.count('href="' + files + name + '"'), 1)
+            for item in ("/blob/main/docs/LINUX.md", "/issues/1", "/tree/" + self.pin["commit"],
+                         "XWayland", "ALSA", "DAW", self.pin["sha256"], "sha256sum -c -"):
+                self.assertIn(item, after)
         self.assertNotRegex(panel, r"(?i)actions/runs|[.]exe|[.]zip|data-href-zh|SHA256SUMS[.]txt")
         self.assertEqual(self.html.count('data-href-zh='), 4 + self.html.count('class="zip-download"'))
         self.assertIn('aria-controls="windows macos linux"', self.html)
@@ -385,7 +434,12 @@ class GuideTests(unittest.TestCase):
         self.assertIn("<title>ErraSynth · 免费开源波表合成器</title>", page)
         self.assertIn('<meta name="description" content="ErraSynth 是免费开源的波表合成器', page)
         self.assertIn('data-en="Three wavetable oscillators', page)
-        self.assertIn(">三个波表振荡器，十种效果器。另有 1,616 个原厂预设可免费下载。</p>", page)
+        summary = page.split('<p class="hero-summary">', 1)[1].split("</p>", 1)[0]
+        self.assertEqual(summary.count("<span"), 2)
+        self.assertIn(">三个波表振荡器，十种效果器。</span>", summary)
+        self.assertIn(">另有 1,616 个原厂预设可免费下载。</span>", summary)
+        self.assertEqual(page.count('>下载慢可换下载源</label>'), 2)
+        self.assertNotIn('>下载渠道</label>', page)
         self.assertIn('id="guide-link" href="/zh/guide/"', page)
         self.assertNotIn("Windows 版可选装", page)
         self.assertNotIn("The Windows synth offers", page)

@@ -2,6 +2,30 @@
 
 [各版更新与原包](docs/release-notes/README.md) · [Published versions](docs/release-notes/README.md#published-versions) · [早期开发记录 / Development history](docs/release-notes/development.md) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
+## 2027-01-01 · ErraSynth 0.4.30 · Ubuntu 24.04 x86_64 · Linux Pilot 1
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30-linux-pilot.1) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.30-linux-pilot.1) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1)
+
+Ubuntu 24.04 x86_64 乐器实验版。完整版含 1,616 个预设，已有音色库可只下程序。两个包都含 Bridge 1.15.2。
+
+Instrument pilot for Ubuntu 24.04 x86_64. Get the full package with 1,616 presets or the smaller download if you already have the library. Both include Bridge 1.15.2.
+
+## 2027-01-01 · ErraSynth 0.4.30 · macOS · Beta 1
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30-macos-beta.1) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.30-macos-beta.1) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1)
+
+macOS 13 起可用。Intel Mac 和 Apple Silicon 分包下载，乐器与 FX 均含独立版、VST3 和 AU。
+
+For macOS 13 and later, Intel and Apple Silicon Macs have separate downloads. Each includes the synth and FX in standalone, VST3 and AU formats.
+
+## 2027-01-01 · ErraSynth 0.4.30
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.30) · [Windows x64 and Sessions](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30)
+
+Windows 乐器新增「检查并复制」，可把当前实例的连接提示交给外部 Agent。更新时会打开对应的乐器或 FX 下载区。 乐器安装器包含 Agent Bridge 1.15.2。重开工程后请重新复制，先让助手读回音色名。Sessions 沿用原有 1,616 个音色。
+
+CHECK & COPY verifies the current Windows instrument instance before copying a prompt for an external Agent. Update links now open the matching synth or FX download. The instrument installer includes Agent Bridge 1.15.2. Copy again after reopening a project and ask the assistant to read back the preset name. Sessions retains the same 1,616 presets.
+
 ## 2027-01-01 · ErraSynth 0.4.29
 
 [中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.29) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.29) · [Windows x64 and Sessions](https://github.com/Erraticer/errasynth/releases/tag/v0.4.29)

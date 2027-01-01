@@ -21,3 +21,22 @@ audio{display:block;width:100%;height:44px;margin:16px 0}
 .copy strong{color:var(--text)}
 blockquote{margin:18px 0 0;padding:4px 16px;border-left:3px solid var(--accent);line-height:1.75}
 @media(max-width:720px){.pair,.copy{grid-template-columns:1fr;gap:16px}.pair{margin-top:22px}.copy{margin-top:28px;padding-top:26px}.bar{gap:12px}.small{padding:6px 9px}}
+.quick-links{display:flex;flex-wrap:wrap;gap:0 22px;margin:0 0 16px;font-size:15px;color:var(--mint)}
+.quick-links a{display:inline-flex;align-items:center;min-height:44px}
+#agent,#windows-install{scroll-margin-top:16px}
+#agent>div{min-width:0}
+#agent code{overflow-wrap:anywhere}
+#agent details{scroll-margin:14px 0}
+#agent details:first-of-type{margin-top:18px}
+#agent details:last-of-type{border-bottom:1px solid var(--line);margin-bottom:18px}
+#agent summary{padding:13px 0;align-items:center;min-height:48px}
+#agent details[open] summary{color:var(--mint)}
+#agent details p{padding:0 0 8px}
+#agent details p+p{margin-top:4px}
+#agent blockquote{margin-bottom:18px}
+#agent code{color:var(--text);font-size:.88em}
+#agent .agent-copy{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;margin:0 0 16px}
+#agent .agent-copy:has(button[hidden]){display:none}
+#agent .agent-copy button{border:1px solid var(--line);border-radius:8px;padding:8px 14px;color:var(--mint);font-size:15px;min-height:44px}
+#agent .agent-copy button:hover{border-color:var(--mint)}
+#agent-status{font-size:14px;color:var(--muted)}

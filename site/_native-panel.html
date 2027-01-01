@@ -1,0 +1,35 @@
+<div id="$owner" class="native-card">
+        <div class="eyebrow" data-zh="$version · $stage $serial · 实验版">$version · $stage $serial · Experimental</div>
+        <h3 id="$key-title">$title</h3>
+        <p data-zh="$product_zh">$product_en</p>
+        <p class="notice" id="$key-risk" data-zh="$risk_zh">$risk_en</p>
+        <a class="primary" id="$key-download" aria-describedby="$key-title $key-risk" href="$url" data-zh="$download_zh · $size">$download_en · $size</a>
+        $alternative
+        <div class="sources">
+          <a id="$key-sums" href="$sums" data-zh="$sums_zh">$sums_title</a>
+          $other_table
+          <a href="$release" data-zh="预发布说明">Pre-release notes</a>
+        </div>
+      </div>
+      <details class="native-notes" id="$key-checks">
+        <summary data-zh="安装、升级与文件校验">Install, update and verify</summary>
+        <p data-zh="$summary_zh">$summary_en</p>
+        <pre><code id="$key-verify">grep -F '  $filename' $table | $verify -c -</code></pre>
+        <p>SHA-256<br><code id="$key-digest">$digest</code></p>
+        $secondary_check
+        <p data-zh="$install_zh">$install_en</p>
+        $steps
+        <p data-zh="$update_zh">$update_en</p>
+        <p data-zh="弹奏无需 Python。连接外部 Agent 需 Python 3.10+。保留完整的 AgentBridge，助手与乐器在同机、同一账户运行。">No Python is needed to play. For an external Agent, keep the entire AgentBridge folder and use Python 3.10+ on the same computer and user account as the instrument.</p>
+        $feedback
+      </details>
+      <details class="native-notes" id="$key-archive">
+        <summary data-zh="源码与构建说明">Source and build instructions</summary>
+        <div class="sources">$sources</div>
+        <div class="sources">
+          <a href="$code" data-zh="源码 · $rev">Source · $rev</a>
+          <a href="$tree" data-zh="按标签构建 · $tag">Build from tag · $tag</a>
+          <span class="localized" lang="zh-Hans"><a href="$guide_zh">构建指南</a></span>
+          <span class="localized" lang="en"><a href="$guide_en">Build guide</a></span>
+        </div>
+      </details>

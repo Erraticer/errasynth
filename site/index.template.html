@@ -16,8 +16,8 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="assets/studio.css?v=library28">
-<script defer src="assets/studio.js?v=library28"></script>
+<link rel="stylesheet" href="assets/studio.css?v=routes30">
+<script defer src="assets/studio.js?v=routes30"></script>
 <link rel="stylesheet" href="assets/solo/solo.css?v=sessions1">
 <script defer src="assets/solo/catalog.js?v={{FACTORY_REV}}"></script>
 <script defer src="assets/solo/solo.js?v=sessions4"></script>
@@ -48,7 +48,10 @@
     <div class="intro">
       <div class="eyebrow"><i></i><span data-zh="免费开源 · 波表合成器">Free &amp; open-source synth</span></div>
       <h1>{{PRODUCT}}</h1>
-      <p data-zh="三个波表振荡器，十种效果器。另有 {{SESSION_TOTAL}} 个原厂预设可免费下载。">Three wavetable oscillators and ten effects. Download {{SESSION_TOTAL}} factory presets for free.</p>
+      <p class="hero-summary">
+        <span data-zh="三个波表振荡器，十种效果器。">Three wavetable oscillators, ten effects.</span>
+        <span data-zh="另有 {{SESSION_TOTAL}} 个原厂预设可免费下载。">Download {{SESSION_TOTAL}} factory presets for free.</span>
+      </p>
       <div class="actions"><a class="primary" href="#download" data-zh="免费下载">Free download</a>
       <a class="more" id="showcase-link" href="#showcase" data-zh="音色试听">Listen</a></div>
       <div class="meta" id="platform-tabs" aria-label="Downloads / 下载平台">
@@ -133,6 +136,14 @@
       <p id="sessions-note" data-zh="已有完整音色库无需重下。macOS 和 Linux 尚未完成整库真机试听。">Already have the full set? Skip this download. We haven’t tested every preset on macOS or Linux.</p>
     </div>
     <div class="bank-actions">
+      <div class="channel" hidden>
+        <label for="sessions-channel" data-zh="下载慢可换下载源">Slow download? Switch source</label>
+        <select id="sessions-channel">
+          <option value="auto" data-zh="自动 · GitHub 直连">Auto · GitHub</option>
+          <option value="github" data-zh="GitHub 直连">GitHub</option>
+          <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
+        </select>
+      </div>
       <a id="sessions-download" href="{{SESSIONS_URL}}" aria-describedby="sessions-title sessions-note">
         <span data-zh="下载音色库">Download presets</span><span>ZIP · {{SESSIONS_SIZE}}</span>
       </a>
@@ -237,7 +248,7 @@
     <div><div class="eyebrow"><i></i><span data-zh="独立效果器">Standalone effect</span></div>
       <h2>{{PRODUCT}} FX</h2>
       <p data-zh="把合成器的十种效果和模块机架，用在你的吉他、人声或鼓组上。">Bring the synth’s ten effects and module rack to your guitars, vocals and drums.</p>
-      <a class="more" href="#download"><span data-zh="下载效果器 ↓">Download FX ↓</span><span id="fx-platform" hidden> · Windows x64</span></a>
+      <a class="more" href="#windows-fx"><span data-zh="下载效果器">Download FX</span><span id="fx-platform" hidden> · Windows x64</span></a>
     </div>
     <figure><button class="zoom"><img src="assets/notes/v0.4.25/fx-product.png" width="2120" height="1250" loading="lazy" data-zh-alt="十个效果器均已开启" alt="All ten effects active"></button>
       <figcaption data-zh="{{PRODUCT}} FX · {{VERSION}}">{{PRODUCT}} FX · {{VERSION}}</figcaption>
@@ -248,78 +259,91 @@
   <div class="heading">
     <div class="download-title">
       <h2 data-zh="免费下载">Free download</h2>
-      <a class="localized" lang="en" href="/changelog/">Release notes →</a>
-      <a class="localized" lang="zh-Hans" href="/zh/changelog/">更新日志 →</a>
     </div>
-    <div class="platform" hidden>
-      <label for="platform" data-zh="选择平台">Platform</label>
-      <select id="platform" aria-controls="windows macos linux">
-        <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
-        <option value="macos" data-zh="macOS · Apple Silicon 实验版">macOS · Apple Silicon Beta</option>
-        <option value="linux" data-zh="Linux · Ubuntu 24.04 实验版">Linux · Ubuntu 24.04 Pilot</option>
-      </select>
-    </div>
-  </div>
-  <noscript><p><a href="#windows">Windows</a> · <a href="#macos">macOS · Apple Silicon Beta</a> · <a href="#linux">Linux · Ubuntu 24.04 Pilot</a> · <a href="#sessions">Sessions</a></p></noscript>
-  <section id="windows" aria-labelledby="win-version">
-    <div class="win-tools">
-      <span class="eyebrow" id="win-version">v{{VERSION}} · Windows x64</span>
+    <div class="download-options">
+      <div class="platform" hidden>
+        <label for="platform" data-zh="选择平台">Platform</label>
+        <select id="platform" aria-controls="windows macos linux">
+          <option value="windows" data-zh="Windows · 正式版">Windows · Stable</option>
+          <option value="macos" data-zh="macOS · 实验版">macOS · Beta</option>
+          <option value="linux" data-zh="Linux · Ubuntu 24.04 实验版">Linux · Ubuntu 24.04 Pilot</option>
+        </select>
+      </div>
       <div class="channel" hidden>
-        <label for="channel" data-zh="下载渠道">Download from</label>
-        <select id="channel">
+        <label for="channel" data-zh="下载慢可换下载源">Slow download? Switch source</label>
+        <select id="channel" data-mirror="{{MIRROR_PREFIX}}">
+          <option value="auto" data-zh="自动 · GitHub 直连">Auto · GitHub</option>
           <option value="github" data-zh="GitHub 直连">GitHub</option>
           <option value="mirror" data-zh="第三方中转">Third-party mirror</option>
         </select>
       </div>
     </div>
-    <div class="safety" id="windows-formats">
-      <span data-zh="独立版和 VST3，不含 VST2。旧工程不会自动转换，请保留原插件。">Standalone and VST3 only. Keep your VST2 plug-ins for older projects. They won’t convert automatically.</span>
+  </div>
+  <noscript><p><a href="#windows">Windows</a> · <a href="#windows-fx">FX</a> · <a href="#macos">macOS</a> · <a href="#linux">Linux</a> · <a href="#sessions">Sessions</a></p></noscript>
+  <section id="windows" aria-labelledby="win-version">
+    <div class="win-tools">
+      <span class="eyebrow" id="win-version">v{{VERSION}} · Windows x64</span>
     </div>
-    <div class="safety" id="windows-presets">
-      <span data-zh="乐器安装器默认勾选 Sessions，可取消。乐器 ZIP 已含音色库。FX 不含音色库。">Sessions is optional in the synth installer and included in the synth ZIP. FX omits the library.</span>
-      <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a>
-      <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
+    <div class="win-shortcuts">
+      <span data-zh="独立版和 VST3 · 不含 VST2 · 未签名">Standalone and VST3 only · Unsigned</span>
+      <a href="#upgrade" data-zh="升级说明">Upgrading</a>
+      <a href="#control" data-zh="连接外部 Agent">Connect an Agent</a>
+      <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#windows">Windows 更新日志</a><a class="localized" lang="en" href="/changelog/#windows">Windows release notes</a></span>
     </div>
     <div class="packages">
-      <article>
+      <article id="windows-synth" aria-labelledby="synth-product-title">
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M3 16v8m6-15v22m7-28v34m7-24v14m7-20v26m7-17v8"/></svg>
         <h3 id="synth-product-title">{{PRODUCT}}</h3>
         <p data-zh="波表合成器，含 Agent Bridge {{AGENT_BRIDGE_VERSION}}">Wavetable synth with Agent Bridge {{AGENT_BRIDGE_VERSION}}</p>
         <a class="primary" href="{{SYNTH_URL}}" data-href-en="{{SYNTH_URL}}" data-href-zh="{{SYNTH_URL_CN}}" data-zh="合成器安装包 · {{INSTALLER_SIZE}} ↓">Synth installer · {{INSTALLER_SIZE}} ↓</a>
 {{SYNTH_ZIP}}
       </article>
-      <article id="fx-download">
+      <article id="windows-fx" aria-labelledby="fx-product-title">
+        <span id="fx-download"></span>
         <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M6 4v13m0 8v11M20 4v4m0 8v20M34 4v19m0 8v5"/><circle cx="6" cy="21" r="4"/><circle cx="20" cy="12" r="4"/><circle cx="34" cy="27" r="4"/></svg>
         <h3 id="fx-product-title">{{PRODUCT}} FX</h3>
-        <p data-zh="独立安装的效果器，可直接插入音轨">A separate effects processor for your tracks</p>
+        <p data-zh="音轨效果器，不含 Bridge 或音色库">Effects processor without Bridge or presets</p>
         <a class="primary" href="{{FX_URL}}" data-href-en="{{FX_URL}}" data-href-zh="{{FX_URL_CN}}" data-zh="效果器安装包 · {{FX_INSTALLER_SIZE}} ↓">FX installer · {{FX_INSTALLER_SIZE}} ↓</a>
 {{FX_ZIP}}
       </article>
     </div>
-    <div class="safety">
-      <span data-zh="两个安装包均未签名，Windows 可能提示无法验证发布者。请核对">Both installers are unsigned. Windows may show an unknown publisher warning. Check</span>
+    <div class="safety" id="windows-presets">
+      <span data-zh="首次安装乐器默认勾选 Sessions，可取消。升级时请核对选择。乐器 ZIP 已含音色库。">Sessions is preselected on a fresh synth install. Check your choice when upgrading. The synth ZIP already includes it.</span>
+      <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a>
+      <a lang="zh-Hans" href="/zh/guide/">试听指南</a><a lang="en" href="/guide/">Listening guide</a>
+    </div>
+    <div class="safety" id="win-checks">
+      <span data-zh="安装前核对文件">Verify before installing</span>
       <a href="{{CHECKSUMS_URL}}">SHA256SUMS.txt</a>
       <a href="{{RELEASE_URL}}" data-zh="GitHub 全部文件 ↗">All files on GitHub ↗</a>
-      <span id="windows-start" data-zh="在自己的 Windows 桌面双击安装器，按系统提示授权。无需右键选择「以管理员身份运行」。">Double-click the installer from your usual Windows desktop and approve elevation when prompted. No need to select “Run as administrator”.</span>
     </div>
+    <details id="upgrade"><summary data-zh="升级与旧工程">Upgrades and older projects</summary>
+      <p data-zh="保存工程，备份音色。退出宿主、独立版、Bridge 和 Draft。沿用原安装范围和目录，无需先卸载。">Save your projects and back up your presets. Quit your DAW, standalone apps, Bridge and Draft. Keep the original install scope and folder. No need to uninstall first.</p>
+      <p id="windows-start" data-zh="在自己的 Windows 桌面双击安装器，按系统提示授权。无需右键选择「以管理员身份运行」。安装器未签名，Windows 可能提示无法验证发布者。">Double-click the installer from your usual Windows desktop and approve elevation when prompted. No need to select “Run as administrator”. These installers are unsigned and Windows may show an unknown publisher warning.</p>
+      <p id="windows-formats" data-zh="不含 VST2，旧工程不会自动转换。保留原来的 VST2 和用户音色。同一款插件只用一种安装方式，别让宿主同时扫描安装版和 ZIP 版。">VST2 projects won’t convert automatically. Keep your old VST2 plug-ins and personal presets. Use one install method per plug-in so your DAW doesn’t scan both the installed and ZIP copies.</p>
+      <p data-zh="ZIP 请完整解压到新目录。替换整个 .vst3 插件包，重新扫描，再用工程副本试开。">Extract a ZIP to a new folder. Replace the whole .vst3 bundle and rescan. Test with a copy of your project.</p>
+    </details>
+    <details id="control"><summary data-zh="连接外部 Agent">Connect an external Agent</summary>
+      <p data-zh="乐器必装 Agent Bridge {{AGENT_BRIDGE_VERSION}}，只选 VST3 也一样。个人 Skill 注册可取消。FX 不含 Bridge，可复用乐器的版本。">The synth installer always installs Agent Bridge {{AGENT_BRIDGE_VERSION}}, even for VST3-only installs. Per-user Skill registration is optional. FX can reuse the synth’s Bridge.</p>
+      <p data-zh="{{WIN_AGENT_ZH}}">{{WIN_AGENT_EN}}</p>
+      <p data-zh="助手和乐器要在同一台电脑、同一用户账户下运行。本机检查通过后，仍需在助手里确认实例。">Run the assistant and instrument on the same computer under the same user account. After the local check, confirm the target instance in the assistant.</p>
+      <div class="sources"><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-windows">接入步骤与排查</a><a class="localized" lang="en" href="/guide/#agent-windows">Setup and troubleshooting</a><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Bridge 文档">Bridge docs (中文)</a></div>
+    </details>
     <details id="inside"><summary data-zh="首次试听与安装校验">First note and file checks</summary>
       <p>{{PLATFORMS}} · {{FORMATS}}</p>
       <ol>
-        <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。下载慢可切换上方的「下载渠道」。">Play notes with ErraSynth or process a track with ErraSynth FX. Slow download? Switch sources under “Download from”.</p></li>
-        <li><p data-zh="先核对下方的 SHA-256。升级前保存工程，关闭宿主、独立版、Bridge 和 Draft。尽量沿用原安装范围和目录，无需先卸载。">Check the SHA-256 below. Before upgrading, save your work and close your DAW, standalone apps, Bridge and Draft. Keep the same install scope and folder if possible. No need to uninstall first.</p></li>
-        <li><p data-zh="乐器安装器自带 Agent Bridge，只装 VST3 也一样。个人 Skill 注册可取消。升级后请在宿主中重新扫描 VST3。">The instrument installer includes Agent Bridge even for VST3-only installs. Per-user skill registration is optional. Rescan VST3 plug-ins in your DAW after upgrading.</p></li>
+        <li><p data-zh="想弹奏，选 ErraSynth。给音轨加效果，选 ErraSynth FX。">Play notes with ErraSynth or process a track with ErraSynth FX.</p></li>
+        <li><p data-zh="安装后请在宿主中重新扫描 VST3。">Rescan VST3 plug-ins in your DAW after installation.</p></li>
         <li><p data-zh="打开独立版 ErraSynth.exe，点 DEF 加载默认音色。在 OSC 页按住底部琴键即可试听，无需外部音色库或 MIDI 键盘。">Open ErraSynth.exe and click DEF for the default sound. On the OSC tab, hold down an on-screen key. No external sound library or MIDI keyboard needed.</p></li>
         <li id="first-demo"><p data-zh="在 PRESETS 按住带 DEMO 的音色约 350 毫秒试听，松手停止。点 DEMO 可以边听边切页，弹下琴键即可接管。">In PRESETS, hold a sound with a DEMO for about 350 ms to listen. Release to stop. Click DEMO to listen across pages, or play a note to take over.</p></li>
       </ol>
-      <p id="sessions-import"><span data-zh="若已勾选 Sessions 但导入未完成，请用目标账户以普通权限运行安装目录下的">If the selected Sessions library did not import, sign in as the intended user and run this file without elevation from the install folder</span> <samp>Sessions\AddSessions.exe</samp></p>
-      <p><a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 接入指南 ↗">Agent Bridge setup guide (中文) ↗</a></p>
+      <p id="sessions-import"><span data-zh="乐器安装时已勾选 Sessions，换用其他管理员账户授权后仍缺音色？请用目标账户以普通权限运行安装目录下的">If you selected Sessions in the synth installer but presets are missing after another administrator approved the install, run this file in the install folder as the intended user without elevation</span> <samp>Sessions\AddSessions.exe</samp></p>
       <strong>SHA-256</strong>
       <p>{{INSTALLER_NAME}}<br><code>{{INSTALLER_SHA256}}</code></p>
       <p>{{FX_INSTALLER_NAME}}<br><code>{{FX_INSTALLER_SHA256}}</code></p>
     </details>
     <details id="windows-faq"><summary data-zh="常见问题 · 旧工程与试听">FAQ · Older projects and demos</summary>
-      <strong data-zh="旧工程找不到 VST2 怎么办？">Why is VST2 missing from my project?</strong>
-      <p data-zh="本版只安装独立版和 VST3。请保留工程原来使用的 VST2，先备份工程。若要改用 VST3，请在工程副本中手动迁移并核对音色和自动化。">This release installs only the standalone app and VST3. Keep the VST2 version the project used and make a backup. To switch to VST3, migrate manually in a copy and check the sound and automation.</p>
+      <p><a href="#upgrade" data-zh="旧工程依赖 VST2？查看升级说明">Need VST2 for an older project? See upgrade instructions.</a></p>
       <strong data-zh="没有 DEMO 乐句，怎么试听？">How can I play a preset without a demo?</strong>
       <p data-zh="在 OSC 页按住屏幕琴键即可。选装 Sessions 后，可在 PRESETS 里挑选带 MIDI 的音色。">Hold an on-screen key in OSC. If you installed Sessions, choose a sound with embedded MIDI in PRESETS to play an example.</p>
     </details>
@@ -329,10 +353,6 @@
       <a class="localized" lang="zh-Hans" href="/zh/changelog/#{{RELEASE_TAG}}">更新详情与校验 →</a>
       <a class="localized" lang="en" href="/changelog/#{{RELEASE_TAG}}">Details and checksums →</a>
     </details>
-    <details id="control"><summary data-zh="脚本与 AI 控制">Scripting and AI</summary>
-      <p data-zh="在目标实例的 AI → EXTERNAL AGENT 点 TEST CONNECTION，核对实例后再复制提示。助手需支持本机命令或本地 MCP。">In AI → EXTERNAL AGENT, use TEST CONNECTION to verify the instance before copying the prompt. Your assistant needs local command access or a local MCP connection.</p>
-      <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/docs/AGENT_QUICKSTART_ZH.md" data-zh="Agent Bridge 快速入门 ↗">Agent Bridge quick start (中文) ↗</a>
-    </details>
     <details id="source"><summary data-zh="源码与许可 · {{LICENCE}}">Source and licence · {{LICENCE}}</summary>
       <p data-zh="构建 {{COMMIT}} 请使用同版项目、Vital 和 ModuleKit 源码。完整 Wasmtime 源码沿用 Linux 实验版的同一份归档。">Use the matching project, Vital and ModuleKit sources for {{COMMIT}}. The full Wasmtime source archive is shared with the Linux pilot.</p>
       <div class="sources">
@@ -340,30 +360,40 @@
         <a href="{{VITAL_SOURCE_URL}}" data-href-en="{{VITAL_SOURCE_URL}}" data-href-zh="{{VITAL_SOURCE_URL_CN}}">errasynth-vital-source-{{VERSION}}.tar.gz</a>
       </div>
       <div class="sources" id="windows-build-sources">
-        <a href="{{MODULEKIT_URL}}" data-zh="ModuleKit 源码 ZIP · GitHub ↗">ModuleKit source ZIP · GitHub ↗</a>
-        <a href="{{WASMTIME_URL}}" data-zh="Wasmtime 完整源码 · GitHub ↗">Full Wasmtime source · GitHub ↗</a>
+        <a href="{{MODULEKIT_URL}}" data-zh="ModuleKit 源码 ZIP">ModuleKit source ZIP</a>
+        <a href="{{WASMTIME_URL}}" data-zh="Wasmtime 完整源码">Full Wasmtime source</a>
       </div>
-      <p>GitHub · <a href="{{SOURCE_URL_ALT}}" data-zh="项目源码">Project</a> · <a href="{{VITAL_SOURCE_URL_ALT}}">Vital</a> · <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/NOTICE.md">NOTICE.md</a></p>
+      <p>GitHub · <a data-official href="{{SOURCE_URL_ALT}}" data-zh="项目源码">Project</a> · <a data-official href="{{VITAL_SOURCE_URL_ALT}}">Vital</a> · <a href="{{REPO_URL}}/blob/{{RELEASE_TAG}}/NOTICE.md">NOTICE.md</a></p>
       <p id="licence" data-zh="基于 Vital 引擎分支（© Matt Tytel 及贡献者，GPLv3），使用 JUCE（AGPLv3）。MiSans 与 Lato 字体单独授权。Serum 是 Xfer Records 的商标，预设导入功能由 ErraSynth 独立实现，与 Xfer Records 无关联。">Built on a Vital fork (© Matt Tytel and contributors, GPLv3) and JUCE (AGPLv3). MiSans and Lato are licensed separately. Serum is a trademark of Xfer Records. Preset import is independently implemented and unaffiliated with Xfer Records.</p>
     </details>
   </section>
-  <section id="macos" aria-labelledby="mac-title">
+  <section id="macos" aria-labelledby="tab-macos">
+    <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#macos">macOS 更新日志</a><a class="localized" lang="en" href="/changelog/#macos">macOS release notes</a></span>
+    <div class="chip-choice">
+      <div class="chip-links">
+        <a href="#macos-arm64" aria-controls="macos-arm64">Apple Silicon</a>
+        <a href="#macos-x86_64" aria-controls="macos-x86_64">Intel</a>
+      </div>
+      <span data-zh="苹果菜单 → 关于本机，查看处理器和系统版本。">Check your processor and macOS version in Apple menu → About This Mac.</span>
+    </div>
+    <div id="macos-arm64" class="mac-build">
+      <!-- native:macos-arm64 -->
     <div id="mac-beta">
       <div class="mac-card">
-        <div class="eyebrow"><i></i>macOS · {{MAC_VERSION}} · Beta {{MAC_BETA}}</div>
+        <div class="eyebrow"><i></i>Apple Silicon · {{MAC_VERSION}} · Beta {{MAC_BETA}}</div>
         <h3 id="mac-title">{{PRODUCT}} + {{PRODUCT}} FX</h3>
-        <p data-zh="合成器和效果器均含独立版、VST3 和 AU。仅支持 Apple Silicon（M 系列），不支持 Intel Mac。">Both the synth and effects processor include standalone apps, VST3 and AU plug-ins. Apple Silicon (M series) only. Intel Macs are unsupported.</p>
-        <p class="sessions-tip"><span data-zh="可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">This beta loads Sessions presets but cannot play embedded demos. Saving drops demo MIDI and tags, so keep the originals.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
+        <p data-zh="独立版、VST3 和 AU。此包适用 M 系列芯片，不适用 Intel。">Standalone, VST3 and AU for Apple Silicon (M series). This package won’t run on Intel.</p>
         <div id="mac-risk">
-          <strong data-zh="下载前请注意">Before you download</strong>
-          <p data-zh="仅有临时签名，未经 Apple 公证，macOS 可能拦截。实际 DAW 兼容性尚未充分验证。请先备份，只在空白工程中试用，勿用于重要工程。">This experimental build has an ad hoc signature and is not notarized by Apple. macOS may block it. DAW compatibility has not been fully tested. Back up your work first. Use a blank project only, never an important session.</p>
+          <strong data-zh="实验版 · 先备份">Experimental · Back up first</strong>
+          <p data-zh="临时签名，未经 Apple 公证，macOS 可能拦截。DAW 兼容性未充分验证。请用空白工程试用，别用于重要工程。">Ad hoc signed and not notarized by Apple. macOS may block it. DAW testing is limited. Try a blank project only.</p>
         </div>
-        <a class="primary" id="mac-download" aria-describedby="mac-risk" href="{{MAC_URL}}" data-zh="下载 Mac 实验版 · {{MAC_SIZE}} ↓">Experimental Mac ZIP · {{MAC_SIZE}} ↓</a>
+        <a class="primary" id="mac-download" aria-describedby="mac-risk" href="{{MAC_URL}}" data-zh="下载 Mac 实验版 · {{MAC_SIZE}}">Experimental Mac ZIP · {{MAC_SIZE}}</a>
         <a class="mac-guide" href="{{MAC_GUIDE_URL}}" data-zh="安装与测试说明 ↗">Setup and testing guide ↗</a>
       </div>
+      <p class="legacy-note" data-zh="此版应用包不含 Agent Bridge。可载入 Sessions 音色，不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。">The application bundle does not include Agent Bridge. It loads Sessions sounds but cannot play embedded demos. Keep the originals as saving drops demo MIDI and tags.</p>
       <details id="mac-checks"><summary data-zh="首次试听、文件校验与源码">First playback, checksums and source</summary>
         <p data-zh="核对 SHA-256 后解压，在 internal 文件夹中打开 ErraSynth.app，选择音频输出，按住屏幕琴键试听。ErraSynth FX.app 需要音频输入。">Verify the SHA-256 and unzip. Open ErraSynth.app in the internal folder, select an audio output and hold down an on-screen key. ErraSynth FX.app needs audio input.</p>
-        <p data-zh="本版不含独立版 Agent Bridge 安装器和音频转 MIDI 功能。">This beta does not include the standalone Agent Bridge installer or audio-to-MIDI transcription.</p>
+        <p data-zh="升级前关闭宿主和独立版。先备份，再整体替换同架构的应用或插件包，不要合并文件夹。此版不支持音频转 MIDI。">Quit your DAW and standalone apps. Back up first and replace entire app or plug-in bundles for the same architecture. Don’t merge folders. Audio-to-MIDI is unavailable.</p>
         <p>{{MAC_NAME}}<br>SHA-256<br><code>{{MAC_SHA256}}</code></p>
         <div class="sources">
           <a href="{{MAC_CHECKSUMS_URL}}">SHA256SUMS.txt</a>
@@ -372,14 +402,27 @@
         </div>
       </details>
     </div>
+      <!-- /native:macos-arm64 -->
+    </div>
+    <div id="macos-x86_64" class="mac-build">
+      <!-- native:macos-x86_64 -->
+      <div class="unavailable">
+        <h3>Intel Mac · x86_64</h3>
+        <p data-zh="暂未提供 Intel 包。Apple Silicon 版不能在 Intel Mac 上运行。">No Intel build is available. The Apple Silicon package won’t run on Intel Macs.</p>
+      </div>
+      <!-- /native:macos-x86_64 -->
+    </div>
+    <p class="sessions-tip"><a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-macos">外部 Agent 指南</a><a class="localized" lang="en" href="/guide/#agent-macos">External Agent guide</a></p>
   </section>
   <section id="linux" aria-labelledby="linux-title">
+    <span class="platform-notes"><a class="localized" lang="zh-Hans" href="/zh/changelog/#linux">Linux 更新日志</a><a class="localized" lang="en" href="/changelog/#linux">Linux release notes</a></span>
+    <div id="linux-x86_64">
+      <!-- native:linux-x86_64 -->
     <div id="linux-pilot">
       <div class="linux-intro">
         <div class="eyebrow" data-zh="Linux 实验版 · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}">Linux · {{LINUX_VERSION}} · Pilot {{LINUX_PILOT}}</div>
         <h3 id="linux-title">Ubuntu 24.04 <span>x86_64</span></h3>
         <p data-zh="含独立版和 VST3 乐器，不含 FX、VST2 或音频转 MIDI。">Standalone and VST3 instrument. No FX, VST2 or audio-to-MIDI transcription.</p>
-        <p class="sessions-tip"><span data-zh="可播放内嵌 DEMO。添加 Sessions 后，在 PRESETS → Options 选 Refresh library。">This pilot supports embedded demos. After adding Sessions, choose PRESETS → Options → Refresh library.</span> <a class="sessions-link" href="#sessions" data-zh="下载音色库">Get the library</a></p>
         <p id="linux-risk" data-zh="未签名，无安装器或自动更新。请用新目录和空白工程试用。">Unsigned. No installer or auto-update. Use a fresh folder and a blank project.</p>
         <div class="linux-actions">
           <!-- pilot:published --><a class="primary" id="linux-download" aria-describedby="linux-risk linux-files" href="{{LINUX_FILES}}{{LINUX_NAME}}" data-zh="下载乐器实验版 · {{LINUX_SIZE}} ↓">Download synth pilot · {{LINUX_SIZE}} ↓</a>
@@ -398,8 +441,10 @@
         <a href="{{REPO_URL}}/issues/1" id="linux-feedback" data-zh="反馈到 GitHub Issue #1 ↗">Share feedback on GitHub Issue #1 ↗</a>
       </aside>
     </div>
+    <p class="legacy-note" data-zh="此版可播放内嵌 DEMO，内含 Python 3 控制脚本，旧版需手动配置。">This pilot supports embedded demos and includes Python 3 scripts for manual setup.</p>
     <!-- pilot:published --><details id="linux-checks">
       <summary data-zh="校验乐器包与首次试听">Verify the archive and play your first note</summary>
+      <p data-zh="先退出宿主和独立版，备份音色。完整解压到新目录，宿主只扫描一份 VST3。">Quit the DAW and standalone app. Back up your presets, extract the complete archive into a new directory and scan only one copy of the VST3 plug-in.</p>
       <p data-zh="将乐器包和 SHA256SUMS 放在同一个新目录，在此打开终端。下面的命令只核对乐器包。看到 OK 再解压。">Save the instrument and SHA256SUMS in the same new folder. Open a terminal there. This command checks only the instrument. Extract it only if you see OK.</p>
       <pre><code id="linux-verify">grep -F '  {{LINUX_NAME}}' SHA256SUMS | sha256sum -c -</code></pre>
       <p>SHA-256<br><code id="linux-digest">{{LINUX_SHA256}}</code></p>
@@ -417,6 +462,9 @@
         <a href="{{REPO_URL}}/blob/{{LINUX_REV}}/docs/LINUX_NOTICES.md" data-zh="许可说明 ↗">Licences ↗</a>
       </div>
     </details><!-- pilot:end -->
+      <!-- /native:linux-x86_64 -->
+    </div>
+    <p class="sessions-tip"><a class="sessions-link" href="#sessions" data-zh="单独下载音色库">Get presets separately</a><a class="localized" lang="zh-Hans" href="/zh/guide/#agent-linux">外部 Agent 指南</a><a class="localized" lang="en" href="/guide/#agent-linux">External Agent guide</a></p>
   </section>
   <div class="qq">
     <span data-zh="交流与反馈 · QQ 群">Community and support · QQ</span>

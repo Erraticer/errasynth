@@ -8,8 +8,10 @@ from string import Template
 
 import note_archive as archive
 import windows_zip
+import platform_timeline
+import native_channels
 
-PLATFORMS = {"Windows x64": "windows", "macOS arm64": "macos",
+PLATFORMS = {"Windows x64": "windows", **dict.fromkeys(native_channels.MAC_CPUS, "macos"),
              "Ubuntu 24.04 x86_64": "linux"}
 TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-(macos-beta|linux-pilot)\.([1-9][0-9]*))?")
 LANGUAGES = {
@@ -69,7 +71,7 @@ def validate(rows, facts):
     return facts["linux_pilot"]["tag"] in seen
 
 
-def render(template, rows, facts, language, milestones):
+def render(template, rows, facts, language, milestones, work):
     origin = facts["site_url"].rstrip("/")
     zh = language == "zh"
     lang, route, title, other, download, all_label, utc = LANGUAGES[language]
@@ -88,12 +90,16 @@ def render(template, rows, facts, language, milestones):
         version += f" {suffix} {serial}" if channel else ""
         platform = {"windows": "Windows x64", "macos": "macOS · Apple Silicon",
                     "linux": "Ubuntu 24.04 x86_64"}[kind]
+        if kind == "macos":
+            platform = {"macOS arm64": "macOS · Apple Silicon", "macOS x86_64": "macOS · Intel",
+                        "macOS arm64 + x86_64": "macOS · Apple Silicon / Intel"}[row["platform"]]
         stamp = row["date"]
         more = []
         for note in row.get("details", []):
             more.append(f'<p>{escape(note[language])}</p>')
             if "image" in note:
                 more.append(archive.figure(tag, note, language))
+        more.append(platform_timeline.proof_links(work, tag, language))
         more.append(archive.file_list(row, kind, language, tag == facts["release_tag"]))
         label = "更新详情" if zh else "Details"
         url_label = "本版链接" if zh else "Link to this release"
@@ -106,6 +112,8 @@ def render(template, rows, facts, language, milestones):
     return Template(template).substitute(
         lang=lang, title=title, switch=other, alt=alt, alt_route=alt_route,
         origin=origin, route=route, download=download, filters=controls,
+        home="/zh/" if zh else "/", all_label=all_label,
+        platform_work=platform_timeline.render(work, language),
         utc=utc, entries="\n".join(entries), timeline=archive.development(milestones, language),
         early="0.4.0 发布前" if zh else "Before 0.4.0", between="版本之间" if zh else "Between releases",
         search="搜索版本、功能或提交号" if zh else "Search versions, features or commits",
@@ -136,6 +144,7 @@ def prepare(site, facts):
     live = validate(rows, facts)
     milestones = json.loads((path / "development-history.json").read_text(encoding="utf8"))
     archive.check_development(milestones, rows)
+    work = platform_timeline.load(path, rows)
     latest = next(row for row in rows if row["tag"] == facts["release_tag"])
     fields.update(sessions_fields(rows, facts))
     if facts.get("installer_override") and any(f["name"] == windows_zip.SUMS for f in latest["files"]):
@@ -144,7 +153,7 @@ def prepare(site, facts):
         fields["HISTORY_" + lang.upper()] = escape(latest[lang])
     template = (path / "_releases.template.html").read_text(encoding="utf8")
     pages = {data[1].strip("/") + "/index.html":
-             render(template, rows, facts, language, milestones)
+             render(template, rows, facts, language, milestones, work)
              for language, data in LANGUAGES.items()}
     return fields, live, pages
 

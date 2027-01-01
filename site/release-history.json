@@ -1,5 +1,243 @@
 [
   {
+    "tag": "v0.4.30-linux-pilot.1",
+    "date": "2027-01-01",
+    "platform": "Ubuntu 24.04 x86_64",
+    "prerelease": true,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1",
+    "build": "77de8d1eb438af3b4d166bca2c836aa62c5fb4ce",
+    "files": [
+      {
+        "name": "ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-with-sessions.tar.gz",
+        "bytes": 202775348,
+        "sha256": "81c4450101dc197699561cf06048769de3b1b7dfe23201e4ff559d8bb98f802b"
+      },
+      {
+        "name": "SHA256SUMS-With-Sessions.txt",
+        "bytes": 134,
+        "sha256": "b4f5786697a62b90117564de23d8fdbb9515f500e4c3be366443f2d749b56efd"
+      },
+      {
+        "name": "ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4.tar.gz",
+        "bytes": 45023529,
+        "sha256": "b14f5df939fae4cb3c339db1bc9973c9bebb32a0b2b34ebfa39d5a388d4e7230"
+      },
+      {
+        "name": "SHA256SUMS",
+        "bytes": 484,
+        "sha256": "034bb6c5affa4249a90648f135b6105c67f37332167ec9f2af7a35edac8f0e7c"
+      },
+      {
+        "name": "ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-project-source.tar.gz",
+        "bytes": 4481409,
+        "sha256": "8e00ddae6a8f8b2183345458f5234b1db3178b71dac5f471b312fc0e040442a5"
+      },
+      {
+        "name": "ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-patched-source.tar.gz",
+        "bytes": 9958208,
+        "sha256": "d2ba69b3dd61c82f0ba00bb1aa00b813cc2e947432e88bdfcc311c38ea4b2105"
+      },
+      {
+        "name": "wasmtime-v49.0.1-src.tar.gz",
+        "bytes": 201445354,
+        "sha256": "147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3"
+      }
+    ],
+    "zh": "Ubuntu 24.04 x86_64 乐器实验版。完整版含 1,616 个预设，已有音色库可只下程序。两个包都含 Bridge 1.15.2。",
+    "en": "Instrument pilot for Ubuntu 24.04 x86_64. Get the full package with 1,616 presets or the smaller download if you already have the library. Both include Bridge 1.15.2.",
+    "details": [
+      {
+        "zh": "独立乐器和 VST3，未签名，无安装器、FX、VST2、音频转 MIDI 或离线 Draft。完整版用 SHA256SUMS-With-Sessions.txt 校验。仅程序包与三份源码用 SHA256SUMS 校验。",
+        "en": "Unsigned standalone and VST3 instrument. No installer, FX, VST2, audio-to-MIDI or offline Draft. Use SHA256SUMS-With-Sessions.txt for the full download, or SHA256SUMS for the app-only package and the three source archives."
+      },
+      {
+        "zh": "先备份，退出宿主，完整解压到新目录。首次使用完整版，运行 ./Start-with-Sessions.sh。已有内容目录优先。两个包均可用 ./Standalone/ErraSynth 或完整的 VST3。保留 Modules 和 AgentBridge。",
+        "en": "Back up, close the host and extract to a new folder. For a fresh setup run ./Start-with-Sessions.sh in the full package. Existing content settings take priority. Both downloads include ./Standalone/ErraSynth and the VST3. Keep Modules and AgentBridge."
+      },
+      {
+        "zh": "两种 Linux 包都含 Bridge 1.15.2。用 Python 3.10+，在 AI → EXTERNAL AGENT 点 COPY PROMPT，让同机、同账户的助手执行提示中的只读命令。核对实例 ID、pluginKind 和版本。使用本地 MCP 时可复制 COPY MCP CONFIG 中的配置。",
+        "en": "Both Linux downloads include Bridge 1.15.2. Use Python 3.10+ and choose AI → EXTERNAL AGENT → COPY PROMPT. Ask the assistant on the same machine and user account to run the read-only command. Check the instance ID, pluginKind and version. For local MCP use COPY MCP CONFIG."
+      },
+      {
+        "zh": "VST3 使用随包音色时，将 SETTINGS → CONTENT 指向解压后的 Sessions，在 PRESETS → Options 刷新。要保留当前个人设置，只补缺失文件。更新检查依赖系统 HTTPS 和 CA 证书，提示会打开 Linux 下载区，需手动换包。",
+        "en": "For VST3, set SETTINGS → CONTENT to the extracted Sessions folder and refresh under PRESETS → Options. To keep your existing setup, copy only missing files. Update checks require HTTPS and system CA certificates. The prompt opens the Linux download panel for a manual update."
+      },
+      {
+        "zh": "在 Xvfb、ALSA 空设备和测试宿主中，已验证命令行与 MCP 读取、同进程双 VST3 实例隔离、拒绝旧实例 ID，以及调制轮数据修改后还原。",
+        "en": "Tests with Xvfb, the ALSA null device and a test host covered CLI and MCP reads, two isolated VST3 instances in one process, stale instance ID rejection and reversible mod-wheel edits."
+      },
+      {
+        "zh": "真实声卡、MIDI 设备、常用 DAW、桌面 X11 和 XWayland 仍需验证。原生 Wayland、JACK、直接使用 PipeWire 以及其他发行版尚未测试。",
+        "en": "Real audio and MIDI devices, production DAWs, desktop X11 and XWayland still need testing. Native Wayland, JACK, direct PipeWire and other distributions remain untested."
+      }
+    ]
+  },
+  {
+    "tag": "v0.4.30-macos-beta.1",
+    "date": "2027-01-01",
+    "platform": "macOS arm64 + x86_64",
+    "prerelease": true,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1",
+    "build": "050915d5e71e4fb11588ef3095a293824a2a7e2b",
+    "files": [
+      {
+        "name": "ErraSynth-0.4.30-macOS-arm64-experiment.zip",
+        "bytes": 110885835,
+        "sha256": "4dc871c1bedf31a194f62ed4e193607454fe41707ec8e1fe1d0a0576d5573639"
+      },
+      {
+        "name": "ErraSynth-0.4.30-macOS-x86_64-experiment.zip",
+        "bytes": 124434325,
+        "sha256": "07f0941b25b20be4a9b8b74be723490aba7a0555452aadd5c8192dbac11f45f5"
+      },
+      {
+        "name": "SHA256SUMS",
+        "bytes": 556,
+        "sha256": "540327ab6f8f0f8b3f272eb5558cc207c31625b50a7e6876cf10cb349c6447da"
+      },
+      {
+        "name": "ErraSynth-0.4.30-macOS-arm64-experiment-source.tar.gz",
+        "bytes": 16151322,
+        "sha256": "aa9c6c049131a5ceb35e0471e62bcbe4570255a452b2a289e48f1ab234af6bd5"
+      },
+      {
+        "name": "ErraSynth-0.4.30-macOS-x86_64-experiment-source.tar.gz",
+        "bytes": 16151323,
+        "sha256": "297e6222bba6d4b84122b87e37c6ea5d984b1a4a3ba6c58b001da9f07ace29e4"
+      },
+      {
+        "name": "wasmtime-v49.0.1-src.tar.gz",
+        "bytes": 201445354,
+        "sha256": "147eef284463082a854138e294df5cd48aef46ee3d9b6b5adb8de482127377c3"
+      }
+    ],
+    "zh": "macOS 13 起可用。Intel Mac 和 Apple Silicon 分包下载，乐器与 FX 均含独立版、VST3 和 AU。",
+    "en": "For macOS 13 and later, Intel and Apple Silicon Macs have separate downloads. Each includes the synth and FX in standalone, VST3 and AU formats.",
+    "details": [
+      {
+        "zh": "在苹果菜单的「关于本机」查看处理器和系统版本。Intel 选 x86_64，M 系列芯片选 arm64。每台 Mac 只需一份 ZIP 和 SHA256SUMS。macOS 12 及更早版本不在本次支持范围内。",
+        "en": "Check the processor and system version in About This Mac. Choose x86_64 for Intel or arm64 for Apple Silicon. Get one ZIP and SHA256SUMS. This build requires macOS 13 or later."
+      },
+      {
+        "zh": "先保存工程，退出宿主和独立版，备份旧包及个人音色。解压到新目录，先运行独立版。更换插件请保留完整的 .vst3 或 .component 包，同一产品只扫描一份。",
+        "en": "Save your projects and quit the host and standalone apps. Back up the previous bundles and your presets. Extract to a new folder and start with the standalone app. Replace entire .vst3 or .component bundles and scan only one copy per product."
+      },
+      {
+        "zh": "两种架构的乐器都含 Bridge 1.15.2。用 Python 3.10+，在 AI → EXTERNAL AGENT 点 COPY PROMPT，让同机、同账户的助手执行提示中的只读命令。核对实例 ID、pluginKind 和版本。使用本地 MCP 时可复制 COPY MCP CONFIG 中的配置。",
+        "en": "The instrument on both chips includes Bridge 1.15.2. Use Python 3.10+ and choose AI → EXTERNAL AGENT → COPY PROMPT. Ask the assistant on the same machine and user account to run the read-only command. Check the instance ID, pluginKind and version. For local MCP use COPY MCP CONFIG."
+      },
+      {
+        "zh": "更新提示打开对应芯片的下载区，程序不会自动换包。此版不含 Windows 离线 Draft、Skill 注册和音频转 MIDI。Sessions 仍是同一批 1,616 个预设，可独立下载。",
+        "en": "Updates open downloads for the matching chip. Replace files manually. This build omits the Windows offline Draft worker, Skill registration and audio-to-MIDI. The same 1,616 Sessions presets are available separately."
+      },
+      {
+        "zh": "实验包只有临时签名，没有 Developer ID 签名，未经 Apple 公证。若系统拦截，请停止并反馈提示，不要关闭安全保护。请用空白工程试用。",
+        "en": "These experimental bundles are ad hoc signed without Developer ID or Apple notarization. If macOS blocks them, stop and report the message. Keep security protections on and try a blank project."
+      },
+      {
+        "zh": "两种架构在测试宿主中验证了乐器与 FX 的 VST3 离线渲染，并用乐器 VST3 测试了 Bridge 发现、MCP 读取、过期实例 ID 拒绝和调制轮数据修改后还原。AU 只查包与元数据。真实 DAW、声卡、AU 注册及 Gatekeeper 放行仍待验证。",
+        "en": "A test host rendered both VST3s offline on both architectures. Tests with the instrument VST3 covered Bridge discovery, MCP reads, stale instance ID rejection and reversible mod-wheel edits. AU checks covered bundles and metadata only. Real DAWs, audio hardware, AU registration and Gatekeeper approval remain unverified."
+      }
+    ]
+  },
+  {
+    "tag": "v0.4.30",
+    "date": "2027-01-01",
+    "platform": "Windows x64",
+    "prerelease": false,
+    "url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30",
+    "build": "f6e6496d8a3ea16f94016c8153ca2cdc5aece6bf",
+    "files": [
+      {
+        "name": "ErraSynth_Setup_v0.4.30_f6e6496.exe",
+        "sha256": "8fd51495cdeb7347d12925ac254b5e6a51c978a696071e3af4ad0944ba10f7e2",
+        "bytes": 92646792
+      },
+      {
+        "name": "ErraSynth_FX_Setup_v0.4.30_f6e6496.exe",
+        "sha256": "5a9c56e6f3ab39f1d49e5eed14dff24f302c6dc4a0a42d388a7dfc3509328f10",
+        "bytes": 25718607
+      },
+      {
+        "name": "ErraSynth_Windows_x64_v0.4.30_f6e6496.zip",
+        "sha256": "a8c66d7fa694930247e6dc02e26f9d4824614c6ddb8c5c33269c9a716538ee47",
+        "bytes": 227468434
+      },
+      {
+        "name": "ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip",
+        "sha256": "4b4e70bd4eab3e0bd1dcdc20f59ffb61839903bd8411b0977aa224e17957e664",
+        "bytes": 32799841
+      },
+      {
+        "name": "ErraSynth-Sessions-1616-v0.4.30.zip",
+        "sha256": "bb11b5809c1d059d38520db7bbc1b2706834f42c8e1d8f754e963aa9e4668238",
+        "bytes": 157769106
+      },
+      {
+        "name": "SHA256SUMS.txt",
+        "sha256": "e594490f52697493ec884b37a8a4b4812c71fa88f404a204dc0bd17eac72e865",
+        "bytes": 519
+      },
+      {
+        "name": "SHA256SUMS-Windows-ZIP.txt",
+        "sha256": "c51b001a56cf61244f98d3c421dc1b34d7c6b1e184283f9d396457861566855e",
+        "bytes": 219
+      },
+      {
+        "name": "SHA256SUMS-Sessions.txt",
+        "sha256": "9bd08b6317c9cf4d68988520babfed78a27640cbe949fb5b87ac2a895cb48562",
+        "bytes": 102
+      },
+      {
+        "name": "errasynth-source-0.4.30.tar.gz",
+        "sha256": "4f2c334a62c5dbae1ed3c3471c97037cefd754b3c1b4e79af512fae2191b2806",
+        "bytes": 8529081
+      },
+      {
+        "name": "errasynth-vital-source-0.4.30.tar.gz",
+        "sha256": "d4e56930fecd373790a8f2cb7a809962832f70446ae05a887833c598115c12e2",
+        "bytes": 29127486
+      },
+      {
+        "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
+        "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5",
+        "bytes": 3798691
+      }
+    ],
+    "zh": "Windows 乐器新增「检查并复制」，可把当前实例的连接提示交给外部 Agent。更新时会打开对应的乐器或 FX 下载区。",
+    "en": "CHECK & COPY verifies the current Windows instrument instance before copying a prompt for an external Agent. Update links now open the matching synth or FX download.",
+    "details": [
+      {
+        "zh": "在要调音的乐器实例打开 AI → EXTERNAL AGENT，点 CHECK & COPY。程序先核对本机端口和实例 ID，再复制提示。粘贴给同一电脑、同一账户下的本地助手。",
+        "en": "Open AI → EXTERNAL AGENT in the instrument you want to edit and choose CHECK & COPY. ErraSynth checks the local port and instance ID before copying the prompt. Paste it into a local assistant running on the same computer and user account."
+      },
+      {
+        "zh": "切走面板、更换实例，或在检查期间复制其他内容，都会取消这次复制。重新打开工程后请再复制一次，避免多轨时连错实例。",
+        "en": "Leaving the panel, changing instances or copying something else during the check cancels the pending copy. Copy again after reopening a project to avoid targeting the wrong track."
+      },
+      {
+        "zh": "检查通过说明 Bridge 能联系到这个实例。接入助手后，先让它读回当前音色名。手动连接可用 TEST CONNECTION 和 COPY PROMPT，支持本地 MCP 的客户端可用 COPY MCP CONFIG。",
+        "en": "A successful check confirms that Bridge can reach this instance. Ask your assistant for the current preset name to confirm its connection. Manual setup still offers TEST CONNECTION, COPY PROMPT and COPY MCP CONFIG for local MCP clients."
+      },
+      {
+        "zh": "Windows 乐器安装器会安装或更新 Agent Bridge 1.15.2，只选 VST3 也一样。个人 Skill 注册可取消。FX 可复用乐器的 Bridge，FX 安装包不另带一份。",
+        "en": "The Windows synth installer installs or updates Agent Bridge 1.15.2 even for VST3-only setups. Per-user Skill registration is optional. FX can reuse the synth’s Bridge and does not bundle another copy."
+      },
+      {
+        "zh": "安装器会先显示安装范围和个人内容所属账户。只有勾选 Sessions 安装乐器才会装补库工具。若换用另一管理员账户授权后找不到音色，请用目标账户以普通权限运行安装目录下的 Sessions\\AddSessions.exe。",
+        "en": "The installer shows the install scope and account for personal content. Only synth installs with Sessions selected include the import utility. If another administrator approved the install and the library is missing, run Sessions\\AddSessions.exe from the installation folder as the intended user without elevation."
+      },
+      {
+        "zh": "升级前备份音色、保存工程并退出宿主、独立版、Bridge 和 Draft。安装版沿用原范围和目录，无需卸载。ZIP 请完整解压到新目录。每款 VST3 只让宿主扫描一份，旧工程用的 VST2 请保留。",
+        "en": "Back up presets, save projects and quit the host, standalone apps, Bridge and Draft. Run the matching installer in the original scope and folder without uninstalling. Unzip ZIP builds to fresh folders. Scan only one VST3 copy per product and keep existing VST2 files for old projects."
+      },
+      {
+        "zh": "Windows x64 乐器和 FX 均有独立版及 VST3，未签名，不含 VST2。Sessions 仍是同一批 1,616 个预设，含 420 个常规和 1,196 个预览。已有完整库无需重下。",
+        "en": "Both unsigned Windows x64 packages include standalone and VST3 builds, with no VST2. Sessions keeps the same 1,616 presets, including 420 regular and 1,196 preview sounds. No need to download a complete library again."
+      }
+    ]
+  },
+  {
     "tag": "v0.4.29",
     "date": "2027-01-01",
     "platform": "Windows x64",
@@ -258,6 +496,21 @@
         "name": "ErraSynth-ModuleKit-Windows-source-0.4.24.zip",
         "sha256": "7b8848438a5836131ce6715a4a91077a0fbba171d219e969c3fb9fda9c29c2f5",
         "bytes": 3798691
+      },
+      {
+        "name": "ErraSynth_Windows_x64_v0.4.27_0da763d.zip",
+        "sha256": "1a75d49db607c0ea0573d861838de87524beb8b0b3a18f8cdedc1f703c45e2b5",
+        "bytes": 230156601
+      },
+      {
+        "name": "ErraSynth_FX_Windows_x64_v0.4.27_0da763d.zip",
+        "sha256": "9868d50bd3a0c58955422c6666d113e316e290de38236357ec9c94e6f250b382",
+        "bytes": 32729234
+      },
+      {
+        "name": "SHA256SUMS-Windows-ZIP.txt",
+        "sha256": "571c2d58431f9c0a7d9be904a6940a3bb2dc5cc2b5462dcf01ce824132c93610",
+        "bytes": 219
       }
     ],
     "zh": "在 PRESETS 长按试听。把 DEMO 复制到 PROJECT 时，可一并保留调制轮。",
@@ -291,6 +544,10 @@
       {
         "zh": "修复列表边缘条目首次长按试听不灵，以及撤销或重新载入后调制轮数据未能正确恢复的问题。新建插件工程仍默认只播放宿主音符。",
         "en": "Fixed long presses on partially visible rows and restored mod-wheel data after undo or reload. New plug-in projects still play host notes only by default."
+      },
+      {
+        "zh": "2026-12-29 补充乐器和 FX 的免安装 ZIP，两份压缩包请用 SHA256SUMS-Windows-ZIP.txt 校验。原安装器和源码未变。",
+        "en": "The synth and FX ZIPs were added on 2026-12-29. Check both with SHA256SUMS-Windows-ZIP.txt. The installers and source archives are unchanged."
       }
     ]
   },

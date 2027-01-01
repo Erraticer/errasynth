@@ -11,30 +11,33 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth 快速入门 · 试听 Sessions 音色">
 <meta property="og:description" content="下载 Windows、macOS 和 Linux 共用的 Sessions 音色库。用屏幕琴键试听，在 Windows 版打开示范乐句，试用效果器和 Agent Bridge。">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.29-dc44730-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.30-f6e6496-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
 <link rel="icon" href="/assets/favicon.ico">
-<link rel="stylesheet" href="/assets/studio.css?v=nav2">
-<link rel="stylesheet" href="/assets/guide.css?v=library28">
+<link rel="stylesheet" href="/assets/studio.css?v=routes30">
+<link rel="stylesheet" href="/assets/guide.css?v=routes30">
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="/"><img src="/assets/logo.png" alt="">ErraSynth</a>
-  <a href="/guide/" lang="en">English</a>
+  <a id="guide-language" href="/guide/" lang="en">English</a>
   <a class="small" href="/zh/#download" aria-label="下载 ErraSynth">下载</a>
 </div></header>
 <main class="wrap">
   <div class="eyebrow"><i></i>ErraSynth · 快速入门</div>
+  <nav class="quick-links"><a href="#agent">外部 Agent</a><a href="#windows-install">升级说明</a><a href="#sessions">导入音色库</a></nav>
   <h1 id="roll-demo">试听 Sessions 音色</h1>
-  <p class="lead">Windows、macOS 和 Linux 共用一份 Sessions 音色库。Windows 乐器安装器可选装，乐器 ZIP 已含音色库，无需重复下载。</p>
+  <p class="lead">三平台共用 1,616 个预设。Windows 乐器可随装，乐器 ZIP 和 Linux 完整版已含音色库。已有整库无需重下。</p>
   <section class="copy" id="sessions">
     <h2>导入音色库</h2>
     <div>
       <p>解压<a href="/zh/#sessions">独立音色库</a>，把内层的 <strong>ErraSynth Sessions</strong> 整个文件夹复制到 <strong>SETTINGS → CONTENT</strong> 所示目录下的 <strong>Presets</strong>。若已有同名文件，请先备份，只补缺少的音色。</p>
-      <p><strong>Windows 0.4.29</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>，可直接打开当前音色目录。复制后回到同一菜单，点 <strong>Refresh library</strong>。</p>
-      <p><strong>Linux Pilot 1</strong>　默认目录是系统文档目录下的 <code>ErraSynth/Presets/</code>。复制后选 <strong>PRESETS → Options → Refresh library</strong>。支持内嵌 DEMO。</p>
-      <p><strong>macOS</strong>　在 Finder 按 ⇧⌘G，前往 <code>~/Documents/ErraSynth/Presets/</code>。复制后点 <strong>PRESETS → REFRESH</strong>。Apple Silicon 0.4.15 Beta 1 不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。</p>
-      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.29 为例。</p>
+      <p><strong>Windows 0.4.30</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>，可直接打开当前音色目录。复制后回到同一菜单，点 <strong>Refresh library</strong>。</p>
+      <p><strong>Linux 0.4.30</strong>　首次使用完整版，解压后运行 <code>./Start-with-Sessions.sh</code>。已有内容目录优先。VST3 可将 <strong>SETTINGS → CONTENT</strong> 指向解压后的 <code>Sessions</code>，再选 <strong>PRESETS → Options → Refresh library</strong>。</p>
+      <p>要保留当前内容目录，只将 <code>Sessions/Presets/ErraSynth Sessions</code> 中缺少的音色补到当前 <code>Presets/ErraSynth Sessions</code>，保留原有改动。已有整库可选仅程序包。</p>
+      <p><strong>macOS 0.4.30</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>。复制后选 <strong>Refresh library</strong>。</p>
+      <p><strong>旧版 Mac 0.4.15 Beta 1</strong>　在 Finder 按 ⇧⌘G，前往 <code>~/Documents/ErraSynth/Presets/</code>。复制后点 <strong>PRESETS → REFRESH</strong>。此版不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。</p>
+      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.30 为例。</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -71,13 +74,36 @@
     </div>
   </section>
   </details>
-  <section class="copy">
-    <h2>交给 AI 调整</h2>
+  <section class="copy" id="agent">
+    <h2>连接外部 Agent</h2>
     <div>
-      <p><strong>内置对话</strong>　在 Windows 乐器的 AI 页填入兼容端点、支持工具调用的模型名及服务要求的密钥。第三方服务可能收费。</p>
-      <p><strong>外部 Agent</strong>　Windows 乐器安装器自带 Agent Bridge。打开 <strong>AI → EXTERNAL AGENT</strong>，先点 <strong>TEST CONNECTION</strong> 核对实例。能运行本机命令的客户端用 COPY PROMPT，支持本地 MCP 的客户端用 COPY MCP CONFIG。</p>
-      <p>在新的默认音色上试试下面这句话。回读可以核对数值。如果模型无法接收音频，请自己试听。</p>
-      <blockquote>只把 ENV 1 的 Attack 改为 120 毫秒，回读确认数值，保留原来的振荡器、调制和效果器。</blockquote>
+      <p>让助手和乐器在同一台电脑、同一账户下运行。打开目标实例的 <strong>AI → EXTERNAL AGENT</strong>，保持实例开启。</p>
+      <details id="agent-windows" open>
+        <summary>Windows</summary>
+        <p><strong>乐器</strong>　点 <strong>检查并复制（CHECK &amp; COPY）</strong>，等核验成功，再把提示粘贴给能运行本机命令的助手。</p>
+        <p>检查时切走面板、更换实例或另复制内容会取消这次复制。请重试，或点 <strong>TEST CONNECTION</strong> 后用 <strong>COPY PROMPT</strong>。</p>
+        <p>乐器安装器必装 Bridge 1.15.2，只装 VST3 也一样。仅个人 Skill 注册可选。ZIP 请保留 <code>Standalone/AgentBridge</code>。FX 可复用乐器的 Bridge，手动复制提示。</p>
+      </details>
+      <details id="agent-macos" open>
+        <summary>macOS</summary>
+        <p><strong>0.4.30</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
+        <p>只显示 MCP 或配置按钮不可用？检查 Python 3.10+ 和乐器的 AgentBridge 文件夹，再重开面板。显示「未监听」时，先保存工程再重开插件。</p>
+        <p>两种芯片的乐器包均含 Bridge 1.15.2。请保留 <code>Contents/Resources/AgentBridge</code>。FX 可用已有的本机 MCP 连接。</p>
+        <p><strong>Apple Silicon 0.4.15 Beta 1</strong>　应用包没有控制脚本。解压同版项目源码，在本机 MCP 客户端用 Python 3 启动 <code>tools/errasynth_mcp.py</code>。脚本的完整路径单独填为参数。</p>
+      </details>
+      <details id="agent-linux" open>
+        <summary>Linux</summary>
+        <p><strong>0.4.30</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
+        <p>只显示 MCP 或配置按钮不可用？检查 Python 3.10+ 和乐器的 AgentBridge 文件夹，再重开面板。显示「未监听」时，先保存工程再重开插件。</p>
+        <p>完整版和仅程序包都带 Bridge 1.15.2。请保留独立版的 <code>Standalone/AgentBridge</code> 或 VST3 内的 <code>Contents/Resources/AgentBridge</code>。</p>
+        <p><strong>0.4.23 Pilot 1</strong>　已附 Python 3 脚本，需手动配置本地 MCP。</p>
+      </details>
+      <p><strong>确认连对了</strong>　先把软件里的提示粘贴给助手，再问一句。</p>
+      <blockquote id="agent-question">先确认实例 ID、插件类型和版本。如果是乐器，读出音色名和 ENV 1 的 Attack。不要修改参数。</blockquote>
+      <div class="agent-copy"><button type="button" id="agent-copy" hidden>复制核对问题</button><span role="status" id="agent-status"></span></div>
+      <p>对照当前音色。结果不符或重开工程后，请在目标实例重新复制，别沿用旧端口和 ID。</p>
+      <p><strong>使用本机 MCP</strong>　点 <strong>COPY MCP CONFIG</strong>，核对路径后合并到可信客户端。重连，再用 <strong>COPY PROMPT</strong> 指定实例。</p>
+      <p><strong>内置对话</strong>　这是另一种用法。Windows 乐器的内置对话需配置服务地址、支持工具调用的模型和服务所需的密钥。服务商可能收费。</p>
     </div>
   </section>
   <section class="copy">
@@ -92,13 +118,16 @@
     <h2>下载与兼容性</h2>
     <div>
       <p><a href="/zh/#windows">Windows x64 正式版</a> · 乐器和 FX 均提供独立版与 VST3，不含 VST2。依赖 VST2 的旧工程不会自动转换，请保留原插件。安装包未签名，安装前请核对 SHA-256。</p>
-      <p id="windows-install">在自己的 Windows 桌面双击安装器，按系统提示授权，无需右键选择「以管理员身份运行」。升级时尽量沿用原安装范围和目录，无需先卸载。</p>
-      <p><a href="/zh/#macos">Apple Silicon 实验版</a> · 独立版、AU 和 VST3。真实宿主测试有限，尚无 Developer ID 签名与 Apple 公证，系统可能拦截。不含音频转 MIDI 及 Windows 版 Bridge 安装器。</p>
-      <p><a href="/zh/#linux">Linux 实验版</a> · 适用于 Ubuntu 24.04 x86_64，仅含独立版和 VST3 乐器。未签名。真实桌面、声卡和宿主兼容性仍待验证。</p>
+      <p id="windows-install">在自己的 Windows 桌面双击安装器，按系统提示授权，无需右键选择「以管理员身份运行」。升级前先保存工程、备份音色，退出宿主、独立版、Bridge 和 Draft。沿用原安装范围和目录，无需先卸载。保留 VST2 和个人音色，避免安装版与 ZIP 版重复加载。</p>
+      <p>勾选 Sessions 安装乐器后，若由另一管理员账户授权且音色没导入，请用目标账户以普通权限运行安装目录下的 <code>Sessions\AddSessions.exe</code>。没选装时可下载独立音色库。</p>
+      <p><a href="/zh/#windows-fx">Windows FX</a> · 乐器和 FX 分开升级。ZIP 版请完整解压到新目录，替换整个 .vst3 插件包后重扫。</p>
+      <p><strong>macOS 13+ · Beta</strong> · <a href="/zh/#macos-arm64">Apple Silicon · arm64</a> · <a href="/zh/#macos-x86_64">Intel Mac · x86_64</a><br>在「关于本机」核对芯片和系统版本，选一份 ZIP。先备份、退出宿主，分别整体替换应用、VST3 或 AU 包。临时签名，未经 Apple 公证。若被拦截，请停止并反馈，别关闭安全保护。</p>
+      <p><a href="/zh/#linux-x86_64">Linux 实验版</a>　Ubuntu 24.04 x86_64，仅独立乐器和 VST3，未签名。退出宿主，完整解压到新目录。运行 <code>./Standalone/ErraSynth</code> 或扫描 <code>VST3</code>，保留 Modules 和 AgentBridge。真实 DAW、声卡和 XWayland 待验证。</p>
     </div>
   </section>
 </main>
 <footer><div class="wrap bar"><a class="brand" href="/">ErraSynth</a>
 <a href="https://github.com/Erraticer/errasynth">GitHub ↗</a>
 <a href="https://github.com/Erraticer/errasynth/blob/main/docs/AGENT_QUICKSTART_ZH.md">Agent Bridge · 中文 ↗</a></div></footer>
+<script src="/assets/guide.js?v=routes30"></script>
 </body></html>

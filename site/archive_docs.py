@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 from itertools import groupby
 import json
+import platform_timeline
 from pathlib import Path
 
 from note_archive import REPO, check_development, check_downloads, name_for
@@ -20,14 +21,16 @@ def link_image(folder, item, lang):
     return f"[{title}]({path})"
 
 
-def notes(rows, facts, lang):
+def notes(rows, facts, lang, work):
     zh = lang == "zh"
     route = facts["site_url"].rstrip("/") + LANGUAGES[lang][1]
     more = "图文详情" if zh else "Details"
     title = "已发布版本" if zh else "Published versions"
     lead = ("版本号链接至 GitHub 的发布页。图文详情可查看对应界面、原始附件和 SHA-256。日期均为 UTC。"
             if zh else "Version numbers open the GitHub releases. Details include screenshots, original files and SHA-256 digests. All dates use UTC.")
-    out = [f"## {title}", "", lead, "",
+    platform_links = " · ".join(f"[{p}]({route}#{p.lower()})" for p in ("Windows", "macOS", "Linux"))
+    development = "未单独发布的开发记录" if zh else "Development checks"
+    out = [f"## {title}", "", lead, "", platform_links + f" · [{development}]({route}#platform-work)", "",
            "| 版本 | 发布日期 | 平台 | 主要变化 | 官网 |" if zh else
            "| Version | Released | Platform | Highlights | Website |",
            "| --- | --- | --- | --- | --- |"]
@@ -47,6 +50,11 @@ def notes(rows, facts, lang):
         if rev:
             build = "构建" if zh else "Build"
             links.append(f"[{build} {rev[:7]}]({REPO}/commit/{rev})")
+        for event in work:
+            if event.get("tag") == tag:
+                check = "构建验证" if zh else "Build check"
+                chip = platform_timeline.TARGETS[event["target"]][1]
+                links.append(f"[{check} · {chip} · {event['commit'][:7]}]({platform_timeline.evidence(event)})")
         if tag == "v0.4.24":
             links.append("[技术记录](v0.4.24.md)" if zh else "[Engineering notes](v0.4.24.md)")
         out += [" · ".join(links), ""]
@@ -84,6 +92,7 @@ def generate():
     facts = load("facts.json")
     validate(rows, facts)
     check_development(data, rows)
+    work = platform_timeline.load(SITE, rows)
     index = ["# ErraSynth · 更新记录 / Release notes", "", NOTICE, "",
              "[中文发行记录](#已发布版本) · [English](#published-versions) · "
              "[早期开发 / Development history](development.md) · "
@@ -93,7 +102,8 @@ def generate():
            "最早的代码已经标为 0.4.0。下文按提交记录整理，包含开发中的改动，下载请查看公开版本。", "",
            "The earliest tree already declared 0.4.0. These entries include work in progress. For downloads, see the public releases.", ""]
     for lang in ("zh", "en"):
-        index.extend(notes(rows, facts, lang))
+        index.extend(notes(rows, facts, lang, work))
+        dev.extend(platform_timeline.markdown(work, facts["site_url"].rstrip("/"), LANGUAGES[lang][1], lang))
         dev.extend(timeline(data, lang))
     return {"README.md": "\n".join(index), "development.md": "\n".join(dev)}
 
@@ -122,6 +132,9 @@ def from_receipt(release, build, facts):
                 or asset["browser_download_url"] != f"{REPO}/releases/download/{tag}/{name}"):
             raise ValueError(f"Unpublished or mismatched file in {tag}")
         row["files"].append(dict(name=name, bytes=asset["size"], sha256=digest[7:]))
+    if match[2] == "macos-beta" and build:
+        from native_channels import mac_platform
+        row["platform"] = mac_platform(row["files"])
     check_downloads(row, match, facts)
     return row
 
@@ -130,7 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--receipt", type=Path, help="print a record from a saved GitHub Release JSON file")
-    parser.add_argument("--build", help="full program commit for Windows or Linux, omitted for the Mac beta")
+    parser.add_argument("--build", help="full program commit, omitted only for the original Mac 0.4.15 beta")
     mode.add_argument("--check", action="store_true", help="fail if either document is out of date")
     args = parser.parse_args()
     if args.receipt:

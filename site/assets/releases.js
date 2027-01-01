@@ -8,18 +8,21 @@ const download = document.getElementById('download')
 const early = document.getElementById('early')
 const timeline = document.getElementById('timeline')
 const groups = [...timeline.querySelectorAll('.period')]
+const platformWork = document.getElementById('platform-work')
+const changes = [...platformWork.querySelectorAll('[data-work]')]
+const home = download.pathname
 const milestones = [...timeline.querySelectorAll('article')]
 const shots = early.querySelector('.shot-nav')
 const search = document.getElementById('search')
 const nothing = document.getElementById('nothing')
-const index = new Map([...rows, ...milestones].map(node => [
+const index = new Map([...rows, ...milestones, ...changes].map(node => [
   node, (node.id + ' ' + node.textContent + ' ' +
          (node.querySelector('.sha')?.getAttribute('href') || '')).toLowerCase()
 ]))
 let expanded = null
 function setLinks(hash, platform) {
   other.href = alternate + hash
-  download.href = '/#' + (platform || 'download')
+  download.href = home + '#' + (platform || 'download')
 }
 
 function refresh() {
@@ -32,7 +35,10 @@ function refresh() {
     return index.get(node).split(/[^0-9.]+/).includes(version[1])
   }
   const hash = location.hash.slice(1)
-  const selected = buttons.find(b => b.dataset.platform === hash)?.dataset.platform || 'all'
+  const change = changes.find(item => item.id === hash)
+  const track = change?.dataset.work
+  const selected = buttons.find(b => b.dataset.platform === hash)?.dataset.platform ||
+                   (track && track !== 'shared' ? track : 'all')
   const all = selected === 'all'
   const entry = rows.find(r => r.id === hash)
   for (const b of buttons) b.setAttribute('aria-pressed', b.dataset.platform === selected)
@@ -60,8 +66,15 @@ function refresh() {
   shots.hidden = !!query
   early.hidden = !all || !early.querySelector('.period:not([hidden])')
   timeline.hidden = !all || groups.every(g => g.hidden)
-  nothing.hidden = !timeline.hidden || rows.some(r => !r.hidden)
-  const recognized = entry || !all || timeline.contains(document.getElementById(hash))
+  for (const item of changes) {
+    const key = item.dataset.work
+    const onPlatform = all || key === selected || (key === 'shared' && selected !== 'windows')
+    item.hidden = !onPlatform || !matches(item)
+  }
+  platformWork.hidden = changes.every(item => item.hidden)
+  if (query || !all || change || hash === platformWork.id) platformWork.open = !platformWork.hidden
+  nothing.hidden = !platformWork.hidden || !timeline.hidden || rows.some(r => !r.hidden)
+  const recognized = entry || !all || change || hash === platformWork.id || timeline.contains(document.getElementById(hash))
   setLinks(recognized ? location.hash : '', all ? entry?.dataset.os : selected)
 }
 
@@ -70,10 +83,15 @@ function navigate() {
   refresh()
   const target = document.getElementById(location.hash.slice(1))
   if (!target) return
+  if (target.classList.contains('scope')) {
+    document.querySelector('.tools').scrollIntoView({block: 'nearest'})
+    return
+  }
   const note = target.querySelector('.note')
   const group = target.closest('.period')
   if (note) note.open = true
   if (group) group.open = true
+  if (target === platformWork) platformWork.open = true
   if (note || group || target === early) target.scrollIntoView({block: 'start'})
 }
 

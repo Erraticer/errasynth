@@ -18,7 +18,21 @@
 - Windows 0.4.25 的启动卡片会单独说明本机版本高于正式版的情况。检查失败可在卡片上重试。
 - Windows 更新源只接受三段或四段数字版本号，可带前缀 `v`。草稿、预发布、冲突的版本字段和无法解析的版本不会触发升级提示。主源失败后会尝试兜底源。可用 `ErraUpdateCheckProbe.exe` 做本地回归。
 
-## 检查更新读哪两个地址
+## 0.4.30 如何按平台检查更新
+
+启动卡片与手动检查使用同一套渠道。Windows 乐器和 FX 共用正式版本号，各自打开官网的 `#windows` 和 `#windows-fx` 下载区。实验版按平台和 CPU 架构独立查询。
+
+| 运行环境 | 官网文件 | 下载区 |
+| --- | --- | --- |
+| macOS Apple Silicon | `version-macos-arm64.json` | `#macos-arm64` |
+| macOS Intel | `version-macos-x86_64.json` | `#macos-x86_64` |
+| Ubuntu 24.04 x86_64 | `version-linux-x86_64.json` | `#linux-x86_64` |
+
+先读 `https://errasynth.pages.dev/` 下的对应文件。失败时只查 `https://raw.githubusercontent.com/Erraticer/errasynth/main/site/` 下的同名文件。实验版文件的 `platform` 必须与表中下载区去掉 `#` 后的字符串完全相同。保留纯数字版本号和准确的构建提交。GitHub 的实验包标签保留 Beta 或 Pilot 后缀，客户端只比较数值版本。相同数值版本重新发实验包时，应在对应平台的日志里标明差异。
+
+点击获取更新时，0.4.30 按运行平台、产品和界面语言生成固定的官网链接。下载、退出宿主和替换文件由用户完成。已有完整 Sessions 库的用户无需重下。
+
+## Windows 的两个更新源
 
 | 顺序 | 角色 | 地址 |
 | --- | --- | --- |
@@ -75,17 +89,14 @@ https://errasynth.pages.dev/version.json
 | 字段 | 必须 | 说明 |
 | --- | --- | --- |
 | `version` | 是 | 当前已发布版本，来自 `facts.json`，而 `facts.json` 已被构建期核对过「等于最新安装包名里的版本」 |
-| `url` | 否 | GET 按钮打开哪一页。`release_state` 为 `public` 时是站点根，否则是 `#beta` 内测锚点 |
+| `url` | 否 | 供旧客户端使用的官网地址。0.4.30 按产品和平台自行选择下载区 |
 | `commit` | 否 | 打这个包时的提交，排查「这文件是不是旧的」时用 |
 | `built` | 否 | 生成日期，同上 |
 
 `deploy.py` 的三条断言（任一不过就不产出 `_dist`）：文件必须存在；`version` 必须等于
 `facts.json` 的版本；`url` 必须是绝对 `https://`。
 
-**发新版本时**：改 `facts.json` 的 `version`，并把仓库根 `latest.json` 的 `version` 一起改
-（后者只为 v0.4.0 旧客户端；漏改 `build.py` 会直接失败）→ 打包（安装包名里要带同一个版本号）→
-`python site/build.py` → `python site/deploy.py --root beta` → 上传。三者任一处没跟上，
-`build.py` / `deploy.py` 会直接失败，不会把不一致的东西发出去。
+**发版维护**　按验收通过的实际产物更新各平台的版本、构建提交、下载链接及中英文日志。Windows 正式版同步更新 `site/facts.json` 和仓库根 `latest.json`。Mac 或 Linux 有新的公开实验包时，更新对应架构的独立文件，核对该标签的二进制、对应源码和校验表。未发布的开发记录可在日志中标注验证范围，保持已发布版本和下载链接不变。运行 `python site/build.py` 后检查产物。上线后回读官网与备用源，分别验证版本和下载锚点。
 
 两个地址都读不到就安静显示一行「检查失败 / 点击重试」，不弹窗、不报错、不影响出声。
 
