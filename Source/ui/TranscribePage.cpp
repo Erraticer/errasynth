@@ -1,4 +1,5 @@
 #include "TranscribePage.h"
+#include "ExportDialog.h"
 #include "UiSettings.h"
 #if ! JUCE_MAC
  #include "Transcribe/TranscribePaths.h"
@@ -1771,11 +1772,14 @@ void TranscribePage::discardDraft()
 
 // Export the exact faded clips and matching key numbers without touching SAMPLE.
 // Build beside the target and rename only after the complete archive is flushed.
-bool TranscribePage::saveBundle (const juce::File& target) const
+bool TranscribePage::saveBundle (const juce::File& target, errasynth::exportfile::Policy mode) const
 {
     if (! target.hasFileExtension ("zip") || kind_ != Kind::kit || midi_.count <= 0
         || midi_.count != (int) kit_.clips.size() || kit_.rate <= 0)
         return false;
+    using errasynth::exportfile::Policy;
+    if (target.isDirectory() || (mode == Policy::createNew && target.exists())) return false;
+    if (! target.exists()) mode = Policy::createNew;
     juce::TemporaryFile archive (target);
     juce::TemporaryFile notes (target.getSiblingFile ("groove.mid"));
     juce::String reason;
@@ -1783,22 +1787,13 @@ bool TranscribePage::saveBundle (const juce::File& target) const
     std::vector<std::unique_ptr<juce::TemporaryFile>> waves;
     juce::ZipFile::Builder builder;
     builder.addFile (notes.getFile(), 0, "Groove.mid");
-    juce::WavAudioFormat format;
     for (size_t i = 0; i < kit_.clips.size(); ++i)
     {
         const auto& clip = kit_.clips[i];
         const auto name = "Key-" + juce::String (kit_.firstKey + (int) i) + ".wav";
         auto temp = std::make_unique<juce::TemporaryFile> (target.getSiblingFile (name));
-        auto stream = temp->getFile().createOutputStream();
-        if (! stream || ! stream->openedOk()) return false;
-        {
-            std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
-                stream.get(), kit_.rate, (unsigned) clip.getNumChannels(), 24, {}, 0));
-            if (! writer) return false;
-            stream.release();
-            if (! writer->writeFromAudioSampleBuffer (clip, 0, clip.getNumSamples())
-                || ! writer->flush()) return false;
-        }
+        if (! sampleedit::writeWav (temp->getFile(), clip, kit_.rate, 24, Policy::createNew))
+            return false;
         builder.addFile (temp->getFile(), 0, name);
         waves.push_back (std::move (temp));
     }
@@ -1807,7 +1802,12 @@ bool TranscribePage::saveBundle (const juce::File& target) const
     output->flush();
     if (output->getStatus().failed()) return false;
     output.reset();
-    return archive.overwriteTargetFileWithTemporary();
+    {
+        const juce::ZipFile check (archive.getFile());
+        if (check.getNumEntries() != 1 + midi_.count || check.getEntry ("Groove.mid") == nullptr)
+            return false;
+    }
+    return errasynth::exportfile::commit (archive.getFile(), target, mode);
 }
 
 void TranscribePage::sendMidi()
@@ -1817,19 +1817,35 @@ void TranscribePage::sendMidi()
     const auto bpm = midiBpm_;
     juce::PopupMenu menu;
     menu.addSectionHeader ("Draft at " + juce::String (bpm, 2) + " BPM");
-    menu.addItem (1, "Send to empty ROLL / PROJECT",
-                  proc_.notePattern().count == 0 && std::abs (currentBpm() - bpm) < 0.01);
+    const auto revision = proc_.notePatternRevision();
+    const auto history = proc_.patternHistoryRevision();
+    const auto epoch = proc_.previewEditEpoch();
+    const auto& roll = proc_.notePattern();
+    const bool empty = roll.count == 0 && roll.wheel.count == 0;
+    const bool inTime = std::abs (currentBpm() - bpm) < 0.01;
+    menu.addItem (1, ! empty ? (roll.count ? "PROJECT already has notes" : "PROJECT already has CC1")
+                             : ! inTime ? "Match the PROJECT tempo first" : "Send to empty ROLL / PROJECT",
+                  empty && inTime);
     menu.addItem (2, "Save MIDI...");
     const auto version = draftVersion_;
     if (kind_ == Kind::kit) menu.addItem (3, "Save slices + MIDI (.zip)...");
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&send_),
-        [safe = juce::Component::SafePointer<TranscribePage> (this), copy, bpm, version] (int id)
+        [safe = juce::Component::SafePointer<TranscribePage> (this), copy, bpm, version, revision, history, epoch] (int id)
         {
             if (! safe || ! id || version != safe->draftVersion_ || safe->state_ != State::done || ! (safe->midi_ == *copy)) return;
             if (id == 1)
             {
                 auto& pat = safe->proc_.notePattern();
-                if (pat.count || std::abs (safe->currentBpm() - bpm) >= 0.01) return;
+                // A popup can outlive an edit, an undo or a preset change.
+                // CC1 alone is authored data even when there are no notes.
+                if (pat.count || pat.wheel.count || revision != safe->proc_.notePatternRevision()
+                    || history != safe->proc_.patternHistoryRevision() || epoch != safe->proc_.previewEditEpoch()
+                    || ! (std::abs (safe->currentBpm() - bpm) < 0.01))
+                {
+                    safe->hint_ = "PROJECT or tempo changed. Open Export again.";
+                    safe->repaint();
+                    return;
+                }
                 pat = *copy;
                 safe->proc_.notePatternChanged();
                 safe->send_.setButtonText ("Sent / MIDI");
@@ -1838,19 +1854,25 @@ void TranscribePage::sendMidi()
             const bool pack = id == 3;
             const auto target = errasynth::patternMidiFile (ErraSynthAudioProcessor::generatedMidiDir());
             safe->chooser_ = std::make_unique<juce::FileChooser> (pack ? "Save kit" : "Save MIDI",
-                pack ? target.withFileExtension ("zip") : target, pack ? "*.zip" : "*.mid");
+                pack ? target.withFileExtension ("zip") : target, pack ? "*.zip" : "*.mid;*.midi");
             safe->chooser_->launchAsync (juce::FileBrowserComponent::saveMode
-                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+                                      | juce::FileBrowserComponent::canSelectFiles,
                 [safe, copy, pack, version] (const juce::FileChooser& fc)
                 {
-                    const auto file = fc.getResult();
-                    if (! safe || file == juce::File()) return;
-                    if (version != safe->draftVersion_) return;
-                    juce::String reason;
-                    const bool ok = pack ? safe->saveBundle (file)
-                                         : file.hasFileExtension ("mid;midi") && errasynth::writePatternMidi (*copy, file, reason);
-                    safe->hint_ = ok ? "Saved " + file.getFileName() : "Save failed. Check file extension and permissions.";
-                    safe->repaint();
+                    if (! safe || safe->chooser_.get() != &fc || version != safe->draftVersion_) return;
+                    auto file = fc.getResult();
+                    if (file == juce::File()) return;
+                    confirmExport (*safe, file, pack ? "zip" : "mid;midi",
+                        [safe, copy, pack, version, file, chooser = &fc] (auto mode) mutable
+                        {
+                            if (! safe || safe->chooser_.get() != chooser || version != safe->draftVersion_) return;
+                            juce::String reason;
+                            const bool ok = pack ? safe->saveBundle (file, mode)
+                                                 : errasynth::saveSelectedMidi (*copy, file, reason, mode);
+                            safe->hint_ = ok ? "Saved " + file.getFileName()
+                                             : reason.isNotEmpty() ? reason : "Save failed. Check file extension and permissions.";
+                            safe->repaint();
+                        });
                 });
         });
 }

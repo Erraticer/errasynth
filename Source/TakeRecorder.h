@@ -69,9 +69,7 @@ namespace errasynth
             // must not be inside write() while it runs. Nothing is recording
             // during prepareToPlay, but "nothing is recording" is an assumption
             // worth enforcing rather than one worth trusting.
-            settle();
-
-            recording_.store (false, std::memory_order_release);
+            stop();
             rate_ = rate;
             channels_ = channels;
             target_ = 0;
@@ -91,8 +89,8 @@ namespace errasynth
             if (! isPrepared())
                 return false;
 
-            if (isRecording())
-                stop();
+            // An automatic stop may still be releasing the previous take.
+            stop();
 
             seconds = juce::jlimit (1, kMaxSeconds, seconds);
             target_ = juce::jmin (buffer_.getNumSamples(), seconds * rate_);
@@ -112,8 +110,16 @@ namespace errasynth
         // has left.
         void stop()
         {
-            recording_.store (false, std::memory_order_release);
+            cancelCapture();
             settle();
+        }
+
+        // A host replacing project state may be on a non-UI thread.
+        // Disarm only. Do not wait, touch storage, or publish this take.
+        void cancelCapture() noexcept
+        {
+            recording_.store (false, std::memory_order_release);
+            generation_.fetch_add (1, std::memory_order_acq_rel);
         }
 
         // Drops the take without keeping it. Message thread; settles first for
@@ -132,12 +138,22 @@ namespace errasynth
         //  past the target or past the buffer.
         void write (const float* const* data, int channels, int numSamples) noexcept
         {
+            const auto generation = generation_.load (std::memory_order_acquire);
             if (! recording_.load (std::memory_order_acquire))
                 return;
 
             // A stop is in progress: drop the block rather than wait for it.
             if (gate_.test_and_set (std::memory_order_acquire))
                 return;
+
+            // stop() can complete between the fast check and taking the gate.
+            // A rapid restart may even have set recording_ to true again.
+            if (! recording_.load (std::memory_order_acquire)
+                || generation != generation_.load (std::memory_order_acquire))
+            {
+                gate_.clear (std::memory_order_release);
+                return;
+            }
 
             const int room = target_ - written_.load (std::memory_order_relaxed);
             const int n = juce::jmin (numSamples, room, buffer_.getNumSamples() - written_.load (std::memory_order_relaxed));
@@ -266,6 +282,7 @@ namespace errasynth
 
         juce::AudioBuffer<float> buffer_;
         std::atomic_flag gate_ = ATOMIC_FLAG_INIT;
+        std::atomic<unsigned> generation_ { 0 };
 
         // Message thread only, and only while recording_ is false - which is
         // what the settle() in prepare() and start() is for.

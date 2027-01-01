@@ -14,6 +14,7 @@
 #include "ErraSynthTheme.h"
 #include "NeuStyle.h"
 #include "NotePattern.h"
+#include "../ExportFile.h"
 #include "PluginProcessor.h"
 #include "Transcribe/TranscribeEngine.h"
 
@@ -255,7 +256,7 @@ private:
     void checkAppliedBank();
     juce::TextButton send_;
     void sendMidi();
-    bool saveBundle (const juce::File&) const;
+    bool saveBundle (const juce::File&, errasynth::exportfile::Policy) const;
     std::uint64_t draftVersion_ = 0;
     std::uint64_t clipPreview_ = 0;
     void discardDraft();

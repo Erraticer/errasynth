@@ -7307,45 +7307,16 @@ juce::String ErraSynthAudioProcessor::loadSampleFile (const juce::File& wav,
     // point at it; the sample editor does the same after its own load.
     sample->setLastBrowsedFile (wav.getFullPathName().toStdString());
 
-    // A generated clip that cannot be heard is a clip the user reports as "it
-    // did nothing". Two things stand between the file and the speakers, and
-    // each one defaults to closed:
-    //
-    //   sample_on       - the sample oscillator is off by default
-    //   sample_level    - and its level is only 0.707 by default
-    //
-    // Routing needs no help from here. producers_module.cpp decides where a
-    // source goes from sample_destination alone (filter1_sample =
-    // sample_destination == kFilter1), and it already covers the closed-filter
-    // case by folding the sample into the raw output when the filter it was
-    // routed at is off - so writing sample_destination is the whole of the
-    // routing story. There is no per-source filter input to open at runtime:
-    // filter_1_*_input exists in the preset loader but never became a control,
-    // so a set() against one is refused rather than obeyed.
-    //
-    // Filter 1 is deliberately *not* opened here, and that is a reversal. This
-    // used to end with setControlValue("filter_1_on", 1.0f) - "opened last and
-    // unconditionally" - on the theory that the clip has to be audible. It does
-    // not need it: the fold above is what makes a clip routed at a closed
-    // filter audible, so the write bought no sound. What it did buy was one
-    // visible effect the user reported as a bug: picking a sample lit Filter 1
-    // up on the OSC page and turned its readout from OFF to ON, in a patch they
-    // had not asked to change. A load may add its own source; it may not reach
-    // over and switch on somebody else's module.
-    //
-    // The level written is the engine's own default rather than a number chosen
-    // here, so this cannot drift from what a fresh sample oscillator sounds
-    // like. getDetails().default_value is engine-domain, which is the domain
-    // setControlValue takes - the bridge's getDefaultValue() is 0..1 plugin
-    // domain and would land a different value entirely.
-    setControlValue ("sample_on", 1.0f);
-    if (vital::Parameters::isParameter ("sample_level"))
-        setControlValue ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
-    // 0 is Filter 1, which is where a default routing sends a source; the
-    // constant lives in vital's own header so it is not spelled as a literal.
-    // Writing it is all a load does about routing - and with Filter 1 off, the
-    // engine folds the clip into the raw output, so this cannot make it silent.
-    setControlValue ("sample_destination", (float) vital::constants::kFilter1);
+    // SAMPLE level, routing and mute are shared by every zone. Replacing
+    // one member of a kit must leave its neighbours sounding as before.
+    // Preserve the ordinary load behaviour for a new single sound.
+    if (zoneIndex < 0 || sample->zoneCount() == 1)
+    {
+        setControlValue ("sample_on", 1.0f);
+        if (vital::Parameters::isParameter ("sample_level"))
+            setControlValue ("sample_level", vital::Parameters::getDetails ("sample_level").default_value);
+        setControlValue ("sample_destination", (float) vital::constants::kFilter1);
+    }
 
     lastImportOk = true;
     //  Which zone took the clip, but only when there is more than one to be
@@ -8612,9 +8583,11 @@ void ErraSynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     // Nothing is copied unless a take is running, and the copy is a plain
     // loop over a preallocated buffer - no allocation, no lock and no file on
     // this thread. See TakeRecorder.h.
-    recorder_.write (buffer.getArrayOfReadPointers(),
-                     juce::jmin (numChannels, buffer.getNumChannels()),
-                     totalSamples);
+    // A DAW bounce must not silently become part of a live take.
+    if (! isNonRealtime())
+        recorder_.write (buffer.getArrayOfReadPointers(),
+                         juce::jmin (numChannels, buffer.getNumChannels()),
+                         totalSamples);
 
     // The `listen` stream's tap: the same finished block as the recorder, at
     // the same point and with the same discipline (read-only, no channel index
@@ -9263,6 +9236,11 @@ void ErraSynthAudioProcessor::setStateInformation (const void* data, int sizeInB
     //  nobody can bisect.
     if (! applyProjectState (text, modules, pattern, session, true))
         return;
+
+    // A host project restore must not expose or continue another project's
+    // private recording. The message thread retires its own draft.
+    recorder_.cancelCapture();
+    ++recordingContext_;
 
     //  A host restore replaces the engine wholesale, so every snapshot taken
     //  before it points at state that no longer exists - and undoing into it

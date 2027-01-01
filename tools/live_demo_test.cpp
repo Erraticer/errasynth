@@ -13,6 +13,9 @@
 #include "ui/DemoProjectCopy.h"
 #include "ui/ControlWidgets.h"
 #include "ui/Theme.h"
+#include "ui/SampleEdit.h"
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -110,6 +113,134 @@ struct Run
     void add (M m) { midi.addEvent (m,0); }
     int held() { return p.engine().getEngine()->getNumPressedNotes(); }
 };
+
+void wavExportSafety()
+{
+    namespace ed = osui::sampleedit;
+    const auto dir = juce::File::getCurrentWorkingDirectory()
+                         .getChildFile ("exports-" + juce::Uuid().toString());
+    REQUIRE (! dir.exists() && dir.createDirectory().wasOk());
+    const auto path = dir.getChildFile ("Take.2.WAV");
+    const auto other = dir.getChildFile ("Take.2.aiff");
+    const auto autoName = dir.getChildFile ("Take.2.wav");
+    const auto plain = dir.getChildFile ("untitled.wav");
+    REQUIRE (autoName.replaceWithText ("keep original"));
+    REQUIRE (plain.replaceWithText ("keep original"));
+    REQUIRE (other.replaceWithText ("keep input"));
+
+    ed::Pcm take;
+    take.buffer.setSize (1, 4097);
+    take.sampleRate = 48000;
+    for (int i = 0; i < take.length(); ++i)
+        take.buffer.setSample (0, i, .33f);
+
+    const ed::SaveAs pending (take, ed::Edit{});
+    take.buffer.clear();
+    take.sampleRate = 44100;
+    juce::String reason;
+    REQUIRE (pending.write ({}, reason) == juce::File{} && reason.isEmpty());
+    REQUIRE (pending.write (other, reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (other.loadFileAsString() == "keep input" && autoName.loadFileAsString() == "keep original");
+    REQUIRE (pending.write (dir.getChildFile ("untitled"), reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (plain.loadFileAsString() == "keep original");
+    if (path.exists()) REQUIRE (pending.write (path, reason) == juce::File{} && reason.isNotEmpty());
+    REQUIRE (pending.write (path, reason, ed::WavTarget::replaceConfirmed) == path && reason.isEmpty());
+    const auto decoded = ed::load (path);
+    REQUIRE (decoded.length() == 4097 && decoded.buffer.getNumChannels() == 1 && decoded.sampleRate == 48000);
+    REQUIRE (std::abs (decoded.buffer.getSample (0, 0) - .33f) < 1.e-5f);
+
+    const auto shared = dir.getChildFile ("shared.wav");
+    std::array<std::thread, 8> writers;
+    std::atomic<int> ready { 0 }, won { 0 };
+    for (auto& worker : writers)
+        worker = std::thread ([&] {
+            ++ready;
+            while (ready.load() != (int) writers.size()) std::this_thread::yield();
+            if (ed::writeWav (shared, pending.audio, pending.rate, 24, ed::WavTarget::createNew))
+                ++won;
+        });
+    for (auto& worker : writers) worker.join();
+    REQUIRE (won == 1 && shared.hasIdenticalContentTo (path));
+    REQUIRE (dir.getNumberOfChildFiles (juce::File::findFiles, "*.tmp") == 0);
+    for (const auto& file : { shared, path, autoName, plain, other })
+        REQUIRE (! file.exists() || file.deleteFile());
+    REQUIRE (dir.deleteFile());
+    std::puts ("PASS WAV export retains the selected take, protects existing files and resolves concurrent writes");
+}
+
+void midiExportSafety()
+{
+    using namespace errasynth;
+    const auto dir = juce::File::getCurrentWorkingDirectory()
+                         .getChildFile ("midi-" + juce::Uuid().toString());
+    REQUIRE (! dir.exists() && dir.createDirectory().wasOk());
+    const auto sibling = dir.getChildFile ("groove.mid");
+    const auto other = dir.getChildFile ("groove.musicxml");
+    const auto chosen = dir.getChildFile ("groove.MiDi");
+    REQUIRE (sibling.replaceWithText ("keep sibling") && other.replaceWithText ("keep xml"));
+    REQUIRE (chosen.replaceWithText ("confirmed destination"));
+    auto pattern = std::make_unique<NotePattern>();
+    auto& p = *pattern;
+    p.length = 384;
+    p.place ({0, 58, .8f, 96});
+    juce::String why;
+    for (auto rejected : { dir.getChildFile ("groove"), other, dir, juce::File{} })
+        REQUIRE (! saveSelectedMidi (p, rejected, why) && why.isNotEmpty());
+
+    REQUIRE (! writePatternMidi (p, chosen, why));
+    REQUIRE (chosen.loadFileAsString() == "confirmed destination");
+    auto selected = chosen;
+    REQUIRE (! saveSelectedMidi (p, selected, why) && chosen.loadFileAsString() == "confirmed destination");
+    REQUIRE (saveSelectedMidi (p, selected, why, exportfile::Policy::replaceConfirmed)
+             && selected == chosen && why.isEmpty());
+    REQUIRE (sibling.loadFileAsString() == "keep sibling" && other.loadFileAsString() == "keep xml");
+
+    auto plain = dir.getChildFile ("new");
+    REQUIRE (saveSelectedMidi (p, plain, why) && plain == dir.getChildFile ("new.mid"));
+    REQUIRE (plain.hasIdenticalContentTo (chosen));
+    const auto late = exportfile::midiDestination (dir.getChildFile ("late"));
+    REQUIRE (late.mode == exportfile::Policy::createNew && late.file.replaceWithText ("late arrival"));
+    REQUIRE (! writePatternMidi (p, late.file, why, late.mode));
+    REQUIRE (late.file.loadFileAsString() == "late arrival");
+
+    const auto a = exportPatternMidi (p, dir, why);
+    p.notes[0].pitch = 70;
+    const auto b = exportPatternMidi (p, dir, why);
+    REQUIRE (a != b && a.hasIdenticalContentTo (chosen) && b.existsAsFile() && ! a.hasIdenticalContentTo (b));
+    REQUIRE (! exportfile::writeBytes (chosen, nullptr, 1, exportfile::Policy::replaceConfirmed));
+    REQUIRE (a.hasIdenticalContentTo (chosen));
+    REQUIRE (dir.getNumberOfChildFiles (juce::File::findFiles, "*.tmp") == 0);
+    for (const auto& file : { sibling, other, chosen, plain, late.file, a, b })
+        REQUIRE (file.deleteFile());
+    REQUIRE (dir.deleteFile());
+    std::puts ("PASS MIDI export preserves selected extensions, original bytes and previous drags");
+}
+
+void liveRecordingOnly()
+{
+    Run r (127);
+    auto& rec = r.p.recorder();
+    REQUIRE (rec.start (3));
+    r.block();
+    REQUIRE (rec.written() == 127);
+    r.p.setNonRealtime (true);
+    r.many (4);
+    REQUIRE (rec.isRecording() && rec.written() == 127);
+    r.p.setNonRealtime (false);
+    r.block();
+    rec.stop();
+    REQUIRE (rec.written() == 254);
+    r.block();
+    REQUIRE (rec.written() == 254);
+    REQUIRE (rec.start (1));
+    r.many (379);
+    REQUIRE (! rec.isRecording() && rec.written() == 48000);
+    REQUIRE (rec.start (3));
+    r.block();
+    rec.stop();
+    REQUIRE (rec.written() == 127);
+    std::puts ("PASS live REC ignores bounce, stops and restarts cleanly");
+}
 
 bool bounce (int wet, int n)
 {
@@ -571,7 +702,7 @@ void projectExportEdges()
             juce::String reason;
             juce::MemoryOutputStream out;
             REQUIRE (! writePatternMidiStream (p, out) && out.getDataSize() == 0);
-            REQUIRE (! writePatternMidi (p, target, reason) && reason.isNotEmpty());
+            REQUIRE (! writePatternMidi (p, target, reason, exportfile::Policy::replaceConfirmed) && reason.isNotEmpty());
             REQUIRE (target.loadFileAsString() == "untouched" && p.toString() == before);
         };
         p.place ({0, 57, .8f, 360}); reject();
@@ -587,7 +718,7 @@ void projectExportEdges()
         p.place ({0, 57, .8f, 145}); reject();
         p.notes[1].length = 144;
         juce::String why;
-        REQUIRE (writePatternMidi (p, target, why));
+        REQUIRE (writePatternMidi (p, target, why, exportfile::Policy::replaceConfirmed));
         juce::MemoryBlock raw;
         REQUIRE (target.loadFileAsData (raw));
         const auto* bytes = static_cast<const unsigned char*> (raw.getData());
@@ -992,7 +1123,10 @@ void originalPerformanceCopy()
         REQUIRE (! text.contains (juce::String::fromUTF8 (zh ? "合并" : "merge")));
         REQUIRE (text.contains (juce::String::fromUTF8 (zh ? "不复制变速" : "Tempo changes")) == changing);
         click ("rollDemoCopyCancel");
-        REQUIRE (osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source));
+        if (changing)
+            REQUIRE (! osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source));
+        REQUIRE (osui::PresetDemoRoll::writeMidi (local ("timing.mid"), source,
+                                                  errasynth::exportfile::Policy::replaceConfirmed));
         juce::MemoryBlock saved;
         REQUIRE (local ("timing.mid").loadFileAsData (saved) && saved == juce::MemoryBlock (smf.data(), smf.size()));
         REQUIRE (r.p.engine().getControls().at ("mod_wheel")->value() == .625f);
@@ -1700,6 +1834,9 @@ int main()
     {Run r;r.make();r.make(true);}
     presetFileActions();
     originalPerformanceCopy();
+    liveRecordingOnly();
+    wavExportSafety();
+    midiExportSafety();
     projectTempoLabels();
     oversamplingDisplay();
     projectExportEdges();

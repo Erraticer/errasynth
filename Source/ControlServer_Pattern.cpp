@@ -301,9 +301,7 @@ juce::String ControlServer::handlePattern (const Json& request, const Json& enve
                         whyNot = "could not create " + dir.getFullPathName();
                         return;
                     }
-                    const juce::File f = errasynth::patternMidiFile (dir);
-                    if (errasynth::writePatternMidi (processor.notePattern(), f, whyNot))
-                        out = f;
+                    out = errasynth::exportPatternMidi (processor.notePattern(), dir, whyNot);
                 }))
                 return fail ("pattern export timed out");
 

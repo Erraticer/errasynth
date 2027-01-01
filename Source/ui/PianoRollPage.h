@@ -1,4 +1,5 @@
 #pragma once
+#include "ExportDialog.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
@@ -4283,10 +4284,7 @@ namespace osui
 
         // The writer and the name both live in NoteSequencer.h, so this page and
         // the port's `pattern export` produce the same file for the same edit.
-        const juce::File out = errasynth::patternMidiFile (dir);
-        if (! errasynth::writePatternMidi (proc_.notePattern(), out, whyNot))
-            return {};
-        return out;
+        return errasynth::exportPatternMidi (proc_.notePattern(), dir, whyNot);
     }
 
     inline void PianoRollPage::exportMidiAndDrag()
@@ -4328,14 +4326,15 @@ namespace osui
             return;
         }
 
-        if (proc_.notePattern().count <= 0)
+        const auto snapshot = std::make_shared<const errasynth::NotePattern> (proc_.notePattern());
+        if (snapshot->count <= 0)
         {
             hint_.setText ("nothing to export: the pattern is empty", juce::dontSendNotification);
             return;
         }
 
         chooser_ = std::make_unique<juce::FileChooser> (
-            "Export the pattern as MIDI", errasynth::patternMidiFile (dir), "*.mid");
+            "Export the pattern as MIDI", errasynth::patternMidiFile (dir), "*.mid;*.midi");
 
         //  The callback outlives this function and may outlive the page (a host
         //  can close the editor with the dialog open), so the page is reached
@@ -4343,25 +4342,24 @@ namespace osui
         juce::Component::SafePointer<PianoRollPage> safe (this);
 
         chooser_->launchAsync (juce::FileBrowserComponent::saveMode
-                                | juce::FileBrowserComponent::canSelectFiles
-                                | juce::FileBrowserComponent::warnAboutOverwriting,
-                               [safe] (const juce::FileChooser& fc)
+                                | juce::FileBrowserComponent::canSelectFiles,
+                               [safe, snapshot] (const juce::FileChooser& fc)
         {
-            if (safe == nullptr)
+            if (safe == nullptr || safe->chooser_.get() != &fc)
                 return;
 
             juce::File out = fc.getResult();
             if (out == juce::File{})
                 return;                                  // cancelled
 
-            // Windows' save dialog can hand back a name with no extension when
-            // the user types one; the writer needs it to produce a .mid.
-            if (! out.hasFileExtension ("mid"))
-                out = out.withFileExtension ("mid");
-
-            juce::String whyNot;
-            if (! errasynth::writePatternMidi (safe->proc_.notePattern(), out, whyNot))
-                safe->hint_.setText ("could not write: " + whyNot, juce::dontSendNotification);
+            confirmExport (*safe, out, "mid;midi",
+                [safe, snapshot, out, chooser = &fc] (auto mode) mutable
+                {
+                    if (! safe || safe->chooser_.get() != chooser) return;
+                    juce::String whyNot;
+                    if (! errasynth::saveSelectedMidi (*snapshot, out, whyNot, mode))
+                        safe->hint_.setText (whyNot, juce::dontSendNotification);
+                });
         });
     }
 }

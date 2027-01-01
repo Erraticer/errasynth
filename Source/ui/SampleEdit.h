@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include "../ExportFile.h"
 
 // ============================================================================
 //  The sample editor's model.
@@ -412,18 +413,40 @@ namespace osui::sampleedit
         return bake (pcm.buffer, e, first);
     }
 
-    // 24-bit rather than float: it is the format every host, sampler and editor
-    // accepts, and the level control's own headroom is handled by bake()'s
-    // scaling rather than by the container.
-    inline bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer,
-                          double sampleRate, int bitsPerSample = 24)
+    using WavTarget = errasynth::exportfile::Policy;
+
+    // The WAV writer owns the stream and rewrites the header in its destructor.
+    // Check the final flush there, including a buffered short write or disk error.
+    struct WavStream final : juce::FileOutputStream
     {
-        if (buffer.getNumSamples() <= 0)
+        WavStream (const juce::File& f, bool& result) : FileOutputStream (f), flushed (result) {}
+        ~WavStream() override
+        {
+            flush();
+            flushed = getStatus().wasOk();
+        }
+        bool& flushed;
+    };
+
+    // JUCE may cache a UTF-16 conversion inside a File even for a const
+    // attribute query. Keep the path object local to each concurrent writer.
+    inline bool writeWav (juce::File file, const juce::AudioBuffer<float>& buffer,
+                          double sampleRate, int bitsPerSample = 24,
+                          WavTarget mode = WavTarget::replaceConfirmed)
+    {
+        if (buffer.getNumSamples() <= 0 || buffer.getNumChannels() <= 0
+            || ! std::isfinite (sampleRate) || sampleRate < 1 || file == juce::File{}
+            || file.isDirectory() || (mode == WavTarget::createNew && file.exists()))
             return false;
 
-        file.deleteFile();
-        std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
-        if (stream == nullptr)
+        if (! file.exists())
+            mode = WavTarget::createNew;
+
+        const juce::TemporaryFile pending (file, file.getSiblingFile (juce::Uuid().toString() + ".tmp"));
+        const auto& temp = pending.getFile();
+        bool flushed = false;
+        auto stream = std::make_unique<WavStream> (temp, flushed);
+        if (! stream->openedOk() || stream->getPosition() != 0)
             return false;
 
         juce::WavAudioFormat wav;
@@ -433,8 +456,27 @@ namespace osui::sampleedit
         if (writer == nullptr)
             return false;
 
-        stream.release();   // the writer owns it now
-        return writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+        const auto header = stream.release()->getPosition(); // owned by writer
+        const auto bytes = (juce::int64) buffer.getNumSamples() * buffer.getNumChannels() * (bitsPerSample / 8);
+        if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+            return false;
+        writer.reset();
+        if (! flushed || temp.getSize() != header + bytes + (bytes & 1))
+            return false;
+
+        // The data can reach disk but the final header seek or update can fail.
+        // Close the reader too before committing on Windows.
+        auto input = temp.createInputStream();
+        if (input == nullptr)
+            return false;
+        std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (input.release(), true));
+        if (reader == nullptr || reader->lengthInSamples != buffer.getNumSamples()
+            || reader->numChannels != (unsigned int) buffer.getNumChannels()
+            || reader->bitsPerSample != (unsigned int) bitsPerSample
+            || reader->sampleRate != std::floor (sampleRate))
+            return false;
+        reader.reset();
+        return errasynth::exportfile::commit (temp, file, mode);
     }
 
     //  The name a bake ends up under, minus the `_edit` bakeToFile appends.
@@ -455,10 +497,8 @@ namespace osui::sampleedit
     //
     //  Two rows holding the same clip is a normal way to build a kit - one file,
     //  two trims, two keys - and dropping the same file onto two rows names both
-    //  rows after it. Without this the two exports are one file: bakeToFile
-    //  deletes and rewrites `loop_edit.wav`, so the second drag silently replaces
-    //  the first *including* for a host that already imported it. Only a locked
-    //  file was ever safe, and that is the one case the user did not plan for.
+    //  rows after it. Include the row in the name even on the first drag so a
+    //  host can distinguish two different trims of the same clip.
     //
     //  Compared after legalising, because that is what the filesystem compares:
     //  `a/b` and `ab` are two names in the table and one file on disk. The row
@@ -513,25 +553,9 @@ namespace osui::sampleedit
         return wanted;           // unreachable for a table of at most kMaxZones rows
     }
 
-    //  Bake the edit and write it to exactly the file the caller named.
-    //
-    //  This is the second half of bakeToFile, and the split is the point: both
-    //  exits write the same bytes through the same envelope, so a clip that
-    //  sounds right dragging out cannot be wrong saving as. Only the *name*
-    //  differs - and every naming rule bakeToFile owns is wrong for Save as:
-    //  `_edit` on a name the user typed, a folder the synth picked instead of
-    //  the one they chose, and, worst, moving to the next free name when the
-    //  target already exists. In Generated\ that is the right bargain (it is the
-    //  synth's own scratch folder and a repeat export of a row replaces the last
-    //  one); in a folder the user picked it is a silent replacement of a file
-    //  they never named.
-    //
-    //  So `target` is taken verbatim: no suffix, no rename, no directory of its
-    //  own. Overwriting is left to whoever asked - the save dialog's
-    //  warnAboutOverwriting, which is one question asked once. Asking a second
-    //  time here would be a second chance to refuse something already agreed to.
+    // Bake to the exact destination supplied by the caller.
     inline bool writeBakedFile (const Pcm& pcm, const Edit& e, const juce::File& target,
-                                juce::String& whyNot)
+                                juce::String& whyNot, WavTarget mode = WavTarget::replaceConfirmed)
     {
         whyNot.clear();
 
@@ -555,7 +579,7 @@ namespace osui::sampleedit
             return false;
         }
 
-        if (! writeWav (target, buffer, pcm.sampleRate))
+        if (! writeWav (target, buffer, pcm.sampleRate, 24, mode))
         {
             whyNot = "could not write " + target.getFileName();
             return false;
@@ -563,6 +587,44 @@ namespace osui::sampleedit
 
         return true;
     }
+
+    // The chooser may outlive a recording or a change of selected sample zone.
+    // Keep one immutable render of the exact edit offered when Save As opened.
+    struct SaveAs
+    {
+        SaveAs (const Pcm& pcm, const Edit& e)
+            : audio (bake (pcm, e)), rate (pcm.sampleRate), edit (e) {}
+
+        juce::File write (const juce::File& chosen, juce::String& whyNot,
+                          WavTarget permission = WavTarget::createNew) const
+        {
+            whyNot.clear();
+            if (chosen == juce::File{}) return {};
+            const bool exact = chosen.hasFileExtension ("wav");
+            if (! exact && chosen.getFileExtension().isNotEmpty())
+            {
+                whyNot = "Only WAV is supported. Choose a filename ending in .wav.";
+                return {};
+            }
+
+            const auto target = exact ? chosen : chosen.withFileExtension ("wav");
+            const bool exists = target.exists();
+            if (! exact && exists)
+            {
+                whyNot = target.getFileName() + " already exists. Select the WAV file to replace it.";
+                return {};
+            }
+
+            const auto mode = exact ? permission : WavTarget::createNew;
+            if (writeWav (target, audio, rate, 24, mode)) return target;
+            whyNot = "Could not save " + target.getFileName() + ". Check the name and available space.";
+            return {};
+        }
+
+        const juce::AudioBuffer<float> audio;
+        const double rate;
+        const Edit edit;
+    };
 
     //  Where a Save as starts, before the user has said anything: the stem they
     //  will most likely keep, in the folder the synth already writes to.
@@ -606,27 +668,12 @@ namespace osui::sampleedit
             base = "sample";
         base += "_edit";
 
-        juce::File file = dir.getChildFile (base).withFileExtension (".wav");
-        // A locked file is the one failure that is not the user's fault: a host
-        // that has already imported the previous export may still be holding it,
-        // so the next free name is taken rather than the drag being refused.
-        if (file.existsAsFile() && ! file.deleteFile())
-        {
-            for (int n = 2; n < 100; ++n)
-            {
-                auto alternate = dir.getChildFile (base + " " + juce::String (n))
-                                    .withFileExtension (".wav");
-                if (! alternate.existsAsFile())
-                {
-                    file = alternate;
-                    break;
-                }
-            }
-        }
+        // Earlier drags can still be referenced by projects in other hosts.
+        const auto file = dir.getNonexistentChildFile (base, ".wav", false);
 
         // The write itself, including the "nothing left after the trim" case,
         // is the same one Save as uses.
-        if (! writeBakedFile (pcm, e, file, whyNot))
+        if (! writeBakedFile (pcm, e, file, whyNot, WavTarget::createNew))
             return {};
 
         return file;

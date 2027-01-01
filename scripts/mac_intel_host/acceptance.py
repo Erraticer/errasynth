@@ -230,6 +230,9 @@ def validate_report(work, summary, lock, arch):
                        'PASS offline native update channel ' + arch,
                        'PASS POSIX prompt, JSON, target identity and bundle paths']),
             ('live-demo', [
+                'PASS WAV export retains the selected take, protects existing files and resolves concurrent writes',
+                'PASS MIDI export preserves selected extensions, original bytes and previous drags',
+                'PASS live REC ignores bounce, stops and restarts cleanly',
                 'PASS Mist default and embedded skin without an external directory',
                 'PASS PROJECT preview, swing, stop, seek, host and DEMO handover',
                 'PASS same-key host, CC64 and keyboard',

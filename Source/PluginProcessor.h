@@ -740,6 +740,21 @@ public:
     //  plugin with no editor open). See TakeRecorder.h for the threading rules.
     errasynth::TakeRecorder& recorder() { return recorder_; }
 
+    // Message-thread handoff between editors of this one instance. The draft
+    // is never serialized to a project/preset or used to drive the sampler.
+    struct RecordingDraft
+    {
+        osui::sampleedit::Pcm audio;
+        osui::sampleedit::Edit edit;
+        juce::String lastFile;
+        std::uint64_t context = 0;
+        int take = 0;
+        float peakDb = -100.0f;
+        bool silent = false, pending = false;
+    };
+    RecordingDraft& recordingDraft() { return recordingDraft_; }
+    std::uint64_t recordingContext() const noexcept { return recordingContext_.load(); }
+
     // ---- the live audio stream (`listen`) ----
     //  The ring the `listen` command reads from. Same placement and the same
     //  threading rules as recorder(): filled at the end of processBlock on the
@@ -1678,6 +1693,8 @@ private:
     // everywhere else: it is destroyed before the engine, and it holds no
     // reference to it.
     errasynth::TakeRecorder recorder_;
+    RecordingDraft recordingDraft_;
+    std::atomic<std::uint64_t> recordingContext_ { 0 };
     // The live-output ring behind `listen`. Declared next to the recorder for
     // the same reason: filled at the same point of processBlock, read by the
     // control server's connection threads rather than the page.

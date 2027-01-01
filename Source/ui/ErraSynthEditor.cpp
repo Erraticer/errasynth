@@ -52,6 +52,18 @@
 // ============================================================================
 namespace osui
 {
+    bool SampleView::previewWindowVisible() const
+    {
+        if (! isShowing()) return false;
+       #if JUCE_WINDOWS
+        const auto* peer = getPeer();
+        const auto hwnd = peer != nullptr ? static_cast<HWND> (peer->getNativeHandle()) : nullptr;
+        return hwnd && ::IsWindowVisible (hwnd) && ! ::IsIconic (::GetAncestor (hwnd, GA_ROOT));
+       #else
+        return true;
+       #endif
+    }
+
     // ========================================================================
     //  How large the window is allowed to be
     // ========================================================================
