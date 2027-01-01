@@ -86,14 +86,15 @@ namespace osui
 
         // What to draw. Pushed by the overlay after every resync, so this class
         // never reads the engine and has no idea one exists.
-        void setZone (int lowKey, int highKey, int root)
+        void setZone (int lowKey, int highKey, int root, bool multiZone = false)
         {
-            if (lowKey == lowKey_ && highKey == highKey_ && root == root_)
+            if (lowKey == lowKey_ && highKey == highKey_ && root == root_ && multiZone == multiZone_)
                 return;
 
             lowKey_ = lowKey;
             highKey_ = highKey;
             root_ = root;
+            multiZone_ = multiZone;
             repaint();
         }
 
@@ -120,6 +121,7 @@ namespace osui
         // ------------------------------------------------------------------
         bool hitTest (int x, int y) override
         {
+            if (lookingThrough_) return false;
             const auto p = juce::Point<int> (x, y);
 
             return gripArea (lowKey_).contains (p)
@@ -195,7 +197,9 @@ namespace osui
         {
             const auto p = e.getPosition();
 
-            if (gripArea (lowKey_).contains (p))        drag_ = Edge::low;
+            if (multiZone_ && lowKey_ == highKey_ && gripArea (lowKey_).contains (p))
+                drag_ = Edge::both;
+            else if (gripArea (lowKey_).contains (p))   drag_ = Edge::low;
             else if (gripArea (highKey_).contains (p))  drag_ = Edge::high;
             else if (stripArea().contains (p))          drag_ = Edge::whole;
             else                                        { drag_ = Edge::none; return; }
@@ -226,6 +230,13 @@ namespace osui
 
             switch (drag_)
             {
+                case Edge::both:
+                    // A one-key slice has one shared handle. Drag either way
+                    // from the original key to extend just that side.
+                    lo = juce::jmin (startLow_, note);
+                    hi = juce::jmax (startHigh_, note);
+                    break;
+
                 case Edge::low:
                     // Never cross the high end, never invert: the engine clamps a
                     // crossed pair, and a clamp under the pointer is a drag that
@@ -276,18 +287,20 @@ namespace osui
         }
 
     private:
-        enum class Edge { none, low, high, whole };
+        enum class Edge { none, low, high, whole, both };
 
         static constexpr int kStripH     = 4;    // the strip the overlay used to draw
         static constexpr int kStripTouch = 8;    // ...and the slack that makes it hittable
         static constexpr int kGripW      = 16;   // a handle, not a hairline
         static constexpr int kGripH      = 22;   // what is drawn of it
 
-        // The band a handle can be taken hold of. Full height, deliberately: a
-        // 22px handle on a 76px keyboard is a handle you miss, and missing it is
-        // the complaint this class exists to answer. The cost is real and worth
-        // naming - the keys under a handle are harder to play while the range is
-        // being dragged - so only the ends have one, never the strip's middle.
+        // A 16px handle can cover a whole key on the compact keyboard. Leave
+        // the playable part of every white and black key clear in a kit.
+        int gripHeight() const
+        {
+            return multiZone_ ? juce::jmin (kGripH, getHeight() / 4) : getHeight();
+        }
+
         juce::Rectangle<int> gripArea (int note) const
         {
             const float cx = zonebar::keyX (keys_, note, zonebar::KeyEdge::centre);
@@ -295,7 +308,7 @@ namespace osui
             if (cx < 0.0f || cx > (float) getWidth())
                 return {};
 
-            return { juce::roundToInt (cx) - kGripW / 2, 0, kGripW, getHeight() };
+            return { juce::roundToInt (cx) - kGripW / 2, 0, kGripW, gripHeight() };
         }
 
         juce::Rectangle<int> stripArea() const
@@ -311,7 +324,7 @@ namespace osui
                 return {};
 
             return { juce::roundToInt (l), 0,
-                     juce::jmax (1, juce::roundToInt (r - l)), kStripH + kStripTouch };
+                     juce::jmax (1, juce::roundToInt (r - l)), juce::jmin (kStripH + kStripTouch, gripHeight()) };
         }
 
         void paintGrip (juce::Graphics& g, int note, bool active)
@@ -329,16 +342,16 @@ namespace osui
             // A triangle pointing down into the keys, so the handle has an obvious
             // "here" - the band alone is a column of tint with no shape to it.
             juce::Path tri;
-            tri.addTriangle (cx - 5.5f, 0.0f, cx + 5.5f, 0.0f, cx, (float) kGripH);
+            tri.addTriangle (cx - 5.5f, 0.0f, cx + 5.5f, 0.0f, cx, (float) juce::jmin (box.getHeight(), kGripH));
             g.setColour (colour_);
             g.fillPath (tri);
         }
 
-        int noteAt (juce::Point<int> p) const
+        int noteAt (juce::Point<int> p)
         {
-            // The keyboard already answers this. A second answer here would be a
-            // second opinion about where the keys are, and it is exactly the kind
-            // of copy that goes stale one refactor later.
+            // JUCE checks the frontmost component before resolving the note.
+            // Ignore our own handle only for this lookup during a range drag.
+            const juce::ScopedValueSetter<bool> pass (lookingThrough_, true);
             return keys_.getNoteAndVelocityAtPosition (p.toFloat()).note;
         }
 
@@ -348,6 +361,7 @@ namespace osui
         int lowKey_  = 0;
         int highKey_ = zonebar::kMidiMax;
         int root_    = 60;
+        bool multiZone_ = false, lookingThrough_ = false;
 
         Edge drag_  = Edge::none;
         Edge hover_ = Edge::none;

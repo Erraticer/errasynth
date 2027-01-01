@@ -7351,7 +7351,8 @@ namespace osui
                        public juce::FileDragAndDropTarget
     {
     public:
-        explicit SampleView (ErraSynthAudioProcessor& p) : EngineView (p, kAccentOsc)
+        explicit SampleView (ErraSynthAudioProcessor& p, bool takeOnly = false)
+            : EngineView (p, kAccentOsc), takeOnly_ (takeOnly), takeMode_ (takeOnly)
         {
             setTooltip ("Hold the waveform to listen. Drop audio to load the selected zone.");
 
@@ -7387,7 +7388,10 @@ namespace osui
             addChildComponent (picker_);
             picker_.onPick = [this] (int index) { selectZone (index); };
 
-            syncFromEngine();
+            if (takeOnly_)
+                bar_.setVisible (false);
+            else
+                syncFromEngine();
         }
 
         // Fired by the name pill's zone dot. The editor wires this to
@@ -7565,7 +7569,7 @@ namespace osui
             if (! takeMode_)
                 return;
 
-            takeMode_ = false;
+            takeMode_ = takeOnly_;
             takeName_ = {};
             invalidatePcm();
             shownLength_ = -1;
@@ -7573,13 +7577,16 @@ namespace osui
             shownName_ = {};
             peaks_.clear();
             boost_.clear();
-            edit_ = editFromEngine (proc_.engine().getSample());
+            if (takeOnly_)
+                edit_.reset();
+            else
+                edit_ = editFromEngine (proc_.engine().getSample());
             resized();
             syncFromEngine();
             repaint();
         }
 
-        bool hasTake() const { return takeMode_ && pcm_.ok(); }
+        bool hasTake() const { return takeMode_ && ! live() && pcm_.ok(); }
 
         // ---- a take that is still being recorded ---------------------------
         //  The other half of the REC page. Until now the page had nothing to
@@ -7610,9 +7617,8 @@ namespace osui
         //      drawn, stop being hit-tested and stop being published together
         //      rather than in three places that could drift apart.
         //
-        //  `pcm_` is left alone, which is what keeps hasTake() false: a live take
-        //  is not a clip, so a TO SAMPLE pressed mid-roll still gets "record
-        //  something first" rather than half a take with no name.
+        //  Keep the previous PCM, name and edit until the new take has frames.
+        //  A stop before the first audio block must restore all three together.
         void setLiveTake (const float* left, const float* right, int channels,
                           int samples, int limitSamples, double sampleRate,
                           const juce::String& name)
@@ -7620,7 +7626,6 @@ namespace osui
             const bool entering = ! live();
 
             takeMode_ = true;              // the periodic sync stops reading the engine
-            takeName_ = name;
             pcmZone_ = -1;                 // not the engine's, and it will be a different row
             pcmVersion_ = -1;
             liveLeft_  = left;
@@ -7640,6 +7645,7 @@ namespace osui
 
             if (entering)
             {
+                previousTakeEdit_ = edit_;
                 edit_.reset();
                 resized();                 // the grips go away with the size gate
             }
@@ -7670,6 +7676,7 @@ namespace osui
 
             if (pcm_.ok())
             {
+                edit_ = previousTakeEdit_;
                 shownLength_ = pcm_.length();
                 shownRate_ = (int) pcm_.sampleRate;
                 shownName_ = takeName_;
@@ -7677,7 +7684,7 @@ namespace osui
             }
             else
             {
-                takeMode_ = false;
+                takeMode_ = takeOnly_;
                 takeName_ = {};
                 shownLength_ = -1;
                 shownRate_ = -1;
@@ -7832,7 +7839,7 @@ namespace osui
             //  flag set from outside.
             const bool canEdit = plot_.getHeight() >= kEditMinHeight
                               && plot_.getWidth()  >= kEditMinWidth
-                              && ! live()
+                              && ! live() && (! takeMode_ || hasTake())
                               && ! zoneViewOn_;
             if (canEdit != interactive_)
             {
@@ -8965,7 +8972,7 @@ namespace osui
             // A take has no file behind it, which is exactly why it has to be
             // exportable: the recorded buffer in memory is the whole of it.
             if (takeMode_)
-                return pcm_.ok();
+                return hasTake();
 
             auto* sample = proc_.engine().getSample();
             return sample != nullptr && sample->zoneSampleLength (sample->selectedZone()) > 0;
@@ -9118,7 +9125,7 @@ namespace osui
                 //  length from its first frame - "10000 ms" for a take a tenth of
                 //  a second old.
                 const double rate = juce::jmax (1.0, (double) shownRate_);
-                text = takeName_ + "   RECORDING   "
+                text = shownName_ + "   RECORDING   "
                      + juce::String ((double) liveSamples_ / rate, 2)
                      + " / " + juce::String ((double) shownLength_ / rate, 1) + " s";
             }
@@ -9722,7 +9729,7 @@ namespace osui
                 g.drawText (duration, row.removeFromRight (row.getWidth() > 500 ? 190 : 118),
                             juce::Justification::centredRight);
             }
-            if (row.getWidth() > 325 && shownLength_ > 0 && ! previewId_)
+            if (! takeMode_ && row.getWidth() > 325 && shownLength_ > 0 && ! previewId_)
             {
                 const char* modes[] = { "ONE SHOT", "LOOP", "BOUNCE", "LOOP + BOUNCE" };
                 g.drawText (modes[playbackMode_], row.removeFromRight (118), juce::Justification::centred);
@@ -9990,7 +9997,8 @@ namespace osui
                 //  trim/fades/level exist only as "this is what gets exported".
                 if (waveArea().contains (e.position))
                 {
-                    const bool take = takeMode_ && hasTake();
+                    if (takeMode_ && ! hasTake()) return;
+                    const bool take = takeMode_;
 
                     previewId_ = take ? proc_.startTakePreview (pcm_.buffer, pcm_.sampleRate, edit_)
                                       : proc_.startSamplePreview();
@@ -10309,7 +10317,9 @@ namespace osui
         // Set by setTake(). Everything below that reads the engine, the bar or a
         // path is gated on it, because in this mode none of the three exist: the
         // pcm_ above holds the take, and the name is the page's.
+        const bool takeOnly_;
         bool takeMode_ = false;
+        sampleedit::Edit previousTakeEdit_;
         juce::String takeName_;
 
         //  The Save as dialog, held because launchAsync's callback is still live

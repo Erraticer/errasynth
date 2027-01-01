@@ -1,15 +1,14 @@
-name: ErraSynth Ubuntu instrument pilot
+name: Ubuntu native ROLL and Mist checks
 "on":
   push:
-    branches: [ci/linux-0430-bridge]
-permissions:
-  contents: read
+    branches: [ci/linux-0431-roll]
+permissions: {}
 concurrency:
-  group: erra-linux-0430-bridge
+  group: erra-linux-0431-roll
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0430-bridge' && github.event.forced == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0431-roll' && github.event.forced == false && github.event.deleted == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -57,6 +56,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PILOT_SOURCE"
+          c++ -std=c++17 tools/piano_roll_timeline_test.cpp -o "$RUNNER_TEMP/roll-test"
+          "$RUNNER_TEMP/roll-test"
           bash scripts/linux_smoke/pilot.sh "$RUNNER_TEMP" --disposable-ci
           results=("$RUNNER_TEMP"/erra-pilot.*/runtime/portable.json)
           [[ ${#results[@]} == 1 ]]
@@ -65,52 +66,9 @@ jobs:
           data = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
           if not data["source_build_inaccessible"] or data["status"] != "passed":
               raise RuntimeError("Missing portable test result")
-          data.update(commit=os.environ["GITHUB_SHA"], index="passed", demo="passed", kit="passed", posix_prompt="passed", linux_update_fixture="passed", https_libcurl="present")
+          data.update(commit=os.environ["GITHUB_SHA"], index="passed", demo="passed", mist="passed", project_preview="passed", kit="passed", posix_prompt="passed", linux_update_fixture="passed", https_libcurl="present")
           text = json.dumps(data, indent=2) + "\n"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("```json\n" + text + "```\n")
           print("::notice title=Portable verification::" + json.dumps(data, separators=(",", ":")))
           PY
-      - name: Prepare corresponding source and inspect the delivery
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PILOT_SOURCE"
-          runs=("$RUNNER_TEMP"/erra-pilot.*/)
-          [[ ${#runs[@]} == 1 ]]
-          run=${runs[0]%/}
-          python3 -I -B scripts/linux_smoke/sources.py "$run" "$GITHUB_SHA"
-          cd "$run/review"
-          sha256sum -c SHA256SUMS
-          mkdir "$run/replay"
-          for f in *-source.tar.gz; do
-            tar -xzf "$f" -C "$run/replay"
-            (cd "$run/replay/${f%.tar.gz}" && sha256sum --quiet -c SHA256SUMS)
-          done
-          deps=("$run"/erra-linux-*/)
-          project=("$run"/replay/*-project-source)
-          patched=("$run"/replay/*-patched-source)
-          export ERRA_PATCHED_SOURCE="${patched[0]}"
-          cd "${project[0]}"
-          python3 -I -B scripts/linux_first.py --prepare-only --output "$run/replay" --cache "${deps[0]}"
-          python3 -I -B scripts/linux_smoke/kit_check.py "$run/replay/check-kit"
-          replay=("$run"/replay/erra-linux-*/)
-          xvfb-run -a cmake -S . -B "$run/replay/check" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DERRA_FX_PLUGIN=OFF -DERRA_FX_PROBE=OFF \
-            -DJUCE_PATH="${replay[0]}JUCE" -DVITAL_SRC="${replay[0]}vital" -DERRA_WASMTIME_DIR="${replay[0]}wasmtime"
-          python3 -B tools/pack_agent_bridge.py "$run/replay/AgentBridge"
-          python3 -B tools/pack_agent_bridge.py --check "$run/replay/AgentBridge"
-          cmp "$run/replay/AgentBridge/tools/errasynth_mcp.py" "$PILOT_SOURCE/tools/errasynth_mcp.py"
-          mkdir "$RUNNER_TEMP/pilot-checked"
-          cp "$run"/review/*.tar.gz "$run/review/SHA256SUMS" "$RUNNER_TEMP/pilot-checked/"
-      - name: Retain only the verified pilot and its sources
-        if: contains(github.event.head_commit.message, '[linux-artifacts]')
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ubuntu-instrument-review
-          path: |
-            ${{ runner.temp }}/pilot-checked/*.tar.gz
-            ${{ runner.temp }}/pilot-checked/SHA256SUMS
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1

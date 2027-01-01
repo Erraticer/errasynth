@@ -107,7 +107,7 @@ namespace osui
             //  It is a separate button rather than a modifier on the other two
             //  because "save this to my desktop" is a different intent, not a
             //  variation on "load this into the synth".
-            saveAs_.onClick = [this] { if (view_ != nullptr) view_->saveEditedSampleAs(); };
+            saveAs_.onClick = [this] { if (takeReady()) view_->saveEditedSampleAs(); };
             saveAs_.setTooltip ("Save the take, with this edit applied, to a folder you pick");
 
             readout_.setFont (osui::valueFont (13.0f));
@@ -120,10 +120,9 @@ namespace osui
             info_.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (info_);
 
-            view_ = std::make_unique<SampleView> (proc_);
-            view_->setTooltip ("Drag the crosshair out to write the take as a wav; "
-                               "the grips trim it, fade it and set its level");
-            addAndMakeVisible (*view_);
+            view_ = std::make_unique<SampleView> (proc_, true);
+            view_->setTooltip ("Hold to hear the take. Drag the grips to trim, fade or adjust the level.");
+            addChildComponent (*view_);
 
             //  The right button on the take opens the same menu the SAMPLE page
             //  has, and this page has a line to say what happened - so it takes
@@ -142,7 +141,13 @@ namespace osui
 
             setSource (RecordSource::out);
             setLimit (UiSettings::get().recLimitSeconds());
+            applyRollingState();
             updateInfo();
+        }
+
+        void audioDropRefused()
+        {
+            setInfo ("REC records the synth output. Drop audio on SAMPLE to load it.");
         }
 
         // ---- the editor's timer ---------------------------------------------
@@ -169,7 +174,8 @@ namespace osui
             // in take mode the view reads nothing from the engine at all - it
             // still has to be asked, because being asked is what publishes its
             // grips, and a grip nobody can locate is a grip no test can press.
-            view_->syncFromEngine();
+            if (view_->isVisible())
+                view_->syncFromEngine();
 
             if (rolling)
             {
@@ -182,17 +188,17 @@ namespace osui
             if (rolling != rolling_)
             {
                 rolling_ = rolling;
-                applyRollingState();
                 if (! rolling)
                     finishTake();
-                toSample_.setEnabled (! rolling_ && takeLive_);
-                saveAs_.setEnabled (! rolling_ && takeLive_);
+                applyRollingState();
             }
 
             // Only while it is moving. A 30 Hz repaint of a still page is the
             // kind of cost that shows up later as "the editor feels heavy".
             if (rolling_)
                 repaint();
+            else if (takeReady())
+                refreshTarget();
 
             publishControls();
         }
@@ -266,7 +272,7 @@ namespace osui
             moddrag::trace ("recstate rolling=" + juce::String (rolling_ ? 1 : 0)
                             + " limit=" + juce::String (limit_)
                             + " take=" + juce::String (takeNumber_)
-                            + " live=" + juce::String (takeLive_ ? 1 : 0)
+                            + " live=" + juce::String (takeReady() ? 1 : 0)
                             + " send=" + juce::String (toSample_.isEnabled() ? 1 : 0)
                             + " save=" + juce::String (saveAs_.isEnabled() ? 1 : 0));
 
@@ -288,6 +294,17 @@ namespace osui
             ostheme::SectionScope sectionScope (*this);   // this paint's region (Theme.h)
             const auto bar = barArea();
             const auto outline = bar.toFloat();
+
+            if (! view_->isVisible())
+            {
+                const auto area = view_->getBounds();
+                g.setColour (kWidgetBg.withAlpha (0.5f));
+                g.fillRoundedRectangle (area.toFloat(), 4.0f);
+                g.setColour (kHeadingText);
+                g.setFont (osui::valueFont (14.0f));
+                g.drawFittedText ("Press REC, then play a few notes.", area.reduced (8),
+                                  juce::Justification::centred, 2);
+            }
 
             // A neu toolbar is a *channel*: the strip the controls stand in is
             // pressed into the page (inset) and each button stands back out of
@@ -478,13 +495,12 @@ namespace osui
 
         void toggleRecording()
         {
-            if (recorder_.isRecording())
+            if (rolling_ || recorder_.isRecording())
             {
                 recorder_.stop();
-                // The page follows on the next tick rather than here, so the
-                // button, the readout and the take all change in one place - the
-                // same place a limit stop goes through. Two paths that end a
-                // recording is how one of them ends up not drawing the take.
+                // Finalise through the timer path before another click can
+                // start a new recording and overwrite the pending take.
+                syncFromEngine();
                 return;
             }
             startTake();
@@ -503,6 +519,7 @@ namespace osui
             // that started and ended between two ticks, and the page would never
             // notice the take had existed.
             rolling_ = true;
+            publishLiveTake();
             applyRollingState();
 
             if (moddrag::traceEnabled())
@@ -529,7 +546,8 @@ namespace osui
                 // be a finished recording's picture still claiming to be running.
                 view_->clearLiveTake();
 
-                setInfo ("nothing recorded - the synth was silent, or the engine was bypassed");
+                setInfo (view_->hasTake() ? "No audio frames recorded. Previous take kept."
+                                         : "No audio frames recorded. Press REC and play again.");
                 if (moddrag::traceEnabled())
                     moddrag::trace ("recdone take=" + juce::String (takeNumber_ + 1)
                                     + " samples=0 auto=" + juce::String (recorder_.autoStopped() ? 1 : 0));
@@ -537,11 +555,11 @@ namespace osui
             }
 
             ++takeNumber_;
+            silentTake_ = recorder_.peak() == 0.0f;
             peakDb_ = juce::Decibels::gainToDecibels (recorder_.peak(), -100.0f);
 
             const juce::String name = "Take " + juce::String (takeNumber_);
             view_->setTake (recorder_.takeBuffer(), recorder_.sampleRate(), name);
-            takeLive_ = true;
             lastFile_ = {};
 
             if (moddrag::traceEnabled())
@@ -554,31 +572,135 @@ namespace osui
             updateInfo();
         }
 
-        // The two exits, and they differ in the way that matters: the drag inside
-        // the editor leaves a file on the desktop or in the DAW, while this puts
-        // the take where the synth can play it. Both bake the same edit through
-        // the same writer, so a clip that sounds right in one cannot be wrong in
-        // the other.
+        // Selection changes do not bump the bank version. Capture both so
+        // a confirmation can never move to a different row or a new preset.
+        struct Target
+        {
+            const vital::Sample* sample = nullptr;
+            int version = -1, index = -1, count = 0;
+
+            bool operator== (const Target& other) const
+            {
+                return sample == other.sample && version == other.version
+                    && index == other.index && count == other.count;
+            }
+        };
+
+        Target currentTarget() const
+        {
+            const auto* s = proc_.engine().getSample();
+            if (s == nullptr || s->selectedZone() < 0 || s->selectedZone() >= s->zoneCount())
+                return {};
+            return { s, s->getBankVersion(), s->selectedZone(), s->zoneCount() };
+        }
+
+        static juce::String targetLabel (const Target& target)
+        {
+            if (target.sample == nullptr) return "Select a zone in SAMPLE";
+            const auto& z = target.sample->zone (target.index);
+            juce::String label;
+            label << "Zone " << (target.index + 1) << "/" << target.count << "   MIDI " << z.low_key;
+            if (z.high_key != z.low_key) label << "-" << z.high_key;
+            if (z.low_key != z.high_key || z.root != z.low_key) label << "   Root " << z.root;
+            return label;
+        }
+
+        static juce::String targetName (const Target& target)
+        {
+            // Match ControlServer_Sample for legacy single-file presets.
+            // In a kit the zone table owns each name, including White Noise.
+            const auto& name = target.sample->zone (target.index).name;
+            if (target.count == 1 && (name.empty() || name == "White Noise"))
+            {
+                const auto bankName = target.sample->getName();
+                if (! bankName.empty()) return juce::String (bankName);
+            }
+            return name.empty() ? juce::String ("Unnamed zone") : juce::String (name);
+        }
+
+        void refreshTarget (bool force = false)
+        {
+            const auto target = currentTarget();
+            if (! force && target == displayedTarget_) return;
+            displayedTarget_ = target;
+            const auto label = targetLabel (target);
+            readout_.setText (label, juce::dontSendNotification);
+            toSample_.setTooltip ("Send this take to SAMPLE. " + label);
+            toSample_.setEnabled (target.sample != nullptr && ! confirming_);
+        }
+
+        void targetChanged()
+        {
+            if (! takeReady()) return;
+            refreshTarget (true);
+            setInfo ("The take or SAMPLE target changed. Check the target and press TO SAMPLE again.");
+        }
+
         void sendToSample()
         {
-            if (! view_->hasTake())
-            {
-                setInfo ("record something first");
+            if (confirming_ || ! takeReady())
                 return;
-            }
 
-            recorder_.stop();
+            const auto target = currentTarget();
+            if (target.sample == nullptr || ! (target == displayedTarget_))
+                return targetChanged();
+
+            if (target.sample->zoneSampleLength (target.index) <= 0)
+                return writeTake (target);
+
+            const juce::Component::SafePointer<RecordingPage> safe (this);
+            const auto take = takeNumber_;
+            const auto edit = view_->edit();
+            const auto name = targetName (target);
+            confirming_ = true;
+            toSample_.setEnabled (false);
+            juce::AlertWindow::showAsync (
+                juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle ("Replace audio in SAMPLE?")
+                    .withMessage (targetLabel (target) + "\n" + name
+                                  + (silentTake_ ? "\n\nThis take is silent." : "")
+                                  + "\n\nReplace this zone's audio and edits with "
+                                  + view_->takeName() + "? Its key range and root will stay the same.")
+                    .withButton ("Replace")
+                    .withButton ("Cancel")
+                    .withAssociatedComponent (this),
+                [safe, target, take, edit, name] (int chosen)
+                {
+                    if (safe == nullptr) return;
+                    safe->confirming_ = false;
+                    if (! safe->takeReady()) return;
+                    safe->refreshTarget (true);
+                    if (chosen != 1) return;
+                    const auto& now = safe->view_->edit();
+                    if (! (target == safe->currentTarget()) || targetName (target) != name
+                        || take != safe->takeNumber_ || now.in != edit.in || now.out != edit.out
+                        || now.fadeIn != edit.fadeIn || now.fadeOut != edit.fadeOut
+                        || now.curveIn != edit.curveIn || now.curveOut != edit.curveOut
+                        || now.levelDb != edit.levelDb)
+                        return safe->targetChanged();
+                    safe->writeTake (target);
+                });
+        }
+
+        void writeTake (const Target& target)
+        {
+            // Validate on the message thread before creating any generated file.
+            if (! takeReady() || target.sample == nullptr || ! (target == currentTarget()))
+                return targetChanged();
 
             sampleedit::Pcm pcm;
             pcm.buffer.makeCopyOf (view_->takeAudio());
             pcm.sampleRate = view_->takeRate();
 
+            // Take numbers restart in each editor. Keep every send distinct,
+            // including simultaneous sends from different plugin instances.
+            const auto stem = juce::File::createLegalFileName (view_->takeName()) + "_"
+                            + juce::Uuid().toString();
+            const auto out = ErraSynthAudioProcessor::generatedAudioDir()
+                                 .getNonexistentChildFile (stem, "_edit.wav", false);
             juce::String whyNot;
-            const juce::File out = sampleedit::bakeToFile (
-                pcm, view_->edit(), ErraSynthAudioProcessor::generatedAudioDir(),
-                view_->takeName(), whyNot);
-
-            if (! out.existsAsFile())
+            if (! sampleedit::writeBakedFile (pcm, view_->edit(), out, whyNot))
             {
                 setInfo ("could not write the take: " + whyNot);
                 if (moddrag::traceEnabled())
@@ -586,7 +708,7 @@ namespace osui
                 return;
             }
 
-            const juce::String error = proc_.loadSampleFile (out, view_->takeName());
+            const juce::String error = proc_.loadSampleFile (out, view_->takeName(), target.index);
             if (error.isNotEmpty())
             {
                 setInfo ("written, but the sample slot refused it: " + error);
@@ -595,15 +717,18 @@ namespace osui
                 return;
             }
 
-            // The name carries the writer's own `_edit` suffix, which is right:
-            // what leaves is the take *with the edit applied*, and the same rule
-            // names the file the crosshair writes. One writer, one naming rule -
-            // and the SAMPLE page's strip then finds it in Generated\ like any
-            // other sample.
+            // Keep the full generated path visible without renaming the zone
+            // after the unique file suffix.
             lastFile_ = out.getFullPathName();
+            refreshTarget (true);
             if (moddrag::traceEnabled())
                 moddrag::trace ("recload ok=1 file=" + lastFile_);
             updateInfo();
+        }
+
+        bool takeReady() const
+        {
+            return ! rolling_ && ! recorder_.isRecording() && view_->hasTake();
         }
 
         void applyRollingState()
@@ -617,16 +742,19 @@ namespace osui
             for (auto* b : { &lim3_, &lim5_, &lim10_ })
                 b->setEnabled (! rolling_);
 
-            // Nothing to write while it is still recording - for either exit: the
-            // file they would write does not exist yet. The other half of this
-            // - a take that exists at all - is decided in syncFromEngine once
-            // finishTake has run, because at this point in a *stop* the take is
-            // one tick away from existing.
+            const bool ready = takeReady();
             toSample_.setEnabled (false);
-            saveAs_.setEnabled (false);
+            saveAs_.setEnabled (ready);
+            view_->setVisible (rolling_ || ready);
+            readout_.setJustificationType (rolling_ ? juce::Justification::centredLeft
+                                                    : juce::Justification::centredRight);
 
             if (rolling_)
                 setInfo ("Recording output   /   " + juce::String (limit_) + " s max");
+            else if (ready)
+                refreshTarget (true);
+            else
+                readout_.setText ({}, juce::dontSendNotification);
 
             repaint();
         }
@@ -642,7 +770,7 @@ namespace osui
 
         void updateInfo()
         {
-            if (! takeLive_)
+            if (! takeReady())
             {
                 setInfo ({});
                 return;
@@ -654,6 +782,7 @@ namespace osui
 
             juce::String text;
             text << "TAKE " << takeNumber_
+                 << (silentTake_ ? "   SILENT" : "")
                  << "   " << juce::String ((double) samples / rate, 2) << " s"
                  << "   " << juce::String ((int) rate) << " Hz"
                  << "   " << juce::String (view_->takeAudio().getNumChannels()) << " ch"
@@ -712,7 +841,9 @@ namespace osui
         int limit_ = 5;
         bool rolling_ = false;
         bool inputNotice_ = false;
-        bool takeLive_ = false;
+        Target displayedTarget_;
+        bool confirming_ = false;
+        bool silentTake_ = false;
         int takeNumber_ = 0;
         float peakDb_ = -100.0f;
         juce::String lastFile_;

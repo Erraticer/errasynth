@@ -15,7 +15,7 @@ def check(build, run, name, required):
                     if not (modules / key / (key + suffix)).is_file():
                         raise RuntimeError("missing DEMO input: " + key + suffix)
             env["ERRA_TEST_MODULES"] = str(modules.resolve(strict=True))
-        env.update(ERRA_LIVE_TEST="private", ERRA_AI_SESSION_DIR=str(home / "sessions"))
+        env.update(ERRA_LIVE_TEST="private", ERRA_SYNTH_SETTINGS_DIR=str(home / "settings"), ERRA_AI_SESSION_DIR=str(home / "sessions"))
         try:
             p = sp.run([build / name], cwd=home, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE,
                        stderr=sp.STDOUT, timeout=250, text=True, errors="replace")
@@ -35,6 +35,7 @@ if __name__ == "__main__":
     index = check(build, run, "ErraLinuxIndex", [
         "HTTPS available", "index roots=4", "index control", "index manual-reread=bravo", "index ordinary edit"])
     demo = check(build, run, "ErraLiveDemoTest", [
+        "Mist default and embedded skin without an external directory", "PROJECT preview, swing, stop, seek, host and DEMO handover",
         "same-key host", "two instances", "concurrent project restore and UI stop x12",
         "stop, bypass", "standalone PROJECT", "MPE master pedal", "live demo"])
     sys.exit(0 if index and demo else 1)

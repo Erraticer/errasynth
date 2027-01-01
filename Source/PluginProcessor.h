@@ -209,6 +209,15 @@ public:
     double demoPreviewPpq() const;
     juce::String demoPreviewStatus() const;
     bool legacyPatternMix() const { return legacyMix_.load(); }
+    // A temporary, explicit audition. It never arms playback in the host or
+    // changes the saved project source. Only the message thread starts one.
+    bool startProjectPreview();
+    void stopProjectPreview() noexcept;
+    // Closing the editor may only cancel the temporary preview. Some older
+    // projects own an independent transport that must survive the window.
+    void dismissProjectPreview() noexcept { projectRequest_.store (false, std::memory_order_release); }
+    bool projectPreviewActive() const noexcept;
+    bool projectHostBusy() const noexcept { return projectHostBusy_.load(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     // A device change takes the audio thread away mid-take, and a recorder left
@@ -430,8 +439,22 @@ public:
         juce::String label;
         juce::File source;
     };
-    bool kitTargetEmpty() const;
-    bool publishKit (const KitDraft&);
+    // A confirmation is valid only for the same SAMPLE bank and edit history.
+    struct KitTarget
+    {
+        const void* bankOwner = nullptr;
+        int version = 0, zones = 0;
+        std::uint64_t epoch = 0;
+        bool empty = false;
+        bool sameBank (const KitTarget& other) const
+        {
+            return bankOwner && bankOwner == other.bankOwner && version == other.version
+                   && zones == other.zones && empty == other.empty;
+        }
+    };
+    KitTarget kitTarget() const;
+    enum class KitResult { ok, targetChanged, invalid };
+    KitResult publishKit (const KitDraft&, const KitTarget&, bool replaceConfirmed, bool slicesOnly);
 
     struct SliceKitReport
     {
@@ -736,7 +759,11 @@ public:
     //  Message thread only. The audio thread never sees this object; it sees the
     //  snapshot noteSequencer_ made of it (see NoteSequencer.h for the rules).
     errasynth::NotePattern& notePattern() { return notePattern_; }
-    void publishNotePattern() { noteSequencer_.publish (notePattern_); }
+    void publishNotePattern()
+    {
+        if (notePattern_.count == 0) projectRequest_.store (false);
+        noteSequencer_.publish (notePattern_);
+    }
 
     // The page's hand-off, and the port's: bump a revision so a poller can tell
     // "someone else edited this" from "nothing moved", then publish. One writer
@@ -1721,6 +1748,13 @@ private:
     // Whether the host transport was rolling the last time processBlock looked,
     // so the grid's playhead and the sequencer agree about "playing".
     std::atomic<bool> hostPlaying_ { false };
+    std::atomic<bool> projectHostBusy_ { false };
+    std::atomic<bool> projectRequest_ { false };
+   #if ! ERRA_FX_ONLY
+    struct ProjectLease;
+    std::unique_ptr<ProjectLease> projectLease_; // swap only under the callback lock
+   #endif
+    void releaseProjectKeys() noexcept;
     std::unique_ptr<errasynth::WasmModuleChain> userChain;
 #if ERRA_FX_ONLY
     //  The effect engine's rack. Cached in prepareToPlay because

@@ -20,9 +20,8 @@
 //    map     the shape. 128 keys across, one block per zone, a root marker in
 //            each block. What the table cannot show is where the gaps and the
 //            overlaps are, and that is the one question a multisample answers.
-//    keys    the root picker. Clicking a key sets the selected zone's root to
-//            it, which is the one edit that is faster on a keyboard than in a
-//            field.
+//    keys    play the mapped notes. With a single zone the keyboard also sets
+//            its root. With multiple zones, edit roots in the table or map.
 //
 //  What writes, and what does not
 //  ------------------------------
@@ -96,8 +95,7 @@ namespace osui
     public:
         explicit SampleZoneOverlay (ErraSynthAudioProcessor& proc)
             : proc_ (proc),
-              keyboard_ (*proc.engine().getKeyboardState(),
-                         juce::MidiKeyboardComponent::horizontalKeyboard),
+              keyboard_ (*this),
               bar_ (keyboard_)
         {
             jassert (proc.engine().getKeyboardState() != nullptr);
@@ -125,27 +123,19 @@ namespace osui
             //  whites, the note name, the scroll arrows at both ends, and the
             //  colour every one of them is drawn in.
             //
-            //  What it costs is the two gestures this band used to own, and only
-            //  one of them is still gone. A click picks a root through onKeyTap()
-            //  and a drag across the keys is a glissando - but the range gesture
-            //  comes back as ZoneRangeBar, a component above the keys that takes
-            //  the mouse only where it draws something. Hosting the keyboard gave
-            //  this band the one thing it could never fake, the real key
-            //  positions; the handle on top is what turns those back into a range
-            //  you can take hold of.
+            //  JUCE plays each key on click or drag. ZoneRangeBar handles range
+            //  edits separately and takes the mouse only over its handles.
             // ------------------------------------------------------------------
             // The same six colours, section tag and key width the piano under
             // the pages gets - one call, so the two cannot drift.
             dressKeyboard (keyboard_);
-            keyboard_.setLowestVisibleKey (36);          // C2, where most patches sit
+            keyboard_.setLowestVisibleKey (36);          // C1 with middle C = C3
             keyboard_.setScrollButtonsVisible (true);    // the < and > at each end
             keyboard_.onKeyTap = [this] (int note) { setRootFromKey (note); };
 
             // Escape, Delete, +, - and the up/down arrows are the overlay's, and
             // a focused MidiKeyboardComponent claims all of them for its
-            // computer-keyboard mapping. This band is a root picker, not an
-            // instrument you type on; the piano under the pages is still the
-            // instrument you type on, and it keeps the focus it always had.
+            // computer-keyboard mapping. Keep typing on the performance strip.
             keyboard_.setWantsKeyboardFocus (false);
 
             // The component scrolls itself, and the zone strip and the root mark
@@ -885,7 +875,7 @@ namespace osui
             }
 
             const auto& r = table_.rows[(size_t) table_.selected];
-            bar_.setZone (r.lowKey, r.highKey, r.root);
+            bar_.setZone (r.lowKey, r.highKey, r.root, table_.count() > 1);
             bar_.setZoneColour (zoneColour (table_.selected));
             bar_.setVisible (true);
         }
@@ -1171,11 +1161,7 @@ namespace osui
                 return;
             }
 
-            // The keyboard band is deliberately absent here: it is a child
-            // component and takes its own mouse. A press on it picks a root
-            // through NeuKeyboard::onKeyTap -> setRootFromKey(), and sounds the
-            // note on the way past, which is the one thing a keyboard beats a
-            // numeric field at.
+            // The child keyboard handles its own clicks and glissandos.
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
@@ -2083,21 +2069,17 @@ namespace osui
             repaint();
         }
 
-        // ------------------------------------------------------------------
-        //  The keyboard band's one gesture
-        // ------------------------------------------------------------------
-        //  A key was pressed on the band's keyboard. That sets the selected
-        //  zone's root - the edit a keyboard beats a field at, and the whole
-        //  reason that band is worth 76px of the window.
-        //
-        //  The press also sounds the note: NeuKeyboard goes through the engine's
-        //  own keyboard state, so the piano under the pages lights up with it.
-        //  "Make this the root" and "let me hear it" are the same gesture here,
-        //  which is what a root picker for a sampler should be.
+        // NeuKeyboard forwards the actual note to JUCE after this callback.
+        // Keep the single-zone root shortcut. Playing a kit must leave every
+        // root and the user's edit selection untouched, even if the bank was
+        // replaced between two ticks of the overlay's refresh timer.
         void setRootFromKey (int note)
         {
+            if (table_.count() != 1 || table_.selected != 0)
+                return;
+
             auto* s = proc_.engine().getSample();
-            if (s == nullptr || table_.selected < 0 || table_.selected >= table_.count())
+            if (s == nullptr || s->zoneCount() != 1 || s->getBankVersion() != bankVersion_)
                 return;
 
             note = juce::jlimit (0, kMidiMax, note);
@@ -3671,9 +3653,9 @@ namespace osui
                         // `const char*` constructor reads one byte to one
                         // codepoint, so a raw U+00B7 arrives on screen as two
                         // characters. tools/scan_utf8_literals.py.
-                        juce::String::fromUTF8 ("drag an edge for the range, its middle for root  \xC2\xB7  "
-                                                "click a key to set it  \xC2\xB7  "
-                                                "scrolls with the piano below"));
+                        juce::String::fromUTF8 (table_.count() == 1
+                            ? "Click a key to play and set root  \xC2\xB7  Drag an edge to change the range"
+                            : "Play keys to audition  \xC2\xB7  Edit ROOT in the table  \xC2\xB7  Drag an edge to change the range"));
 
             const auto pf = plot.toFloat();
 
@@ -3870,10 +3852,23 @@ namespace osui
         // the keys, and the range handle above them that takes the mouse only
         // where it draws something (ZoneRangeBar::hitTest). Declared after
         // keyboard_ because it is built from it.
-        struct ZoneKeyboard final : osui::NeuKeyboard
+        struct ZoneKeyboard final : osui::NeuKeyboard, juce::TooltipClient
         {
-            using NeuKeyboard::NeuKeyboard;
+            explicit ZoneKeyboard (SampleZoneOverlay& overlay)
+                : NeuKeyboard (*overlay.proc_.engine().getKeyboardState(), horizontalKeyboard),
+                  owner (overlay) {}
+
+            const SampleZoneOverlay& owner;
             bool externalLabels = false;
+            juce::String getTooltip() override
+            {
+                const int key = getNoteAtPosition (getMouseXYRelative().toFloat());
+                if (key < 0) return {};
+                return owner.noteLabel (key) + " (MIDI " + juce::String (key) + ")  "
+                     + (owner.table_.count() == 1 ? "Play and set the root."
+                                                  : "Play without editing. Change ROOT in the table.");
+            }
+
             juce::String getWhiteNoteText (int note) override
             {
                 return externalLabels ? juce::String() : NeuKeyboard::getWhiteNoteText (note);
