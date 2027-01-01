@@ -124,7 +124,39 @@ def diagnostics(lines, known):
             break
 
 
+def probe_diagnostics(work):
+    # Only report enums and bounded counters from this disposable run.
+    folder = work / 'report'
+    src = folder / 'summary.json'
+    if not src.is_file() or src.is_symlink():
+        return
+    meta = json.loads(src.read_bytes())
+    if meta.get('failed_stage') != 'probes':
+        return
+    names = ('cmake', 'ErraLiveDemoTest', 'ErraAgentProbe', 'ErraFactoryProbe', 'ErraOfflineProbe',
+             'ErraFxProbe', 'ErraFxStreamTest', 'ErraUpdateCheckProbe', 'ErraPresetAssetsProbe', 'ErraReliabilityTest')
+    types = ('CalledProcessError', 'RuntimeError', 'TimeoutExpired', 'FileNotFoundError', 'OSError')
+    kind = next((k for k in types if meta.get('error_type') == k), 'other')
+    command = next((k for k in names if meta.get('command') == k), 'unknown')
+    code = meta.get('returncode')
+    print('Mac probe', command, kind, code if type(code) is int and -256 <= code <= 256 else 'unknown', flush=True)
+    for key in ('live-demo', 'reliability-default', 'reliability-off', 'reliability-expand'):
+        path = folder / (key + '.log')
+        if not path.is_file() or path.is_symlink():
+            continue
+        rows = path.read_text(encoding='utf8', errors='replace').splitlines()
+        frames = [re.fullmatch(r'pitch rows=(\d{1,4})/(\d{1,4}) row=(\d{1,4}) y=(-?\d{1,6}) height=(\d{1,5})', s) for s in rows]
+        valid = [m.groups() for m in frames if m]
+        print('Mac probe', key, 'checks', sum(x.startswith('PASS ') for x in rows),
+              'rows', len(valid), 'last', *(valid[-1] if valid else ['none']), flush=True)
+        for keyword in ('SIGABRT', 'SIGSEGV', 'uncaught exception', 'Assertion failed', 'libc++abi',
+                        'bad_alloc', 'bad_cast', 'NSInvalidArgumentException', 'EXC_BAD_ACCESS'):
+            if any(keyword in x for x in rows):
+                print('Mac probe', key, keyword, flush=True)
+
+
 def failure(work, known):
+    probe_diagnostics(work)
     for name in ('build.log', 'live-demo.log', 'reliability-default.log',
                  'reliability-off.log', 'reliability-expand.log'):
         file = work / 'report' / name
@@ -240,6 +272,7 @@ def validate_report(work, summary, lock, arch):
                 'PASS live REC ignores bounce, stops and restarts cleanly',
                 'PASS Mist default and embedded skin without an external directory',
                 'PASS PROJECT preview, swing, stop, seek, host and DEMO handover',
+                'PASS PROJECT pitch framing on replacement, resize and manual scroll',
                 'PASS same-key host, CC64 and keyboard',
                 'PASS two instances and idle worker reclamation',
                 'PASS concurrent project restore and UI stop x12',
@@ -320,6 +353,7 @@ def run(kit, lock, arch):
     manifest = json.loads((kit / 'manifest.json').read_bytes())
     known = {Path(n).name for group in ('source', 'engine') for n in manifest[group]}
     flags = ['--jobs', '2', '--fx', '--all-formats', '--probes']
+    os.environ['NSUnbufferedIO'] = 'YES'
     print('Running', *flags, flush=True)
     with sp.Popen(['bash', 'build-macos.sh', *flags], cwd=kit, stdout=sp.PIPE, stderr=sp.STDOUT) as process:
         for line in process.stdout:
