@@ -1,0 +1,59 @@
+name: macOS native Bridge preview
+"on":
+  push:
+    branches: [ci/macos-0430-bridge]
+permissions: {}
+jobs:
+  native:
+    if: >-
+      github.repository == 'Erraticer/errasynth' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/ci/macos-0430-bridge' &&
+      github.event.forced == false && github.event.deleted == false
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 110
+    env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_ALLOW_PROTOCOL: https
+      GIT_TERMINAL_PROMPT: '0'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Verify native host and fetch the exact public revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          python3 -I -B -c 'import sys, os, platform; assert sys.version_info >= (3,10) and platform.machine() == os.environ["EXPECTED_ARCH"]'
+          xcodebuild -version
+          cmake --version
+          ninja --version
+          git init -q
+          git -c credential.helper= fetch -q --depth=1 --no-tags https://github.com/Erraticer/errasynth.git "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build six bundles and test extracted VST3 audio and Agent Bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH" --output "$RUNNER_TEMP/export-$EXPECTED_ARCH"
+      - name: Keep only verified candidates and corresponding sources for one day
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ErraSynth-0.4.30-macOS-${{ matrix.arch }}-experiment
+          path: ${{ runner.temp }}/export-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
+          compression-level: 0

@@ -25,6 +25,23 @@ if(NOT DEFINED VITAL_SRC)
     endif()
 endif()
 
+# A pre-DEMO engine can pass the bank and MIDI guards but cannot compile LiveDemo.h.
+if(APPLE)
+    foreach(header effects/delay effects/reverb framework/synth_module framework/voice_handler
+                   modules/chorus_module modules/delay_module modules/distortion_module
+                   modules/reverb_module synth_engine/sound_engine)
+        set(path "${VITAL_SRC}/src/synthesis/${header}.h")
+        if(NOT EXISTS "${path}")
+            message(FATAL_ERROR "Missing Vital header ${header}.h. Rebuild the Mac engine in a fresh directory.")
+        endif()
+        file(STRINGS "${path}" access REGEX "friend struct LiveDemoAccess;")
+        if(NOT access)
+            message(FATAL_ERROR "Vital lacks LiveDemoAccess in ${header}.h. Rebuild from the matching patch in a fresh directory.")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    endforeach()
+endif()
+
 # External Vital trees survive product upgrades. Check both halves of the
 # 0.4.17 sample bank lifetime change before compiling any targets.
 set(ERRA_SAMPLE_HEADER "${VITAL_SRC}/src/synthesis/producers/sample_source.h")
@@ -424,6 +441,14 @@ set(ERRA_APP_SOURCES
     Source/usermod/user_module_host.cpp
     Source/usermod/wasm_module_chain.cpp)
 
+if(APPLE)
+    # The dynamic ORT loader, model path lookup and session use Win32 APIs.
+    list(REMOVE_ITEM ERRA_APP_SOURCES Source/Transcribe/OrtRuntime.cpp
+        Source/Transcribe/OrtSession.cpp Source/Transcribe/TranscribePaths.cpp)
+    set_source_files_properties(Source/Transcribe/BasicPitch.cpp PROPERTIES
+        COMPILE_DEFINITIONS ERRA_NO_BASIC_PITCH=1)
+    message(STATUS "macOS: Basic Pitch transcription unavailable (no native ORT loader)")
+endif()
 target_sources(ErraSynth PRIVATE ${ERRA_APP_SOURCES})
 
 # ---- Vital's own editor (GPLv3, (c) Matt Tytel) ----
@@ -602,6 +627,14 @@ execute_process (COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" status --porcelain
                  OUTPUT_VARIABLE ERRA_GIT_STATUS
                  OUTPUT_STRIP_TRAILING_WHITESPACE
                  ERROR_QUIET)
+# A kit can live inside an unrelated Git repository.
+if(APPLE AND DEFINED ERRA_MAC_REVISION)
+    if(NOT ERRA_MAC_REVISION MATCHES "^[0-9a-f]+-mac[0-9a-f]+$")
+        message(FATAL_ERROR "Invalid macOS snapshot identifier")
+    endif()
+    set(ERRA_GIT_COMMIT "${ERRA_MAC_REVISION}")
+    set(ERRA_GIT_STATUS "worktree + macOS overlay")
+endif()
 if (NOT ERRA_GIT_COMMIT)
     set (ERRA_GIT_COMMIT "unknown")
 endif ()
@@ -664,6 +697,14 @@ list(APPEND ERRA_SYNTH_RESOURCES
     # Keep the corresponding licence texts embedded as well as packaged.
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/OFL.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Apache-2.0.txt")
+
+# macOS has no Windows installer to populate the optional factory skins.
+if(APPLE)
+    list(APPEND ERRA_SYNTH_RESOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Graphite.erratheme"
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Mist.erratheme"
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/Skins/Porcelain.erratheme")
+endif()
 
 # ---- the AI agent's knowledge: its persona and the documents it can load ----
 #
@@ -1083,12 +1124,25 @@ erra_add_engine_library(ErraSynthDsp "ErraSynthFilters;ErraSynthData"
 # meet in one place.  lib.exe does not reject duplicate symbols, so both objects
 # are stored; which one the final link picks is decided by order, exactly as
 # before.  See landmine 2.
-erra_add_engine_library(ErraSynthEngine
-    "ErraSynthDsp;ErraSynthFilters;ErraSynthProducers;ErraSynthModulators;ErraSynthData"
-    ${ERRA_SYNTH_COMMON_SOURCES}          # common/         10 files - params, load/save
-    ${ERRA_SYNTH_ENGINE_SOURCES}          # modules/        22 files - the wiring
-    ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}  # effects_engine/  2 files - one of the
-    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})   # synth_engine/    1 file  - two SoundEngines
+# On Apple ld both implementations can be pulled into the same binary.
+# Give each product a complete archive compiled against its own engine header.
+# Keep the existing MSVC archive contents and ordering.
+set(ERRA_ENGINE_LEAVES "ErraSynthDsp;ErraSynthFilters;ErraSynthProducers;ErraSynthModulators;ErraSynthData")
+set(ERRA_SYNTH_EXTRA_SOURCES ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES})
+set(ERRA_FX_MODULE_SOURCES "")
+set(ERRA_FX_LINK "ErraSynthEngine")
+set(ERRA_FX_PROBE_EXTRA "ErraSynthEngine")
+if(APPLE)
+    list(REMOVE_ITEM ERRA_SYNTH_EXTRA_SOURCES "${VITAL_SRC}/src/synthesis/effects_engine/sound_engine.cpp")
+    set(ERRA_FX_MODULE_SOURCES ${ERRA_SYNTH_ENGINE_SOURCES})
+    set(ERRA_FX_LINK "${ERRA_ENGINE_LEAVES}")
+    set(ERRA_FX_PROBE_EXTRA "")
+endif()
+erra_add_engine_library(ErraSynthEngine "${ERRA_ENGINE_LEAVES}"
+    ${ERRA_SYNTH_COMMON_SOURCES}
+    ${ERRA_SYNTH_ENGINE_SOURCES}
+    ${ERRA_SYNTH_EXTRA_SOURCES}
+    ${ERRA_SYNTH_SYNTH_ENGINE_SOURCES})
 
 # ---- ErraSynth FX: the P0 audio probe (opt-in, not a product) --------------
 # See _notes/docs/FX_PLUGIN_PLAN.md §4.  Two targets are added here and nothing that
@@ -1127,8 +1181,9 @@ option(ERRA_FX_PLUGIN "Build the ErraSynth FX product (P1, in progress)" OFF)
 # the archive is defined once so the two cannot drift apart.
 if(ERRA_FX_PROBE OR ERRA_FX_PLUGIN)
     erra_add_engine_library(ErraFxEngine
-        "ErraSynthEngine"
+        "${ERRA_FX_LINK}"
         ${ERRA_SYNTH_COMMON_SOURCES}
+        ${ERRA_FX_MODULE_SOURCES}
         ${ERRA_SYNTH_EFFECTS_ENGINE_SOURCES}
         Source/fx/FxEngineShim.cpp
         # This archive's common/ must construct *this* engine, so the effects
@@ -1193,7 +1248,7 @@ if(ERRA_FX_PROBE)
     # ErraFxEngine before ErraSynthEngine is the whole experiment - see above.
     target_link_libraries(ErraFxProbe PRIVATE
         ErraFxEngine
-        ErraSynthEngine
+        ${ERRA_FX_PROBE_EXTRA}
         ErraSynthDsp ErraSynthFilters ErraSynthProducers ErraSynthModulators ErraSynthData
         juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
         juce::juce_gui_basics juce::juce_gui_extra juce::juce_opengl
@@ -1400,7 +1455,7 @@ set(ERRA_TRANSCRIBE_MODEL  "${ERRA_TRANSCRIBE_MODELS}/basic_pitch.onnx")
 set(ERRA_ORT_BINARY        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.dll")
 
 foreach (erra_format_target ErraSynth_Standalone ErraSynth_VST3 ErraSynth_VST)
-    if (TARGET ${erra_format_target})
+    if (WIN32 AND TARGET ${erra_format_target})
         add_custom_command (TARGET ${erra_format_target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
                     "$<TARGET_FILE_DIR:${erra_format_target}>/models"
@@ -1453,7 +1508,13 @@ if(ERRA_FX_PLUGIN)
         list(APPEND ERRA_FX_FORMATS VST)
     endif()
 
+    set(ERRA_FX_MAC_ARGS)
+    if(APPLE)
+        set(ERRA_FX_MAC_ARGS MICROPHONE_PERMISSION_ENABLED TRUE
+            MICROPHONE_PERMISSION_TEXT "ErraSynth FX processes the audio input you select.")
+    endif()
     juce_add_plugin(ErraSynthFX
+        ${ERRA_FX_MAC_ARGS}
         PRODUCT_NAME                "ErraSynth FX"
         COMPANY_NAME                "Erraticer"
         BUNDLE_ID                   "com.erraticer.errasynthfx"
@@ -1475,6 +1536,9 @@ if(ERRA_FX_PLUGIN)
         target_compile_definitions(ErraSynthFX_VST3 PRIVATE ERRA_VST3_PRESET_SYNC=1)
     endif()
 
+    if(APPLE)
+        add_dependencies(ErraSynthFX ErraSynthAgentDocs)
+    endif()
     target_sources(ErraSynthFX PRIVATE
         ${ERRA_APP_SOURCES}
         # common/synth_gui_interface.cpp (inside ErraFxEngine) builds
@@ -1625,6 +1689,13 @@ if(TARGET ErraSynthFX)
 endif()
 erra_processor_probe(ErraReliabilityTest tools/reliability_test.cpp)
 erra_processor_probe(ErraOfflineProbe tools/offline_probe.cpp)
+if(APPLE)
+    erra_processor_probe(ErraPresetAssetsProbe tools/preset_assets_test.cpp)
+    erra_processor_probe(ErraFactoryProbe tools/factory_module_probe.cpp)
+    if(TARGET ErraSynthFX)
+        add_dependencies(ErraSynthFX ErraSynthAgentDocs)
+    endif()
+endif()
 erra_processor_probe(ErraBankReviewProbe tools/serum2_review_probe.cpp)
 erra_processor_probe(ErraAudioBenchmark tools/audio_benchmark.cpp)
 erra_processor_probe(ErraFrameProbe tools/frame_probe.cpp)
@@ -1666,6 +1737,8 @@ if(MSVC)
 endif()
 if(WIN32)
     erra_processor_probe(ErraSkinSaveProbe tools/skin_save_probe.cpp)
+endif()
+if(WIN32 OR APPLE)
     erra_processor_probe(ErraUpdateCheckProbe tools/update_check_probe.cpp)
 endif()
 

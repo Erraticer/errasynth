@@ -77,7 +77,11 @@ namespace
         o.includeImportTrace   = opts.value ("includeImportTrace", o.includeImportTrace);
         o.includeSettings      = opts.value ("includeSettings", o.includeSettings);
         o.redactSecrets        = opts.value ("redactSecrets", o.redactSecrets);
+#if JUCE_MAC
+        o.includeInstanceCards = false; // Local discovery files contain credentials.
+#else
         o.includeInstanceCards = opts.value ("includeInstanceCards", o.includeInstanceCards);
+#endif
         o.importTraceTailKb    = opts.value ("importTraceTailKb", o.importTraceTailKb);
 
         o.logsPerFamily     = juce::jlimit (0, kMaxLogsPerFamily, o.logsPerFamily);

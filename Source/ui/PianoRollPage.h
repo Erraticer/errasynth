@@ -1457,7 +1457,11 @@ namespace osui
         gridBtn_.setTooltip ("How long the pattern is and how far it swings");
         gridBtn_.onClick = [this] { openDropMenu (3); };
 
+#if JUCE_MAC
+        snapBtn_.setTooltip ("Option-drag bypasses snap. Command-click adds a note to the selection. Control-click inspects it.");
+#else
         snapBtn_.setTooltip ("Where notes land. Hold Alt while dragging to place free of the snap.");
+#endif
         snapBtn_.onClick = [this] { openDropMenu (0); };
 
         stampBtn_.setTooltip ("What a click places: a single note, or a whole chord");
@@ -3121,6 +3125,15 @@ namespace osui
         // That is what "erase under the hand" is, and it is why the marquee had
         // to move to Ctrl: one button cannot be both, and a band is the less
         // frequent of the two.
+#if JUCE_MAC
+        // Control-click inspects a note. Never treat it as a destructive drag.
+        if (e.mods.isCtrlDown())
+        {
+            drag_ = Drag::none;
+            if (at >= 0) owner_.openInspectorFor (errasynth::idOf (pat.notes[at]));
+            return;
+        }
+#endif
         if (e.mods.isPopupMenu())
         {
             gestureBase_ = pat;
@@ -3160,7 +3173,7 @@ namespace osui
 
             // Ctrl adds to the selection and starts nothing: a toggle, not a
             // gesture, so the band that follows a Ctrl press adds too.
-            if (e.mods.isCtrlDown())
+            if (e.mods.isCommandDown())
             {
                 toggleSelected (errasynth::idOf (pat.notes[at]));
                 drag_ = Drag::none;
@@ -3226,7 +3239,7 @@ namespace osui
         //  band is the one that can be asked for deliberately, so it is the one
         //  that gets the modifier. Ctrl adds to what is already selected rather
         //  than replacing it.
-        if (e.mods.isCtrlDown())
+        if (e.mods.isCommandDown())
         {
             drag_ = Drag::marquee;
             marquee_ = juce::Rectangle<int> (e.getPosition(), e.getPosition());
@@ -3477,7 +3490,7 @@ namespace osui
         // The row height used to be Ctrl+Shift here too. It is the grip at the
         // right edge now: a modifier on a wheel is a thing somebody has to tell
         // you about, and nobody had.
-        if (e.mods.isCtrlDown())
+        if (e.mods.isCommandDown())
         {
             owner_.zoomCellWidth (wheel.deltaY > 0.0f ? 1 : -1, e.x);
             return;

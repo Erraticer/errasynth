@@ -12,6 +12,9 @@
  }
  #define ERRA_REAPER_HOST3 1
 #endif
+#if JUCE_MAC
+ #include "MacContentPaths.h"
+#endif
 #include "Audio/AudioAnalyzer.h"
 #include "DemoPlayback.h"
 #include "ErraTrace.h"
@@ -3821,6 +3824,9 @@ const juce::File& ErraSynthAudioProcessor::serumPresetsDir()
     static juce::String resolved;
     for (const auto& c : candidates)
     {
+#if JUCE_MAC
+        if (! erraMac::absolute (c)) continue;
+#endif
         const juce::File f(c);
         if (f.getChildFile("Tables").isDirectory() || f.getChildFile("Noises").isDirectory())
         {
@@ -3854,6 +3860,9 @@ const juce::File& ErraSynthAudioProcessor::serum2PresetsDir()
     static juce::String resolved;
     for (const auto& c : candidates)
     {
+#if JUCE_MAC
+        if (! erraMac::absolute (c)) continue;
+#endif
         const juce::File f(c);
         if (f.getChildFile("Tables").isDirectory())
         {
@@ -3882,6 +3891,9 @@ const juce::File& ErraSynthAudioProcessor::vitalPresetsDir()
     juce::String want = osui::UiSettings::get().vitalDir();
     if (want.isEmpty())
         want = juce::SystemStats::getEnvironmentVariable ("ERRA_SYNTH_VITAL_DIR", {});
+#if JUCE_MAC
+    if (! erraMac::absolute (want)) want.clear();
+#endif
     if (want.isEmpty())
         want = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                    .getChildFile("Vital").getFullPathName();
@@ -3933,6 +3945,10 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
     // plugin with a broken content root is a plugin whose wavetable browser is
     // empty, and "your typo is not in force" is a better answer than that. SETTINGS
     // reports which of the two is in use.
+#if JUCE_MAC
+    if (! erraMac::absolute (want) || ! erraMac::accepts (juce::File (want)))
+        want = fallback;
+#endif
     juce::File candidate (want);
     if (! candidate.isDirectory() && ! candidate.getParentDirectory().isDirectory())
         candidate = juce::File (fallback);
@@ -3948,7 +3964,11 @@ const juce::File& ErraSynthAudioProcessor::erraSynthContentDir()
         // A sandboxed host can refuse even a folder whose parent exists, and
         // letting the sub-folders' createDirectory() run would rebuild the chain
         // this guard just declined to build.
-        if (dir.isDirectory())
+        if (dir.isDirectory()
+#if JUCE_MAC
+            && dir.hasWriteAccess()
+#endif
+           )
         {
             for (const char* sub : { "Presets", "Wavetables", "Samples", "Skins", "Modules", "Mascots" })
             {
@@ -4000,6 +4020,8 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     static juce::File dir;
     const juce::File f = erraSynthContentDir().getChildFile ("Skins");
 
+    // Mac reads factory skins from BinaryData without upgrading user files.
+   #if ! JUCE_MAC
     // Every skin path comes through here - the editor's bootstrap asks for the
     // folder, and so does the SKIN menu - which makes it the one place that can
     // guarantee the shipped example has had its chance to exist before anything
@@ -4010,6 +4032,7 @@ const juce::File& ErraSynthAudioProcessor::erraSynthSkinsDir()
     // once-only flag before it asks for this folder, so the inner call returns
     // immediately and the outer call then finds `dir` already resolved.
     ensureFactorySkin();
+   #endif
 
     if (dir.getFullPathName() != f.getFullPathName())
         dir = f;
@@ -4104,15 +4127,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryModulesDir()
         // address used as on Windows - this function's own.
         //
         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so the
-        // Modules folder resolves to Contents/MacOS/Modules: the binary's
-        // neighbour, which is exactly what the Windows branch above finds and
-        // what pack-release.sh has to copy the factory modules into.
+        // factory data belongs in Contents/Resources/Modules across formats.
         Dl_info info {};
         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryModulesDir), &info) != 0
             && info.dli_fname != nullptr)
-            return juce::File (juce::String (info.dli_fname))
-                       .getParentDirectory()
-                       .getChildFile ("Modules");
+            return juce::File (juce::String::fromUTF8 (info.dli_fname))
+                       .getParentDirectory().getParentDirectory()
+                       .getChildFile ("Resources").getChildFile ("Modules");
 #endif
         return juce::File();
     }();
@@ -4155,14 +4176,13 @@ const juce::File& ErraSynthAudioProcessor::erraSynthFactoryMascotsDir()
         }
 #elif JUCE_MAC
         // Inside a VST3 bundle that file is Contents/MacOS/ErraSynth, so this
-        // resolves to Contents/MacOS/mascots - the binary's neighbour, which is
-        // what the Windows branch finds and what pack-release.sh copies into.
+        // resolves to Contents/Resources/mascots across formats.
         Dl_info info {};
         if (::dladdr (reinterpret_cast<const void*> (&erraSynthFactoryMascotsDir), &info) != 0
             && info.dli_fname != nullptr)
-            return juce::File (juce::String (info.dli_fname))
-                       .getParentDirectory()
-                       .getChildFile ("mascots");
+            return juce::File (juce::String::fromUTF8 (info.dli_fname))
+                       .getParentDirectory().getParentDirectory()
+                       .getChildFile ("Resources").getChildFile ("mascots");
 #endif
         return juce::File();
     }();
@@ -5274,7 +5294,11 @@ const juce::File& ErraSynthAudioProcessor::generatedAudioDir()
 
     juce::File want;
     const juce::String typed = osui::UiSettings::get().generatedDir().trim();
-    if (typed.isNotEmpty())
+    if (typed.isNotEmpty()
+#if JUCE_MAC
+        && erraMac::absolute (typed) && erraMac::accepts (juce::File (typed))
+#endif
+       )
     {
         const juce::File candidate (typed);
         if (candidate.isDirectory() || candidate.getParentDirectory().isDirectory())

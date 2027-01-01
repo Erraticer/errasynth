@@ -29,7 +29,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
+#if JUCE_MAC
+ #include "MacPresetFiles.h"
+#else
+ #include <filesystem>
+#endif
 #include <cstdlib>
 #include <cstring>
 
@@ -266,6 +270,16 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
                 return fail ("snapshot capture failed or timed out");
 
             // Publish complete, embedded state without replacing a racing writer.
+           #if JUCE_MAC
+            const int error = erraMac::preset::snapshot (file.getFullPathName().toStdString(),
+                                                          state.toRawUTF8(), state.getNumBytesAsUTF8());
+            if (error == EEXIST) return fail ("snapshot already exists. Choose a new name", "ALREADY_EXISTS");
+            if (error == EACCES || error == EPERM || error == EROFS)
+                return fail ("snapshot folder is read-only or access was denied. Choose a writable folder");
+            if (error == ENOSPC) return fail ("not enough disk space to save the snapshot");
+            if (error == ENOENT) return fail ("choose an existing folder for the snapshot");
+            if (error != 0) return fail ("cannot create a new snapshot safely. Try another folder or volume");
+           #else
             juce::TemporaryFile temp (file);
             if (! temp.getFile().replaceWithText (state))
                 return fail ("cannot write snapshot temporary file");
@@ -273,6 +287,7 @@ juce::String ControlServer::handlePreset (const Json& request, const Json& envel
             std::filesystem::create_hard_link (temp.getFile().getFullPathName().toWideCharPointer(),
                                                file.getFullPathName().toWideCharPointer(), ec);
             if (ec) return fail ("snapshot needs a new file on a volume supporting hard links");
+           #endif
             ErraSynthAudioProcessor::invalidatePresetLibraryCache();
             Json result{{"saved", true}, {"snapshot", true}, {"file", file.getFullPathName().toStdString()}};
             if (named) result["presetName"] = copyName.toStdString();

@@ -10,8 +10,8 @@ struct ZoneBlock
 {
     static constexpr int controllers[] { 101, 100, 6, 99, 98 };
     static constexpr int capacity = 64;
-    struct Point { int sample, channel, cc, value; };
-    Point points[capacity];
+    struct ZoneControllerPoint { int sample, channel, cc, value; };
+    ZoneControllerPoint points[capacity];
     int count = 0;
     bool overflow = false;
 

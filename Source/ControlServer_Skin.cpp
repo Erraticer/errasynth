@@ -423,6 +423,11 @@ juce::String ControlServer::handleSkin (const Json& request, const Json& envelop
         b["file"] = stock ? Json()
                           : Json (skinsDir.getChildFile (ostheme::skinFileName (wearing))
                                           .getFullPathName().toStdString());
+       #if JUCE_MAC
+        // Embedded themes, like Classic, have no user file to report.
+        if (! stock && ! skinsDir.getChildFile (ostheme::skinFileName (wearing)).existsAsFile())
+            b["file"] = Json();
+       #endif
         b["dir"] = skinsDir.getFullPathName().toStdString();
         b["windowOpen"] = editor != nullptr;
         b["count"] = (int) slots.size();

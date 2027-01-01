@@ -55,7 +55,34 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [ -d "$SRC/src" ]         || fail "no vital source at $SRC/src (set VITAL_SRC)"
 [ -f "$SRC/src/common/synth_base.cpp" ] || fail "$SRC does not look like a vital checkout"
 [ -f "$PATCH_FILE" ]      || fail "missing patch file $PATCH_FILE"
-command -v patch >/dev/null || fail "the 'patch' tool is not on PATH"
+if [ "${ERRA_MAC_KIT:-0}" = 1 ]; then
+    command -v git >/dev/null || fail "git is required for a Mac kit"
+    [ -n "${VITAL_DST:-}" ] || fail "Mac kit requires an isolated VITAL_DST"
+    [ "$FORCE" = 0 ] || fail "use a fresh Mac kit destination"
+else
+    command -v patch >/dev/null || fail "the 'patch' tool is not on PATH"
+fi
+
+apply_engine_patch() {
+    if [ "${ERRA_MAC_KIT:-0}" = 1 ]; then
+        # Suppress parent repository discovery, CRLF conversion and fuzzy patching.
+        # The 0.4.21 Sample hunk ends with a no-op blank-line replacement.
+        # Keep that line as context so git does not anchor the hunk at EOF.
+        local py=python3
+        case "$(uname -s)" in MINGW*|MSYS*) py=python ;; esac
+        "$py" - "$PATCH_FILE" <<'PY' | GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git -c core.autocrlf=false apply --no-index --whitespace=nowarn - || return 1
+from pathlib import Path
+import sys
+patch = Path(sys.argv[1]).read_bytes()
+tail = b'         current_size = upsampled_size;\n       }\n-\n+\n@@ -261,95 +262,822 @@'
+if patch.count(tail) == 1:
+    patch = patch.replace(tail, tail.replace(b'\n-\n+\n', b'\n \n'))
+sys.stdout.buffer.write(patch)
+PY
+    else
+        patch -p1 -s < "$PATCH_FILE"
+    fi
+}
 
 # Count both populations: `^--- a/` is a file the patch edits, `--- /dev/null`
 # is a file it creates. Counting only the first undercounts the patch (0.4.1's
@@ -71,14 +98,22 @@ say ""
 
 #  Hash of every file under src/, sorted by path, hashed again as a manifest.
 #
-#  Deliberately not `find -print0 | xargs -0 sha256sum`: xargs inherits the
-#  caller's environment and fails with "environment is too large for exec" when
-#  it is big, while sha256sum -- having received no file arguments at all --
-#  still prints the hash of empty input (e3b0c442...).  The pipeline exits 0 and
-#  reports a completely bogus fingerprint.  A while-loop has no such failure mode.
+#  Use one process and a fixed byte format regardless of shell locale.
 snapshot_fingerprint() {
-    ( cd "$1" && find src -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum -b "$f"; done | sha256sum ) \
-        | cut -d' ' -f1
+    # Reproduce Git Bash sha256sum's binary-mode " *" separator on macOS too.
+    local py=python3
+    case "$(uname -s)" in MINGW*|MSYS*) py=python ;; esac
+    "$py" - "$1" <<'PY'
+from pathlib import Path
+import hashlib, sys
+base = Path(sys.argv[1])
+names = sorted(p.relative_to(base).as_posix() for p in (base / 'src').rglob('*') if p.is_file())
+manifest = hashlib.sha256()
+for name in names:
+    digest = hashlib.sha256((base / name).read_bytes()).hexdigest()
+    manifest.update((digest + ' *' + name + chr(10)).encode())
+print(manifest.hexdigest())
+PY
 }
 
 if [ "$VERIFY_SNAPSHOT" -eq 1 ]; then
@@ -104,7 +139,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     SCRATCH="$(mktemp -d)"
     trap 'rm -rf "$SCRATCH"' EXIT
     cp -r "$SRC/src" "$SCRATCH/src"
-    ( cd "$SCRATCH" && patch -p1 --dry-run --silent < "$PATCH_FILE" ) \
+    ( cd "$SCRATCH" && apply_engine_patch ) \
         || fail "the patch does not apply cleanly to $SRC"
     say "OK: all $all_files files apply cleanly ($patched_files modified, $added_files created)."
     [ -d "$DST" ] && say "note: $DST exists; it will only be rebuilt with --force"
@@ -129,7 +164,7 @@ cp -r "$SRC/src" "$DST/src"
 [ -d "$SRC/third_party" ] && cp -r "$SRC/third_party" "$DST/third_party"
 
 say "applying $all_files file diffs ($patched_files modified, $added_files created) ..."
-( cd "$DST" && patch -p1 --silent < "$PATCH_FILE" ) || fail "patch failed; $DST is now half-built, rerun with --force"
+( cd "$DST" && apply_engine_patch ) || fail "patch failed; $DST is now half-built, rerun with --force"
 
 # A patch that landed partially is worse than no patch at all, so verify that the
 # result matches what the patch claims rather than trusting patch's exit code.

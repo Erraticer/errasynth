@@ -546,12 +546,16 @@ namespace diagnostics
     //  Where JUCE keeps the editor preferences. Note that this is NOT the same
     //  folder as logDirectory() on every platform - on Windows both happen to be
     //  %APPDATA%\ErraSynth, on macOS the logs live under ~/Library/Logs and this
-    //  under Application Support - so the two are asked for separately and only
+    //  under Library/ErraSynth - so the two are asked for separately and only
     //  the README treats them as one pile.
     inline juce::File settingsFile()
     {
+       #if JUCE_MAC
+        return UiSettings::file();
+       #else
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("ErraSynth").getChildFile ("settings.json");
+       #endif
     }
 
     //  The name the settings file is stored under, which is also the promise the
@@ -671,10 +675,14 @@ namespace diagnostics
           << "        花了时间。这一条比任何栈猜测都硬 —— 它点名的是我们的代码，而不是" << juce::newLine
           << "        一个符号可能已经变了的地址。文件名里的 pid 就是那次实例的进程号。" << juce::newLine
           << "      设 ERRA_SHUTDOWN_TRACE=0 可关闭。" << juce::newLine
+#if JUCE_MAC
+          << "      若宿主无响应，请在活动监视器中对宿主进程取样。" << juce::newLine
+#else
           << "  shutdown_stall_<pid>.log" << juce::newLine
           << "      看门狗写的：某一步超过 3 秒没返回时才生成。它给每个线程测两次 CPU" << juce::newLine
           << "      （间隔 1 秒），用差值区分「空转烧核」（SPINNING）和「等锁」（BLOCKED）。" << juce::newLine
           << "      Windows 只说 HangType=Cross-thread，缺的就是这一半。" << juce::newLine
+#endif
           << "  drag_trace_<pid>.log" << juce::newLine
           << "      调制拖拽的轨迹，含每个 chip 的屏幕矩形。要设 ERRA_SYNTH_TRACE_DRAG=1" << juce::newLine
           << "      才会有；没有这个环境变量时文件夹里是空的，不是坏了。" << juce::newLine
@@ -685,6 +693,10 @@ namespace diagnostics
           << "其他常见位置（不在这个包里）" << juce::newLine
           << "----------------------------" << juce::newLine
           << "  " << where << juce::newLine
+#if JUCE_MAC
+          << "      这里是退出日志目录。设置和实例信息在用户 Library 下的 ErraSynth 目录。" << juce::newLine
+          << "      请勿分享 instances 里的连接信息。" << juce::newLine << juce::newLine
+#else
           << "      上面这些日志和 settings.json 的所在，也就是本包 logs/ 的来源。" << juce::newLine
           << "  " << where << "\\instances\\" << juce::newLine
           << "      每个实例的本机登记文件，含连接凭据。请勿上传或发给他人。" << juce::newLine
@@ -700,15 +712,20 @@ namespace diagnostics
           << "  %USERPROFILE%\\Documents\\ErraSynth\\Presets\\" << juce::newLine
           << "      出厂预设第一次运行时被写到这里。" << juce::newLine << juce::newLine
 
+#endif
           << "没有包含什么，为什么" << juce::newLine
           << "--------------------" << juce::newLine
           << settingsExclusion
+#if JUCE_MAC
+          << "  · 默认不收集实例登记文件，请在分享前核对文件路径和设置。" << juce::newLine
+#else
           << "  · ErraSynth.settings、hang_captures/、CrashDumps/ 体积大或含环境信息，" << juce::newLine
           << "    没有自动收进来。开发者明确要的时候再单独给。" << juce::newLine
           << "  · 日志只收了每类最新的一小批。SUMMARY.txt 里写了文件夹里实际还有多少，" << juce::newLine
           << "    两者对不上是正常的。" << juce::newLine
           << "  · 默认不收集 instances/ 登记文件。连接问题请只反馈测试结果和错误码。" << juce::newLine << juce::newLine
 
+#endif
           << "怎么读 shutdown_trace 的 dt" << juce::newLine
           << "---------------------------" << juce::newLine
           << "  t=+  141ms  dt=+  110ms  tid 24812     ~control server exit" << juce::newLine
@@ -835,7 +852,12 @@ namespace diagnostics
         Plan p;
         p.logDir = logDirectory();
 
+       #if JUCE_MAC
+        // Preferences and the import trace may exist before the first shutdown.
+        if (p.logDir == juce::File())
+       #else
         if (! p.logDir.isDirectory())
+       #endif
         {
             // Still a plan - the report is worth having on a machine whose log
             // folder does not exist yet, which is exactly the machine where
@@ -896,7 +918,13 @@ namespace diagnostics
             p.families.push_back (st);
         }
 
+#if JUCE_MAC
+        const auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                 .getChildFile ("ErraSynth");
+        const juce::File crumb = appData.getChildFile ("import_trace.log");
+#else
         const juce::File crumb = p.logDir.getChildFile ("import_trace.log");
+#endif
         p.importTraceFound = crumb.existsAsFile();
         p.importTraceBytes = p.importTraceFound ? crumb.getSize() : 0;
 
@@ -926,6 +954,7 @@ namespace diagnostics
             p.totalBytes += e.bytes;
         }
 
+#if ! JUCE_MAC
         if (opt.includeInstanceCards)
         {
             const juce::File cards = p.logDir.getChildFile ("instances");
@@ -944,8 +973,13 @@ namespace diagnostics
             }
         }
 
+#endif
         p.hangCaptures = countChildrenIn (p.logDir, "hang_captures", "*", juce::File::findDirectories);
+#if JUCE_MAC
+        p.instanceCardsInFolder = countChildrenIn (appData, "instances", "*.json", juce::File::findFiles);
+#else
         p.instanceCardsInFolder = countChildrenIn (p.logDir, "instances", "*.json", juce::File::findFiles);
+#endif
         p.archivedTraces = countChildrenIn (p.logDir, "_trace_bak", "*.log", juce::File::findFiles);
 
         if (opt.includeSettings)
