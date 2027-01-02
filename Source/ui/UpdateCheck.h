@@ -73,6 +73,11 @@ namespace update
     juce::String releasesApiUrl (Channel = currentChannel());
     juce::String releasePageUrl (Channel = currentChannel(), bool chinese = false);
 
+    /** Local, on-demand information for Settings only. A plug-in must identify
+        its own module, never the host executable. Keep paths out of Result. */
+    juce::String loadedBinaryPath();
+    juce::String upgradeAdvice (Channel, bool chinese);
+
     /** Whether `candidate` is a later version than `current`.
 
         Compare releases within a channel by numeric version (optional v, three or four

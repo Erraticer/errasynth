@@ -27,6 +27,27 @@ host UI respond and check the same target with `get_status` before editing.
 Explicit tool calls keep their normal timeouts. A missing local instance
 is not a request to register an MCP server.
 
+The Windows panel shows local listening, local instance verification and
+assistant confirmation separately. The panel cannot see the assistant's
+connection. On the instrument use CHECK & COPY. On FX use TEST CONNECTION
+and COPY PROMPT. Have the assistant on this computer and account check the
+original port and instance ID read-only and report the product and version.
+Keep the original track open. Discard stale prompts. Before an MCP edit,
+match both values in list_instances and use that entry's editTarget.
+Stop if the match is missing or ambiguous, even with only one instance.
+
+COPY SUPPORT SUMMARY copies five fields for support. After local verification
+use “No instance? Copy summary” only if the assistant cannot find the instance.
+This records your report. It does not inspect the assistant or send anything.
+Requesting the summary cancels any pending check and prompt copy. If copying
+fails, manually copy the five lines before pasting. Keep the prompt, MCP
+configuration and screenshots containing them private.
+
+For an offline UI test, build the Windows targets `ErraAgentPanelTest` and
+`ErraFxAgentPanelTest` (when FX is enabled). Run each with a different new
+output directory as its only argument. They use simulated server identities,
+processes and clipboard contents, and render the JUCE panels offscreen.
+
 For a persistent MCP connection open the same panel or SETTINGS > AI AGENT.
 Test the connection, then
 merge the copied errasynth entry into your local stdio MCP host and reconnect.

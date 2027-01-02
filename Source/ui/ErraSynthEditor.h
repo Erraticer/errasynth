@@ -951,12 +951,13 @@ namespace osui
         //  its tallest page (322px), so a new row under the table would make OSC
         //  ADV scroll again.
         //
-        //  Left to right: the switch (what this card does), the version (painted,
-        //  no widget), the action (leaves the machine), CLOSE.
+        //  The version button identifies the running copy without making a request.
         juce::ToggleButton startupCard_ { "STARTUP CARD" };
         juce::ToggleButton factsChinese_ { "FACTS IN CHINESE" };
         juce::TextButton checkUpdates_ { "CHECK FOR UPDATES" };
-        juce::Rectangle<int> versionArea_;
+        juce::TextButton versionPath_;
+        void refreshVersionButton();
+        void showLoadedCopy();
 
         //  The check runs on a worker thread and answers here; one at a time, and
         //  abandoned if the overlay dies first (see update::Checker).

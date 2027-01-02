@@ -3,9 +3,9 @@
 #include "ErraSynthTheme.h"
 #include "UiSettings.h"
 #include "../ControlServer.h"
-#include "erra_build_stamp.h"
+#include "AgentCheck.h"
 
-#if JUCE_WINDOWS && ! ERRA_FX_ONLY
+#if JUCE_WINDOWS
 // Keep windows.h macros out of the engine translation units that include AiPage.
 struct HWND__;
 namespace osui::agentclipboard
@@ -91,25 +91,57 @@ inline juce::File locateAgentBridge (const juce::File& sibling, Lookup lookup)
 
 // A stdio server starts on demand in the MCP host. Only the explicit
 // connection test starts a short-lived child from the synth.
-class AgentPanel final : public juce::Component, private juce::Timer
+struct WindowsAgentRuntime
 {
+    using Server = ControlServer;
+    using Process = juce::ChildProcess;
+    static bool chinese() { return UiSettings::get().factLanguage().equalsIgnoreCase ("zh"); }
+    static bool visible (const juce::Component& c) { return c.isShowing(); }
+    static juce::uint32 now() { return juce::Time::getMillisecondCounter(); }
+    static unsigned long sequence() { return agentclipboard::GetClipboardSequenceNumber(); }
+    static bool copy (juce::Component& c, unsigned long seq, const juce::String& text)
+    {
+        return visible (c) && agentclipboard::copyIfUnchanged (c.getWindowHandle(), seq, text);
+    }
+
+    static juce::File locate()
+    {
+        auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        return locateAgentBridge (exe.getSiblingFile ("AgentBridge"), [] (const char* hive)
+        {
+           #if JUCE_WINDOWS
+            return juce::WindowsRegistry::getValue (
+                juce::String (hive) + "\\Software\\ErraSynth\\AgentBridge", {});
+           #else
+            juce::ignoreUnused (hive);
+            return juce::String();
+           #endif
+        });
+    }
+};
+
+// Inject just the system boundary. The offline UI test exercises these same
+// handlers and widgets without a server, user settings or a real clipboard.
+template <typename Runtime>
+class AgentPanelView final : public juce::Component, private juce::Timer
+{
+    using Stage = agentcheck::Stage;
 public:
-    explicit AgentPanel (ControlServer* server)
+    explicit AgentPanelView (typename Runtime::Server* server)
         : port_ (server ? server->getPort() : 0), id_ (server ? server->instanceId() : juce::String()),
-          root_ (locate()), bridgeBuild_ (agentBridgeBuild (root_))
+          root_ (Runtime::locate()), bridgeBuild_ (agentBridgeBuild (root_)), target_ (server)
     {
         setOpaque (true);
         addAndMakeVisible (title_);
-        title_.setText ("EXTERNAL AGENT   /   ErraSynth Bridge", juce::dontSendNotification);
         title_.setFont (osui::labelFont (18.f));
         title_.setColour (juce::Label::textColourId, osui::kHeadingText);
-        for (auto* l : { &state_, &hint_, &result_ })
+        for (auto* l : { &state_, &local_, &external_, &hint_, &result_ })
         {
             addAndMakeVisible (*l);
             l->setFont (osui::labelFont (13.f));
             l->setColour (juce::Label::textColourId, osui::kBodyText);
         }
-        for (auto* b : { &prompt_, &copy_, &test_, &guide_, &skill_, &back_ })
+        for (auto* b : { &prompt_, &copy_, &test_, &guide_, &skill_, &back_, &report_ })
         {
             addAndMakeVisible (*b);
             b->setColour (juce::TextButton::buttonColourId, osui::kFieldBg);
@@ -121,11 +153,12 @@ public:
         checkedCopy_.setComponentID ("agentCheckCopy");
         checkedCopy_.setTooltip (panelText ("Verify this local instance and copy its prompt for Codex.",
                                             "核对本机实例并复制提示，供粘贴到 Codex。"));
-        prompt_.setTooltip (panelText ("Copy the prompt without checking.", "直接复制提示，不检查连接。"));
         auto& primary = checkedCopy_;
        #else
         auto& primary = prompt_;
        #endif
+        prompt_.setTooltip (panelText ("Copy the private prompt without a new local check.",
+                                        "直接复制私密提示，不重新核验。"));
         primary.setColour (juce::TextButton::buttonColourId, osui::kAccentVoice.base);
         primary.setColour (juce::TextButton::textColourOffId, osui::kPageBg);
         addAndMakeVisible (hearing_);
@@ -139,87 +172,104 @@ public:
         text_.setColour (juce::TextEditor::textColourId, osui::kBodyText);
         text_.setColour (juce::TextEditor::outlineColourId, osui::kBorder);
         const bool installed = root_ != juce::File() && executable().existsAsFile();
-        // Same local build flag as ControlServer's hello.pluginKind, even when offline.
+        if (installed)
+        {
+            bridgeTime_ = executable().getLastModificationTime();
+            bridgeBytes_ = executable().getSize();
+        }
+        const auto initial = agentcheck::initial (port_ > 0, installed, id_.isNotEmpty());
+        const bool canTarget = initial == Stage::ready;
        #if ERRA_FX_ONLY
-        const auto kind = panelText ("Local effect", "本机效果器 (effect)");
+        const auto product = "ErraSynth FX";
        #else
-        const auto kind = panelText ("Local instrument", "本机乐器 (instrument)");
+        const auto product = "ErraSynth";
        #endif
-        state_.setText ((port_ > 0 ? panelText ("Listening   127.0.0.1:", "本机监听   127.0.0.1:") + juce::String (port_)
-                                  : panelText ("Not listening", "未监听"))
-                        + "     /     " + kind
-                        + "     /     " + (installed ? panelText ("Bridge installed", "Bridge 已安装")
-                                                     : panelText ("Bridge missing", "未找到 Bridge")),
-                        juce::dontSendNotification);
-        if (installed && port_ > 0) state_.setColour (juce::Label::textColourId, osui::kAccentVoice.base);
-        const bool canTarget = installed && port_ > 0 && id_.isNotEmpty();
-        auto hint = panelText ("COPY PROMPT works locally without an API key or MCP setup.",
-                               "本机使用 COPY PROMPT 无需 API 密钥或配置 MCP。");
-       #if JUCE_WINDOWS
-       #if ! ERRA_FX_ONLY
-        hint = panelText ("Paste the copied prompt into Codex with your request. No API key or MCP setup needed.",
-                          "将复制的提示粘贴到 Codex，再写下需求。无需 API 密钥或配置 MCP。");
-       #endif
-        // A legacy Bridge can still reach this instance. Keep live controls
-        // available and explain the mismatch without guessing its protocol.
-        if (canTarget && ! agentBridgeBuildMatches (bridgeBuild_))
-            hint = bridgeBuild_.isEmpty() || bridgeBuild_ == "0.0.0.0"
-                ? panelText ("Unknown Bridge build. A successful check confirms live access. Offline tools may be limited.",
-                             "无法确认 Bridge 版本。连接通过后可实时控制，离线功能可能受限。")
-                : panelText ("Bridge is from another release. A successful check confirms live access only.",
-                             "Bridge 与插件来自不同版本。连接测试只核验实时连接，离线功能需单独检查。");
-        if (! installed)
-            hint = panelText ("Install the Windows instrument to get the Bridge.",
-                              "请安装 Windows 乐器版以获取 Bridge。");
-        else if (! canTarget)
-            hint = panelText ("Local control is unavailable. Reopen this instance before copying a prompt.",
-                              "本机控制暂不可用。请保存工程后重新加载此实例，再复制提示。");
-       #endif
-        hint_.setText (hint, juce::dontSendNotification);
+        title_.setText (juce::String ("EXTERNAL AGENT   /   ") + product, juce::dontSendNotification);
+        for (auto* l : { &state_, &local_, &external_ })
+        {
+            l->setJustificationType (juce::Justification::centred);
+            l->setColour (juce::Label::backgroundColourId, osui::kFieldBg);
+        }
+        state_.setComponentID ("agentListener");
+        local_.setComponentID ("agentLocalCheck");
+        external_.setComponentID ("agentExternal");
+        hint_.setComponentID ("agentNextStep");
+        result_.setComponentID ("agentResult");
+        hearing_.setButtonText (panelText ("MCP   /   Allow live WAV capture for audio models",
+                                           "MCP   /   允许音频模型录制实时 WAV"));
+        report_.setComponentID ("agentSupportSummary");
+        report_.setWantsKeyboardFocus (true);
+        report_.onClick = [this] { showSummary(); };
+        external_.setText (panelText ("Assistant unconfirmed", "外部助手待确认"), juce::dontSendNotification);
+        external_.setTooltip (panelText ("This page cannot see the assistant. Ask it to verify the intended instance.",
+                                         "本页无法查看助手的连接状态。请让助手只读核对目标实例。"));
+        external_.setDescription (external_.getTooltip());
+        setStage (initial);
        #if JUCE_WINDOWS && ! ERRA_FX_ONLY
-        target_ = server;
         checkedCopy_.setEnabled (canTarget);
         checkedCopy_.onClick = [this] { beginCheck (true); };
        #endif
         prompt_.setEnabled (canTarget);
         prompt_.onClick = [this] {
-            cancelCopy();
+            cancelCheck();
+            if (! validTarget()) return;
             showPrompt();
-            juce::SystemClipboard::copyTextToClipboard (handoff());
-            message ("Prompt copied. Copy again after restarting this instance.");
+            const bool ok = copyNow (text_.getText());
+            if (agentcheck::checked (stage_)) setStage (ok ? Stage::verified : Stage::clipboard);
+            message (ok ? panelText ("Prompt copied without a new check. Keep it private.",
+                                     "已复制提示，未重新核验。请勿公开提示。")
+                        : panelText ("Copy failed. Select the private prompt below.",
+                                     "复制失败。请手动选择下方私密提示。"));
         };
         copy_.setEnabled (installed);
         test_.setEnabled (canTarget);
         skill_.setEnabled (installed && skillFile().existsAsFile());
         guide_.setEnabled (installed && guideFile().existsAsFile());
         hearing_.setEnabled (installed);
-        back_.onClick = [this] { cancelCopy(); setVisible (false); };
+        back_.onClick = [this] { cancelCheck(); setVisible (false); };
         copy_.onClick = [this] {
-            cancelCopy();
-            juce::SystemClipboard::copyTextToClipboard (config());
+            cancelCheck();
+            if (! currentPage()) return;
             showConfig();
-            message ("Copied MCP server configuration. Merge the errasynth entry with existing servers.");
+            message (copyNow (text_.getText())
+                     ? panelText ("MCP config copied. Merge the errasynth entry.", "已复制 MCP 配置，请合并 errasynth 项。")
+                     : panelText ("Copy failed. Select the private config below.", "复制失败。请手动选择下方私密配置。"));
         };
-        hearing_.onClick = [this] { cancelCopy(); showConfig(); };
+        hearing_.onClick = [this] { cancelCheck(); if (currentPage()) showConfig(); };
         guide_.onClick = [this] {
-            cancelCopy();
+            cancelCheck();
+            if (! currentPage()) return;
             if (showingGuide_) { showConfig(); return; }
+            showingSummary_ = false;
+            text_.setTitle (guide_.getButtonText());
             text_.setText (guideFile().loadFileAsString(), false);
             text_.setCaretPosition (0);
             showingGuide_ = true;
             resized();
             repaint();
             guide_.setButtonText ("VIEW CONFIG");
+            message (panelText ("Guide open. No configuration changed.", "已打开指南，未更改配置。"));
         };
-        skill_.onClick = [this] { cancelCopy(); exportSkill(); };
+        skill_.onClick = [this] { cancelCheck(); if (currentPage()) exportSkill(); };
         test_.onClick = [this] { beginCheck (false); };
         if (canTarget) showPrompt();
-        else if (installed) showConfig();
-        else text_.setText ("Install ErraSynth Agent Bridge using the Windows synth installer.\n"
-                            "For portable use, keep AgentBridge beside the standalone app.", false);
+        else
+        {
+            text_.setTitle (panelText ("Local connection help", "本机接入说明"));
+            text_.setText (! installed
+                ? panelText ("The Windows instrument supplies the Bridge for both products. "
+                             "Reopen External Agent here after the Bridge is available.",
+                             "Windows 乐器版提供乐器和 FX 共用的 Bridge。确认 Bridge 可用后，回到此窗口重新打开 External Agent。")
+                : panelText ("A private prompt needs a listening instance with an ID. "
+                             "Keep your project open and discard any previous prompt.",
+                             "只有本机监听并能识别实例后才可复制私密提示。请保留当前工程，弃用旧提示。"), false);
+        }
+        if (canTarget && ! agentBridgeBuildMatches (bridgeBuild_))
+            message (panelText ("Different or unknown Bridge build. The test checks live access only.",
+                                "Bridge 版本不同或未知。连接测试只核验实时访问。"));
     }
 
-    ~AgentPanel() override
+    ~AgentPanelView() override
     {
         stopTimer();
         if (check_.isRunning()) check_.kill();
@@ -227,18 +277,34 @@ public:
 
     bool bridgeLocationChanged() const
     {
-        const auto current = locate();
-        return root_ != current || bridgeBuild_ != agentBridgeBuild (current);
+        if (stage_ == Stage::changed) return true;
+        const auto current = Runtime::locate();
+        return (target_ && (target_->getPort() != port_ || target_->instanceId() != id_))
+            || root_ != current || bridgeBuild_ != agentBridgeBuild (current)
+            || (root_ != juce::File() && (executable().getLastModificationTime() != bridgeTime_
+                                        || executable().getSize() != bridgeBytes_));
     }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (osui::kPageBg);
         if (levels_.isEmpty()) return;
-        const char* names[] = { "01    VERIFY", "02    MEASURE", "03    AUDITION" };
-        const char* details[] = { "Oscillator, keyframes and modulation routes",
-                                  "Compare offline notes at fixed pitch and velocity",
-                                  "Listen or share live WAV audio with a compatible model" };
+        const juce::String names[] = { panelText ("01    VERIFY", "01    核对目标"),
+                                       panelText ("02    COMPARE", "02    对比声音"),
+                                       panelText ("03    AUDITION", "03    试听") };
+        const juce::String details[] = {
+            panelText ("Ask your assistant to read back the instance, product and version.",
+                       "请助手只读核对实例、产品和版本。"),
+           #if ERRA_FX_ONLY
+            panelText ("Compare the effect chain with the same host audio.",
+                       "用同一段宿主音频对比效果链。"),
+           #else
+            panelText ("Compare offline notes at fixed pitch and velocity.",
+                       "用相同的音高和力度对比离线音符。"),
+           #endif
+            panelText ("Listen locally. Share WAV only if you choose to.",
+                       "在本机试听。仅在你同意时分享 WAV。")
+        };
         auto row = levels_;
         for (int i = 0; i < 3; ++i)
         {
@@ -256,33 +322,52 @@ public:
     }
     void resized() override
     {
-        auto body = getLocalBounds().reduced (24);
-        auto top = body.removeFromTop (32);
-        back_.setBounds (top.removeFromRight (110));
+        const bool compact = getWidth() < 504 || getHeight() < 464;
+        auto body = getLocalBounds().reduced (compact ? 8 : getWidth() < 720 ? 12 : 24);
+        const auto width = body.getWidth();
+        const bool narrow = width < 750;
+        auto top = body.removeFromTop (compact ? 26 : 30);
+        back_.setBounds (top.removeFromRight (narrow ? 70 : 110));
         title_.setBounds (top);
-        body.removeFromTop (10);
-        state_.setBounds (body.removeFromTop (24));
-        hint_.setBounds (body.removeFromTop (24));
-        hearing_.setBounds (body.removeFromTop (28));
-        body.removeFromTop (10);
-        auto row = body.removeFromTop (32);
-       #if JUCE_WINDOWS && ! ERRA_FX_ONLY
-        const int unit = row.getWidth() / 6;
-        const auto extra = juce::jlimit (0, 14, 128 - unit);
-        checkedCopy_.setBounds (row.removeFromLeft (unit).reduced (3, 0));
-        prompt_.setBounds (row.removeFromLeft (unit).reduced (3, 0));
-        test_.setBounds (row.removeFromLeft (unit + extra).reduced (3, 0));
-        copy_.setBounds (row.removeFromLeft (unit + extra).reduced (3, 0));
-        guide_.setBounds (row.removeFromLeft (unit - extra).reduced (3, 0));
-        skill_.setBounds (row.reduced (3, 0));
-       #else
-        int width = row.getWidth() / 5;
-        for (auto* button : { &prompt_, &copy_, &test_, &guide_, &skill_ })
-            button->setBounds (row.removeFromLeft (width).reduced (3, 0));
-       #endif
-        result_.setBounds (body.removeFromTop (36));
+        body.removeFromTop (compact ? 4 : 8);
+        if (width < 480)
+        {
+            for (auto* l : { &state_, &local_, &external_ })
+                l->setBounds (body.removeFromTop (20).reduced (0, 1));
+        }
+        else
+        {
+            auto row = body.removeFromTop (30);
+            const int side = width * 3 / 10;
+            state_.setBounds (row.removeFromLeft (side).reduced (2, 0));
+            external_.setBounds (row.removeFromRight (side).reduced (2, 0));
+            local_.setBounds (row.reduced (2, 0));
+        }
+        hint_.setBounds (body.removeFromTop (compact ? 32 : narrow ? 38 : 26));
+        hearing_.setBounds (body.removeFromTop (compact ? 24 : 26));
+        body.removeFromTop (compact ? 4 : 6);
+        juce::TextButton* actions[] = {
+           #if JUCE_WINDOWS && ! ERRA_FX_ONLY
+            &checkedCopy_,
+           #endif
+            &prompt_, &test_, &copy_, &guide_, &skill_
+        };
+        const int count = (int) std::size (actions);
+        const int columns = width < 480 ? 2 : width < 145 * count ? 3 : count;
+        for (int i = 0; i < count; i += columns)
+        {
+            auto row = body.removeFromTop (32);
+            const int cells = juce::jmin (columns, count - i);
+            for (int j = 0; j < cells; ++j)
+                actions[i + j]->setBounds (row.removeFromLeft (row.getWidth() / (cells - j)).reduced (2, 1));
+        }
+        auto result = body.removeFromTop (compact ? 32 : 40);
+        auto action = narrow ? body.removeFromTop (34) : result.removeFromRight (236);
+        result_.setBounds (result);
+        report_.setBounds (action.reduced (2, narrow ? 2 : compact ? 1 : 5));
+        if (narrow) body.removeFromTop (4);
         levels_ = {};
-        if (! showingGuide_ && body.getHeight() >= 360)
+        if (! showingGuide_ && ! showingSummary_ && width >= 630 && body.getHeight() >= 360)
         {
             levels_ = body.removeFromBottom (98);
             body.removeFromBottom (16);
@@ -291,20 +376,6 @@ public:
     }
 
 private:
-    static juce::File locate()
-    {
-        auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-        return locateAgentBridge (exe.getSiblingFile ("AgentBridge"), [] (const char* hive)
-        {
-           #if JUCE_WINDOWS
-            return juce::WindowsRegistry::getValue (
-                juce::String (hive) + "\\Software\\ErraSynth\\AgentBridge", {});
-           #else
-            juce::ignoreUnused (hive);
-            return juce::String();
-           #endif
-        });
-    }
     juce::File executable() const { return root_.getChildFile ("ErraSynthBridge.exe"); }
     // A self-contained Windows launch can keep its discovery cards under the
     // bundle instead of the user's normal AppData. Only match that exact layout
@@ -357,15 +428,17 @@ private:
         const auto exe = (launcher == juce::File() ? executable() : launcher).getFullPathName().replace ("'", "''");
         const auto target = juce::String (port_) + " " + id_;
         const auto command = "& '" + exe + "' --session " + target;
-        if (! UiSettings::get().factLanguage().equalsIgnoreCase ("zh"))
-            return "Run this read-only ErraSynth check in local PowerShell first. Use the path below even if an older skill lists another copy. Do not replace it with discovery, change ports or switch instances.\n\n" + command
-                + "\n\nIf the instance changed, stop and ask me to click COPY PROMPT again.\n"
+        if (! chinese())
+            return "Run this read-only ErraSynth check in local PowerShell under the same account first. Use the path below even if an older skill lists another copy. Do not replace it with discovery, change ports or switch instances.\n\n" + command
+                + "\n\nCheck the port and instanceId, then report the product type and version. "
+                  "If the instance changed, stop and ask me to click COPY PROMPT again.\n"
                   "If it runs but times out or fails, or discovery is empty (no_instance), stop. Report the local result and any error code. "
-                  "Ask me to run TEST CONNECTION in this plugin and share the result. Leave MCP unchanged.\n\n"
+                  "Ask me to run TEST CONNECTION in this plugin and share the support summary. Leave MCP unchanged.\n\n"
                   "Use ErraSynth MCP only if local commands cannot run and a local MCP client is available. "
                   "Only then ask for COPY MCP CONFIG if needed. Verify get_status(instance=\"port:" + juce::String (port_)
                 + "\") returns instanceId " + id_
-                + " before proceeding.\n\n"
+                + " before proceeding. Before any requested edit, match this port and instanceId in list_instances. "
+                  "Use only that entry's editTarget. If absent, changed or ambiguous, stop and request a new prompt.\n\n"
                   "Never switch to offline edits for my project or current sound. Only for a new sound, if unreachable and I agree to work offline, "
                   "use the same Bridge without session arguments. Check --draft --help. Require available=true and explicit "
                   "support for saveAs and --draft --file PLAN.json before creating a new .errasynth file for me to import. "
@@ -375,13 +448,14 @@ private:
                   "Edit only as requested. Without a task, report connection and capabilities only. "
                   "Distinguish measurements from listening. Reply in my language.\n\nMy request: ";
         const auto utf8 = [] (const char* s) { return juce::String::fromUTF8 (s); };
-        return utf8 ("先在本机 PowerShell 只读验证当前 ErraSynth 实例。使用下方路径，若旧技能记录了其他副本，以本次为准。不要用全局发现代替这条命令，不改端口，不换目标。\n\n") + command
-            + utf8 ("\n\n实例已变更时，停止并请我重新点击 COPY PROMPT。\n命令已运行但超时或报错，或发现列表为空（no_instance）时，先停止操作，报告本机结果和已有错误码。"
-                    "请我在当前插件点击 TEST CONNECTION 并反馈结果，不要改配 MCP。\n\n"
+        return utf8 ("先在本机同一账户的 PowerShell 只读验证当前 ErraSynth 实例。使用下方路径，若旧技能记录了其他副本，以本次为准。不要用全局发现代替这条命令，不改端口，不换目标。\n\n") + command
+            + utf8 ("\n\n请核对端口和 instanceId，报告产品类型与版本。实例已变更时，停止并请我重新点击 COPY PROMPT。\n命令已运行但超时或报错，或发现列表为空（no_instance）时，先停止操作，报告本机结果和已有错误码。"
+                    "请我在当前插件点击 TEST CONNECTION 并反馈排查摘要，不要改配 MCP。\n\n"
                     "仅当无法执行本机命令且有可用的本机 MCP 客户端时，才用 ErraSynth MCP。尚未接入时才请我用 COPY MCP CONFIG。"
                     "调用 get_status(instance=\"port:") + juce::String (port_)
             + utf8 ("\")，确认 instanceId 等于 ") + id_
-            + utf8 (" 后再继续。\n\n"
+            + utf8 (" 后再继续。需要执行我指定的编辑时，请在 list_instances 同时核对原端口和 instanceId，"
+                    "只用该项的 editTarget。若缺失、变化或有歧义，停止并请我重新复制提示。\n\n"
                     "修改工程或当前音色时，不得改走离线路径。仅当新建音色、无法连接且我同意离线时，才用同一 Bridge，去掉会话参数。"
                     "先查 --draft --help。只有返回 available=true 且明确支持 saveAs 和 --draft --file PLAN.json 时才继续，仅退出码为 0 不够。"
                     "通过 saveAs 另存新的 .errasynth 文件，由我导入。\n\n"
@@ -392,12 +466,13 @@ private:
 
     static juce::String panelText (const char* en, const char* zh)
     {
-        return juce::String::fromUTF8 (UiSettings::get().factLanguage().equalsIgnoreCase ("zh") ? zh : en);
+        return agentcheck::text (chinese(), en, zh);
     }
 
     void showPrompt()
     {
-        showingGuide_ = false;
+        showingSummary_ = showingGuide_ = false;
+        text_.setTitle (panelText ("Private assistant prompt", "助手私密提示"));
         guide_.setButtonText ("VIEW GUIDE");
         text_.setText (handoff(), false);
         text_.setCaretPosition (0);
@@ -405,7 +480,7 @@ private:
         message (panelText ("COPY PROMPT skips the local check.",
                             "如需跳过检查，可用 COPY PROMPT 直接复制。"));
        #else
-        message ("Paste into your agent with a sound request.");
+        message (panelText ("COPY PROMPT skips the local check.", "COPY PROMPT 直接复制，不检查连接。"));
        #endif
         if (getWidth() > 0) resized();
         repaint();
@@ -413,38 +488,120 @@ private:
 
     void showConfig()
     {
-        showingGuide_ = false;
+        showingSummary_ = showingGuide_ = false;
+        text_.setTitle (panelText ("Private MCP configuration", "MCP 私密配置"));
         if (getWidth() > 0) resized();
         repaint();
         guide_.setButtonText ("VIEW GUIDE");
         text_.setText (config(), false);
-        message (hearing_.getToggleState() ? "Level 3 adds live WAV capture. Enable only for models that can read audio."
-                                           : "Levels 1 + 2   /   Verify changes and measure offline audio. Listening is off.");
+        message (hearing_.getToggleState()
+                 ? panelText ("Live WAV enabled for this MCP config.", "本次 MCP 配置启用实时 WAV。")
+                 : panelText ("MCP config only. Live WAV capture is off.", "仅显示 MCP 配置。实时 WAV 录音已关闭。"));
     }
+    static bool chinese() { return Runtime::chinese(); }
     void message (const juce::String& s) { result_.setText (s, juce::dontSendNotification); }
+
+    void setStage (Stage value)
+    {
+        stage_ = value;
+        const bool stale = stage_ == Stage::changed;
+        state_.setText (stale ? panelText ("Control changed", "本机状态已变更")
+                              : port_ > 0 ? panelText ("Local control listening", "本机控制已监听")
+                                          : panelText ("Local control off", "本机控制未监听"),
+                        juce::dontSendNotification);
+        const auto local = (stage_ == Stage::launch || stage_ == Stage::missing || stale)
+                         ? agentcheck::status (stage_, chinese())
+                         : "Bridge   /   " + (stage_ == Stage::offline
+                             ? panelText ("Not checked", "尚未核验") : agentcheck::status (stage_, chinese()));
+        local_.setText (local, juce::dontSendNotification);
+        local_.setColour (juce::Label::textColourId,
+                          agentcheck::checked (stage_) ? osui::kAccentVoice.base : osui::kBodyText);
+        hint_.setText (agentcheck::next (stage_, chinese()), juce::dontSendNotification);
+        report_.setButtonText (stage_ == Stage::verified
+                              ? panelText ("No instance? Copy summary", "找不到实例？复制排查摘要")
+                              : panelText ("COPY SUPPORT SUMMARY", "复制排查摘要"));
+        report_.setTooltip (stage_ == Stage::verified
+            ? panelText ("Copy five fields reporting that your assistant cannot find the instance. No private prompt.",
+                         "复制五项信息，其中注明你报告助手找不到实例。不含私密提示。")
+            : panelText ("Copy five support fields without paths, commands or instance details.",
+                         "仅复制五项排查信息，不含路径、命令或实例标识。"));
+        report_.setTitle (report_.getButtonText());
+        report_.setDescription (report_.getTooltip());
+    }
+
+    bool currentPage()
+    {
+        if (stage_ != Stage::changed && ! bridgeLocationChanged()) return true;
+        setStage (Stage::changed);
+        for (auto* b : { &prompt_, &test_, &copy_, &guide_, &skill_ }) b->setEnabled (false);
+       #if JUCE_WINDOWS && ! ERRA_FX_ONLY
+        checkedCopy_.setEnabled (false);
+       #endif
+        hearing_.setEnabled (false);
+        text_.clear();
+        message (panelText ("Target changed. Nothing copied.", "目标已变更，未复制。"));
+        return false;
+    }
+    bool validTarget()
+    {
+        return currentPage() && port_ > 0 && id_.isNotEmpty() && root_ != juce::File();
+    }
+
+    bool copyNow (const juce::String& text)
+    {
+        return Runtime::copy (*this, Runtime::sequence(), text);
+    }
+
+    void showSummary()
+    {
+        // Explicit intent wins over a pending asynchronous prompt copy.
+        const bool reported = stage_ == Stage::verified;
+        cancelCheck();
+        currentPage();
+        const auto summary = agentcheck::summary (stage_, chinese(), reported);
+        showingGuide_ = false;
+        showingSummary_ = true;
+        guide_.setButtonText ("VIEW GUIDE");
+        text_.setTitle (panelText ("Support summary", "排查摘要"));
+        text_.setText (summary, false);
+        text_.setCaretPosition (0);
+        resized();
+        repaint();
+        if (copyNow (summary))
+            message (panelText ("Copied five support fields. Nothing sent.", "已复制五项排查信息，未发送。"));
+        else
+        {
+            message (panelText ("Copy failed. Copy the five fields below before pasting.", "复制失败。请先手动复制下方五项，再粘贴。"));
+            text_.selectAll();
+            if (isShowing()) text_.grabKeyboardFocus();
+        }
+    }
+
+    bool canCheck (bool copyAfter) const
+    {
+        // The existing unattached, read-only ErraAgentProbe has no window.
+        // A panel in an editor, or any copy, requires a visible window.
+        return Runtime::visible (*this) || (! copyAfter && ! getParentComponent() && ! getPeer());
+    }
+
     void beginCheck (bool copyAfter)
     {
-        if (isTimerRunning() || ! test_.isEnabled()) return;
-       #if JUCE_WINDOWS && ! ERRA_FX_ONLY
-        if (copyAfter)
-        {
-            if (! isShowing()) return;
-            clipboardSequence_ = agentclipboard::GetClipboardSequenceNumber();
-            showPrompt();
-        }
-       #endif
-        // --session checks hello.instanceId before returning help. Do not pipe the output.
+        if (isTimerRunning() || ! test_.isEnabled() || ! canCheck (copyAfter) || ! validTarget()) return;
+        if (copyAfter) clipboardSequence_ = Runtime::sequence();
+        if (copyAfter || showingSummary_) showPrompt();
+        // --session checks hello.instanceId before returning help. Never pipe its output.
         if (! check_.start (juce::StringArray { executable().getFullPathName(), "--session",
                                                 juce::String (port_), id_, "--help" }, 0))
         {
-            message (panelText ("Bridge could not start. Nothing copied. Share this message.",
-                                "无法启动 Bridge，未复制。请反馈本行提示。"));
+            setStage (Stage::launch);
+            message (panelText ("Bridge could not start. Nothing copied.", "无法启动 Bridge，未复制。"));
             return;
         }
         copying_ = copyAfter;
         setChecking (true);
-        message (panelText ("Checking this local port and instance ID...", "正在核对本机端口和实例 ID…"));
-        testStarted_ = juce::Time::getMillisecondCounter();
+        setStage (Stage::checking);
+        message (panelText ("Checking the local port and instance ID…", "正在核对本机端口和实例 ID…"));
+        testStarted_ = Runtime::now();
         startTimer (100);
     }
 
@@ -456,66 +613,69 @@ private:
        #endif
     }
 
-    void cancelCopy()
+    void cancelCheck()
     {
-        if (! copying_) return;
+        if (! isTimerRunning()) return;
         copying_ = false;
         stopTimer();
         if (check_.isRunning()) check_.kill();
         setChecking (false);
+        setStage (Stage::cancelled);
         message (panelText ("Check cancelled. Nothing copied.", "检查已取消，未复制。"));
     }
 
     void timerCallback() override
     {
         if (! isTimerRunning()) return;
+        if (! canCheck (copying_))
+        {
+            cancelCheck();
+            return;
+        }
         const bool running = check_.isRunning();
-        const bool expired = juce::Time::getMillisecondCounter() - testStarted_ >= 12000u;
+        const bool expired = Runtime::now() - testStarted_ >= 12000u;
         if (running && ! expired) return;
         stopTimer();
         if (running) check_.kill();
         setChecking (false);
         const bool copyAfter = std::exchange (copying_, false);
-        if (running || (copyAfter && expired))
+        if (! validTarget()) return;
+        const auto verdict = agentcheck::complete (! copyAfter || text_.getText() == handoff(),
+                                                  expired, expired ? -1 : (int) check_.getExitCode());
+        setStage (verdict);
+        if (verdict == Stage::changed) { currentPage(); return; }
+        if (verdict != Stage::verified)
         {
-            message (panelText ("Check timed out. Nothing copied. Share this line and any session error code.",
-                                "实例核验超时，未复制。请反馈本行和已有的会话错误码。"));
-            return;
-        }
-        const auto code = check_.getExitCode();
-        if (code != 0)
-        {
-            message (panelText ("Not verified. Nothing copied. Share this line and any session error code. Bridge exit ",
-                                "未能核验实例，未复制。请反馈本行和已有的会话错误码。Bridge 退出码 ") + juce::String ((int) code));
+            message (verdict == Stage::timeout
+                     ? panelText ("Check timed out. Nothing copied.", "核验超时，未复制。")
+                     : panelText ("Check failed. Nothing copied.", "核验未通过，未复制。"));
             return;
         }
        #if JUCE_WINDOWS && ! ERRA_FX_ONLY
         if (copyAfter)
         {
-            if (! isShowing() || ! target_ || target_->getPort() != port_ || target_->instanceId() != id_
-                || bridgeLocationChanged() || text_.getText() != handoff())
+            if (Runtime::copy (*this, clipboardSequence_, text_.getText()))
+                message (panelText ("Local instance verified. Prompt copied. Paste it into Codex.",
+                                    "已核验本机实例并复制提示。请粘贴到 Codex。"));
+            else
             {
-                message (panelText ("Target changed. Reopen External Agent. Nothing copied.",
-                                    "目标已变更，未复制。请重新打开 External Agent。"));
-                return;
+                setStage (Stage::clipboard);
+                message (panelText ("Clipboard changed or unavailable. Use COPY PROMPT.",
+                                    "剪贴板已变化或不可用，请用 COPY PROMPT。"));
             }
-            message (agentclipboard::copyIfUnchanged (getWindowHandle(), clipboardSequence_, text_.getText())
-                     ? panelText ("Local instance verified. Prompt copied. Paste it into Codex.",
-                                  "已核验本机实例并复制提示。请粘贴到 Codex。")
-                     : panelText ("Local instance verified. Clipboard unavailable or changed. Use COPY PROMPT.",
-                                  "本机实例已核验。剪贴板已变化或不可用，请用 COPY PROMPT 手动复制。"));
             return;
         }
        #endif
         message (panelText ("Local port and instance ID verified. Click COPY PROMPT.",
                             "本机端口和实例 ID 已核验。点击 COPY PROMPT。"));
     }
+
     void exportSkill()
     {
         chooser_ = std::make_unique<juce::FileChooser> ("Choose parent folder for errasynth/SKILL.md",
             juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
         chooser_->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-            [safe = juce::Component::SafePointer<AgentPanel> (this)] (const juce::FileChooser& fc) {
+            [safe = juce::Component::SafePointer<AgentPanelView> (this)] (const juce::FileChooser& fc) {
                 if (! safe || ! fc.getResult().isDirectory()) return;
                 auto dest = fc.getResult().getChildFile ("errasynth/SKILL.md");
                 if (dest.exists()) { safe->message ("SKILL.md exists. Choose another folder."); return; }
@@ -530,28 +690,34 @@ private:
     const juce::String id_;
     juce::File root_;
     const juce::String bridgeBuild_;
-    juce::Label title_, state_, hint_, result_;
+    const typename Runtime::Server* target_ = nullptr; // processor owns the server for the editor lifetime
+    juce::Time bridgeTime_;
+    juce::int64 bridgeBytes_ = 0;
+    Stage stage_ = Stage::ready;
+    bool showingSummary_ = false;
+    juce::Label title_, state_, local_, external_, hint_, result_;
     juce::TextEditor text_;
     juce::TextButton prompt_ { "COPY PROMPT" }, copy_ { "COPY MCP CONFIG" }, test_ { "TEST CONNECTION" }, guide_ { "VIEW GUIDE" },
-                     skill_ { "EXPORT SKILL" }, back_ { "BACK" };
-    juce::ToggleButton hearing_ { "Audio-capable model   /   enable live WAV capture in copied configuration" };
-    juce::ChildProcess check_;
+                     skill_ { "EXPORT SKILL" }, back_ { "BACK" }, report_;
+    juce::ToggleButton hearing_;
+    typename Runtime::Process check_;
     bool copying_ = false;
    #if JUCE_WINDOWS && ! ERRA_FX_ONLY
     juce::TextButton checkedCopy_;
-    const ControlServer* target_ = nullptr; // processor owns the server for the editor lifetime
+   #endif
     unsigned long clipboardSequence_ = 0;
 
     // A tab change can hide and re-show an ancestor between two timer ticks.
     struct PageWatch final : juce::ComponentMovementWatcher
     {
-        explicit PageWatch (AgentPanel& p) : ComponentMovementWatcher (&p), page (p) {}
+        explicit PageWatch (AgentPanelView& p) : ComponentMovementWatcher (&p), page (p) {}
         void componentMovedOrResized (bool, bool) override {}
-        void componentPeerChanged() override { page.cancelCopy(); }
-        void componentVisibilityChanged() override { page.cancelCopy(); }
-        AgentPanel& page;
+        void componentPeerChanged() override { page.cancelCheck(); }
+        void componentVisibilityChanged() override { page.cancelCheck(); }
+        AgentPanelView& page;
     } watch_ { *this };
-   #endif
     std::unique_ptr<juce::FileChooser> chooser_;
 };
+
+using AgentPanel = AgentPanelView<WindowsAgentRuntime>;
 }

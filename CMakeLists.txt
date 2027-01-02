@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_CXX_STANDARD 17)
-project(ErraSynth VERSION 0.4.31)
+project(ErraSynth VERSION 0.4.32)
 
 if(NOT DEFINED ENV{JUCE_PATH})
     set(ENV{JUCE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../JUCE")
@@ -649,6 +649,7 @@ configure_file ("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ErraBuildStamp.h.in"
 set_property(SOURCE Source/ControlServer_Introspect.cpp Source/ControlServer_Diagnostics.cpp
     Source/ControlServer_Library.cpp Source/PluginProcessor.cpp
     Source/ui/ErraSynthEditor.cpp Source/ui/StartupCard.cpp Source/ui/UpdateCheck.cpp
+    tools/agent_panel_test.cpp
     APPEND PROPERTY OBJECT_DEPENDS "${ERRA_BUILD_STAMP_HEADER}")
 message (STATUS "ErraSynth build stamp: ${ERRA_GIT_COMMIT}${ERRA_GIT_DIRTY_NAME} at ${ERRA_BUILD_STAMP}")
 target_include_directories(ErraSynth PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -1591,7 +1592,7 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     # Localised MSVC can leave Ninja with zero detected includes. Rebuild
     # consumers of the editor layout together, including its allocating TU.
     file(GLOB ERRA_UI_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Source/ui/*.h")
-    set_property(SOURCE Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp tools/skin_save_probe.cpp
+    set_property(SOURCE Source/ui/ErraSynthEditor.cpp tools/agent_probe.cpp tools/agent_panel_test.cpp tools/skin_save_probe.cpp
         Source/PluginProcessor.cpp Source/ControlServer_Page.cpp Source/ControlServer_Skin.cpp
         APPEND PROPERTY OBJECT_DEPENDS
             ${ERRA_UI_HEADERS}
@@ -1665,6 +1666,12 @@ elseif(WIN32)
     message(WARNING "Vital source lacks plain-frame reuse. Use scripts/setup-vital.sh with a fresh VITAL_DST to enable it.")
 endif()
 erra_processor_probe(ErraAgentProbe tools/agent_probe.cpp)
+if(WIN32)
+    erra_processor_probe(ErraAgentPanelTest tools/agent_panel_test.cpp)
+    if(TARGET ErraSynthFX)
+        erra_processor_probe(ErraFxAgentPanelTest tools/agent_panel_test.cpp ErraSynthFX)
+    endif()
+endif()
 erra_processor_probe(ErraZoneOffsetsProbe tools/zone_offsets_probe.cpp)
 if(WIN32)
     erra_processor_probe(ErraPresetIndex tools/preset_index.cpp)
