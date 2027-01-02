@@ -263,7 +263,7 @@ def stage(work, cfg, products, formats, archs, version, revision):
     (out / 'README.txt').write_text(
         'ErraSynth ' + version + ' macOS / ' + ', '.join(archs) + '\n'
         '实验版，临时签名，未公证。遇到系统阻止请停止并保留安全设置。先用空白工程。\n'
-        '保留完整插件包。乐器内含 Python 脚本，需另有 Python 3.10+。FX 不重复附带。\n'
+        '保留完整插件包。乐器内含 Python Bridge 1.15.2，需另有 Python 3.10+。FX 不重复附带。\n'
         '不含音频转 MIDI、Windows 离线草稿或个人技能安装器。\n'
         'AU 仅检查元数据，未验证真实宿主或硬件。更新提示按本机架构打开官网，不会自动安装。\n'
         '可选的 1,616 项 Sessions 音色库需另行下载，已有完整库可直接沿用。https://errasynth.pages.dev/zh/#sessions\n'
@@ -273,7 +273,7 @@ def stage(work, cfg, products, formats, archs, version, revision):
         'Test in an empty project. Remove only the test copies to uninstall.\n'
         'Use the .app directly. VST3 and AU user locations are ~/Library/Audio/Plug-Ins/VST3/ '
         'and ~/Library/Audio/Plug-Ins/Components/. Do not overwrite existing installations.\n'
-        'The instrument includes a Python bridge. Use Python 3.10+ with -I -B and the absolute '
+        'The instrument includes Python Bridge 1.15.2. Use Python 3.10+ with -I -B and the absolute '
         'path to Contents/Resources/AgentBridge/tools/errasynth_mcp.py followed by --version. '
         'The panel checks /opt/homebrew/bin/python3, /usr/local/bin/python3, then /usr/bin/python3. '
         'Check that the chosen interpreter runs --version. An Apple command line tools stub may be unavailable. '
@@ -542,7 +542,7 @@ def execute(report):
             'ErraPresetAssetsProbe', 'ErraOfflineProbe', 'ErraFactoryProbe', 'ErraReliabilityTest', 'ErraAgentProbe',
             'ErraUpdateCheckProbe')
         feed = work / 'version-test.json'
-        feed.write_text(json.dumps(dict(version='0.4.31', platform='macos-' + platform.machine())), encoding='utf8')
+        feed.write_text(json.dumps(dict(version=m['version'], platform='macos-' + platform.machine())), encoding='utf8')
         updates = dict(env)
         updates.pop('ERRA_SYNTH_UPDATE_URL', None)
         run(build / 'ErraUpdateCheckProbe', feed.name, cwd=work, env=updates, timeout=60)

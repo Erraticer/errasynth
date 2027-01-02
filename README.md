@@ -1,3 +1,5 @@
+> **macOS 0.4.32 Beta 1 candidate · Apple Silicon and Intel** · [Build, verification and limitations / 构建与验证](docs/MACOS_BUILD.md). The older links below describe historical releases. See [current downloads](https://errasynth.pages.dev/#macos) for published versions.
+
 # ErraSynth
 
 ErraSynth by Erraticer is a free, open-source wavetable synthesizer built on

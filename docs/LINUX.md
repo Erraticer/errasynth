@@ -1,5 +1,5 @@
-> Historical release information for 0.4.30. For this macOS 0.4.31 experiment see [the included source guide](MACOS_BUILD.md).
-> 以下为 0.4.30 发布时的资料。本次 macOS 0.4.31 实验版见[配套构建说明](MACOS_BUILD.md)。
+> Historical release information for 0.4.30. For this macOS 0.4.32 experiment see [the included source guide](MACOS_BUILD.md).
+> 以下为 0.4.30 发布时的资料。本次 macOS 0.4.32 实验版见[配套构建说明](MACOS_BUILD.md)。
 
 # ErraSynth 0.4.30 · Ubuntu 24.04 x86_64 · Pilot 1
 

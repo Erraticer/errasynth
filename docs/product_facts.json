@@ -1,5 +1,5 @@
 {
-  "_comment": "Windows 版本与发布渠道核对于 2027-01-01。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。macOS 与 Linux 实验版按各自标签核对。",
+  "_comment": "Windows 版本与发布渠道核对于 2027-01-02。其余功能条目保留历史核对日期，正式版发布信息以 site/facts.json 为准。macOS 与 Linux 实验版按各自标签核对。",
   "_anchored_at": "2026-10-24",
   "_source_of_truth": {
     "counts": "scripts/_acceptance.py 里的期望值",
@@ -11,14 +11,14 @@
   "product": {
     "name": "ErraSynth",
     "vendor": "Erraticer",
-    "version": "0.4.30",
-    "development_version": "0.4.31",
+    "version": "0.4.32",
+    "development_version": "0.4.32",
     "one_line": "免费开源的波表合成器，基于 Vital 引擎，支持手动调音、内置 AI 对话和外部 Agent 控制。各平台功能范围见对应发行说明。",
     "category": "software synthesizer (VST3 / AU / standalone)",
     "price": "free",
     "licence": "GPLv3",
     "stage": "public",
-    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30"
+    "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.32"
   },
 
   "platforms": {
@@ -34,30 +34,30 @@
     },
     "macos": {
       "supported": "experimental",
-      "release_tag": "v0.4.30-macos-beta.1",
-      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1",
+      "release_tag": "v0.4.32-macos-beta.1",
+      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.32-macos-beta.1",
       "architectures": ["Apple Silicon", "Intel"],
       "arch": "arm64 / x86_64",
       "formats": ["Standalone", "VST3", "AU"],
       "vst2": false,
-      "status": "0.4.30 Beta 1 按架构分包。乐器与 FX 均有三种格式。临时本机签名，未使用 Developer ID 或 Apple 公证。外部控制采用乐器包脚本与本机 Python 3.10+。",
-      "previous_release": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1",
-      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1",
+      "status": "0.4.32 Beta 1 候选，按架构分包。乐器与 FX 均有三种格式。临时本机签名，未使用 Developer ID 或 Apple 公证。外部控制采用乐器包脚本与本机 Python 3.10+。",
+      "previous_release": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1",
+      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.32-macos-beta.1",
       "versions": "macOS 13.0+",
       "guide": "docs/MACOS_BUILD.md",
       "unverified": "真实 DAW、AU 注册、实体音频和 MIDI 设备。"
     },
     "linux": {
       "supported": "experimental",
-      "release_tag": "v0.4.30-linux-pilot.1",
-      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1",
-      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1",
+      "release_tag": "v0.4.31-linux-pilot.1",
+      "distribution": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1",
+      "source": "https://github.com/Erraticer/errasynth/tree/v0.4.31-linux-pilot.1",
       "guide": "docs/LINUX.md",
       "versions": "Ubuntu 24.04 x86_64",
       "arch": "x86_64",
       "formats": ["Standalone", "VST3"],
       "vst2": false,
-      "status": "0.4.30 Linux Pilot 1，独立乐器和 VST3 乐器。两种下载均带 Bridge 1.15.2，外部控制可用 Ubuntu 系统 Python 3.12。带库版含 1,616 个 Sessions 预设。已有完整库可仅下载程序。未签名，无安装器、FX 或转录。",
+      "status": "0.4.31 Linux Pilot 1，独立乐器和 VST3 乐器。两种下载均带 Bridge 1.15.2，外部控制可用 Ubuntu 系统 Python 3.12。带库版含 1,616 个 Sessions 预设。已有完整库可仅下载程序。未签名，无安装器、FX 或转录。",
       "verification": "测试范围以本版验收记录为准。Xvfb、ALSA 空设备和 JUCE 测试宿主不代表真实 DAW 或硬件。",
       "unverified": "真实 DAW、实体音频与 MIDI、桌面 X11、XWayland、原生 Wayland、JACK、直接 PipeWire 和其他发行版。",
       "previous_release": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1"
@@ -66,7 +66,7 @@
 
   "requirements": {
     "os": "Windows 10/11 x64 正式版，或 macOS 13+ Apple Silicon / Intel 实验版，或 Ubuntu 24.04 x86_64 Linux Pilot 1 实验版",
-    "host": "Windows 0.4.30 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
+    "host": "Windows 0.4.32 提供 VST3，Mac 实验版支持 VST3 和 AU。Linux 实验版仅提供 VST3 乐器插件，真实 DAW 待验证。各平台均有独立版。",
     "account": false,
     "internet": "手动演奏可离线。在线更新检查、远程模型及远程音频生成需要网络。",
     "ilok": false,
@@ -206,7 +206,7 @@
     "install_admin": "C:\\Program Files\\ErraSynth",
     "install_per_user": "%LOCALAPPDATA%\\Programs\\ErraSynth",
     "vst3": "公共 VST3 目录下的 ErraSynth.vst3（bundle，插件在自己旁边找 Modules\\）",
-    "vst2": "旧版目录由用户指定。Windows 0.4.30 不分发 VST2。",
+    "vst2": "旧版目录由用户指定。Windows 0.4.32 不分发 VST2。",
     "third_party_libs": {
       "serum1": "文档\\Xfer\\Serum Presets",
       "serum2": "Serum 2 自己的库（S2 Tables 子目录）",

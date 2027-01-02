@@ -30,7 +30,7 @@ def inventory(folder, mac):
 
 
 def unpack(work, mac, arch, lock):
-    stem = mac.package_name("0.4.31", [arch])
+    stem = mac.package_name("0.4.32", [arch])
     archive = work / (stem + ".zip")
     before = mac.sha(archive)
     origin = work / stem
@@ -48,6 +48,10 @@ def unpack(work, mac, arch, lock):
     extracted = folder / stem
     need(inventory(extracted, mac) == contents, "Extracted files changed")
     version = (extracted / "VERSION.txt").read_text(encoding="utf8")
+    need(version.startswith("ErraSynth 0.4.32 macOS experimental preview / 实验版\n") and
+         "Base: 999d48beaf11354d5b67d21aeb8072294ba9ea2a\n" in version and
+         "Product tree: 7729dbc069c7abc317f866f310c0e863ea7c3a3e\n" in version and
+         "Ad hoc signed, not notarized." in version, "Wrong release or signing notice")
     need("Manifest SHA256: " + lock in version and "Architecture: " + arch in version and
          "Build commit: " + os.environ.get("ERRA_VERIFIED_MAC_COMMIT", "local source kit") in version and
          "experimental preview" in version, "Wrong package provenance")
@@ -88,7 +92,7 @@ def source(kit, dest, lock):
 
 def collect(kit, work, dest, arch, lock, mac, tested):
     dest.mkdir()
-    stem = mac.package_name("0.4.31", [arch])
+    stem = mac.package_name("0.4.32", [arch])
     candidate = stem + "-experiment"
     binary = dest / (candidate + ".zip")
     shutil.copyfile(work / (stem + ".zip"), binary)

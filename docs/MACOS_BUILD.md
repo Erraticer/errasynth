@@ -1,4 +1,6 @@
-# ErraSynth 0.4.31 macOS experimental build
+# ErraSynth 0.4.32 macOS Beta 1 (experimental)
+
+Public product baseline: `999d48beaf11354d5b67d21aeb8072294ba9ea2a`. The Mac build revision is recorded separately in VERSION.txt. The included instrument Bridge is 1.15.2.
 
 Use a fresh tree. The minimum target is macOS 13.0. Use a native shell and Python 3.10 or later, Git, Xcode command line tools, CMake and Ninja. The app does not include a Python interpreter. Do not install anything or use production DAW sessions for the automated test.
 
@@ -18,13 +20,13 @@ The zip includes licences/ for the project, JUCE, Vital, zstd, fonts and Wasmtim
 
 Download the architecture-specific binary ZIP, matching -source.tar.gz and checksum table. The separately shared upstream Wasmtime source is common to both architectures. Verify its digest above independently. In a fresh directory on the matching native Mac, run:
 
-    grep -F "  ErraSynth-0.4.31-macOS-$(uname -m)-experiment-source.tar.gz" SHA256SUMS | shasum -a 256 -c -
-    tar -xzf ErraSynth-0.4.31-macOS-$(uname -m)-experiment-source.tar.gz
+    grep -F "  ErraSynth-0.4.32-macOS-$(uname -m)-experiment-source.tar.gz" SHA256SUMS | shasum -a 256 -c -
+    tar -xzf ErraSynth-0.4.32-macOS-$(uname -m)-experiment-source.tar.gz
     cd ErraSynth-source
     python3 --version
     bash build-macos.sh --verify
     bash build-macos.sh --jobs 2 --fx --all-formats --probes --fetch
 
-The supplied source tree is self-contained except for the pinned static C API archive. The separate upstream source is for source availability. Do not put the large vendored source archive into deps. Each local build writes a separate runs/mac-*/ErraSynth-0.4.31-macOS-<arch>.zip. The CI-only VST3 host is available at the build commit in VERSION.txt. Rebuilds can differ in timestamps, ad hoc seals and local provenance.
+The supplied source tree is self-contained except for the pinned static C API archive. The separate upstream source is for source availability. Do not put the large vendored source archive into deps. Each local build writes a separate runs/mac-*/ErraSynth-0.4.32-macOS-<arch>.zip. The CI-only VST3 host is available at the build commit in VERSION.txt. Rebuilds can differ in timestamps, ad hoc seals and local provenance.
 
 The external panel checks for a Python file in Homebrew ARM, /usr/local/bin and /usr/bin order. This is a path check only. An Apple developer tools stub may exist without a working interpreter. Verify the chosen interpreter with --version, then run the packaged script with -I -B -X utf8 and --version. Use an explicit working Python 3.10+ executable in the MCP client if needed. Keep the full bundle intact. Choose COPY PROMPT in AI → External Agent. Ask a trusted assistant on the same computer and account to confirm the instance ID, type and version first. COPY MCP CONFIG is optional. For FX, configure the instrument Bridge and then copy the prompt from the target FX. Refresh the prompt after reopening. Never paste instance listings or local paths into a public report.

@@ -1,14 +1,14 @@
-name: macOS 0.4.31 native Beta 1
+name: macOS 0.4.32 native Beta 1
 "on":
   push:
-    branches: [ci/macos-0431-release]
+    branches: [ci/macos-0432-release]
 permissions: {}
 jobs:
   native:
     if: >-
       github.repository == 'Erraticer/errasynth' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/ci/macos-0431-release' &&
+      github.ref == 'refs/heads/ci/macos-0432-release' &&
       github.event.forced == false && github.event.deleted == false
     strategy:
       fail-fast: false
@@ -48,10 +48,10 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 tools/piano_roll_timeline_test.cpp -o "$RUNNER_TEMP/roll-test"
           "$RUNNER_TEMP/roll-test"
-          grep -Fxq 'project(ErraSynth VERSION 0.4.31)' CMakeLists.txt
+          grep -Fxq 'project(ErraSynth VERSION 0.4.32)' CMakeLists.txt
           python3 -I -B -u scripts/mac_intel_ci.py --native --arch "$EXPECTED_ARCH" --output "$RUNNER_TEMP/export-$EXPECTED_ARCH"
           cd "$RUNNER_TEMP/export-$EXPECTED_ARCH"
-          stem="ErraSynth-0.4.31-macOS-$EXPECTED_ARCH-experiment"
+          stem="ErraSynth-0.4.32-macOS-$EXPECTED_ARCH-experiment"
           for file in "$stem.zip" "$stem-source.tar.gz" SHA256SUMS; do
             test -f "$file" && test ! -L "$file" || exit 1
           done
@@ -61,10 +61,10 @@ jobs:
         if: success() && contains(github.event.head_commit.message, '[macos-artifacts]')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment
+          name: ErraSynth-0.4.32-macOS-${{ matrix.arch }}-experiment
           path: |
-            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment.zip
-            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.31-macOS-${{ matrix.arch }}-experiment-source.tar.gz
+            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.32-macOS-${{ matrix.arch }}-experiment.zip
+            ${{ runner.temp }}/export-${{ matrix.arch }}/ErraSynth-0.4.32-macOS-${{ matrix.arch }}-experiment-source.tar.gz
             ${{ runner.temp }}/export-${{ matrix.arch }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
