@@ -3106,7 +3106,7 @@ namespace osui
         juce::Component* const owned[] = { &aiAudition_, &aiDeepThink_, &redact_, &importTrace_,
                                            &instanceCards_, &close_, &agentButton_, &openLogs_, &saveDiag_,
                                            &bundleGo_, &bundleBack_,
-                                           &startupCard_, &factsChinese_, &checkUpdates_ };
+                                           &startupCard_, &factsChinese_, &checkUpdates_, &versionPath_ };
         for (auto* c : owned)
             c->setLookAndFeel (nullptr);
     }
@@ -3600,17 +3600,15 @@ namespace osui
         factsChinese_.onClick = [this]
         {
             osui::UiSettings::get().setFactLanguage (factsChinese_.getToggleState() ? "zh" : "en");
+            refreshVersionButton();
         };
         addAndMakeVisible (factsChinese_);
 
-        //  The version is painted rather than a Label: one line that never changes
-        //  while the window is open, and a Label would be a component carrying a
-        //  colour that has to be re-recorded on every skin change for no behaviour
-        //  at all.
-        //
-        //  The button is the opposite - it is the one control on this card that
-        //  leaves the machine - so it is a real button, and it reports its own
-        //  state by changing its own label, the same trick the import badge uses.
+        versionPath_.setLookAndFeel (&controls_);
+        versionPath_.onClick = [this] { showLoadedCopy(); };
+        refreshVersionButton();
+        addAndMakeVisible (versionPath_);
+
         checkUpdates_.setLookAndFeel (&controls_);
         ostheme::skinColour (checkUpdates_, juce::TextButton::textColourOffId, osui::kBodyText, 0.75f);
         checkUpdates_.onClick = [this]
@@ -3835,7 +3833,7 @@ namespace osui
         //  accent label say "this is the action"; a plain face and a body-coloured
         //  label say "this is the way out".
         for (auto* b : { &close_, &agentButton_, &openLogs_, &saveDiag_, &bundleGo_, &bundleBack_,
-                         &checkUpdates_ })
+                         &checkUpdates_, &versionPath_ })
         {
             const bool primary = (bool) b->getProperties().getWithDefault ("primary", false);
             const auto face = barButtonFace();
@@ -3917,6 +3915,46 @@ namespace osui
         ostheme::skinColour (checkUpdates_, juce::TextButton::textColourOffId, colour,
                              primary ? 1.0f : 0.75f);
         checkUpdates_.repaint();
+    }
+
+    void SettingsOverlay::refreshVersionButton()
+    {
+        const bool zh = factsChinese_.getToggleState();
+        versionPath_.setButtonText (StartupCard::versionLine()
+                                    + (zh ? juce::String::fromUTF8 ("   路径") : "   PATH"));
+        versionPath_.setTooltip (zh ? juce::String::fromUTF8 ("查看正在使用的文件和升级步骤。路径可能含用户名。")
+                                   : "View the loaded file and upgrade steps. The path may include your user name.");
+    }
+
+    void SettingsOverlay::showLoadedCopy()
+    {
+        const bool zh = factsChinese_.getToggleState();
+        const auto path = update::loadedBinaryPath();
+        auto text = zh ? juce::String::fromUTF8 ("正在使用的文件") : juce::String ("Loaded file");
+        text << "   " << StartupCard::versionLine() << "\n";
+        if (path.isNotEmpty())
+            text << path;
+        else
+            text << (zh ? juce::String::fromUTF8 ("路径不可用。请核对宿主中的插件位置或独立程序的启动路径。")
+                        : "Path unavailable. Check the host's plug-in list or the app's launch path.");
+        text << "\n\n" << update::upgradeAdvice (update::currentChannel(), zh);
+
+        // Keep the path inside this editor. No clipboard writes or host windows.
+        auto info = std::make_unique<juce::TextEditor>();
+        info->setMultiLine (true, true);
+        info->setReadOnly (true);
+        info->setEscapeAndReturnKeysConsumed (false);
+        info->setBorder (juce::BorderSize<int> (10));
+        info->setFont (osui::labelFont (16.0f));
+        info->setLineSpacing (1.12f);
+        info->setColour (juce::TextEditor::backgroundColourId, osui::kFieldBg);
+        info->setColour (juce::TextEditor::textColourId, osui::kBodyText);
+        info->setSize (juce::jmin (550, card_.getWidth() - 50), juce::jmin (340, card_.getHeight() - 90));
+        info->setText (text, false);
+        info->setSize (info->getWidth(), juce::jmin (info->getHeight(), info->getTextHeight() + 32));
+        info->setCaretPosition (0);
+        juce::CallOutBox::launchAsynchronously (std::move (info), versionPath_.getBounds(), this)
+            .setDismissalMouseClicksAreAlwaysConsumed (true);
     }
 
     void SettingsOverlay::checkForUpdates()
@@ -4172,19 +4210,6 @@ namespace osui
         //  lands first. The strip says it, in the order it happens, and it says
         //  it by being clickable. EXPRESSION keeps a line because it is a view
         //  that has a consequence and no switch of its own.
-        //  Which build this is, right aligned against the header's controls - the
-        //  place an app's about line lives, and the place the eye already goes
-        //  before filing a report. The same string the startup card prints, from
-        //  the same function: two surfaces saying which build they are in two
-        //  spellings is how a bug report names a build that does not exist.
-        if (! bundleMode_)
-        {
-            g.setFont (osui::labelFont (osui::metrics::kFontCaption));
-            g.setColour (osui::kOffText);
-            g.drawText (osui::StartupCard::versionLine(), versionArea_,
-                        juce::Justification::centredRight, false);
-        }
-
         if (bundleMode_)
         {
             g.setFont (osui::labelFont (10.5f));
@@ -4213,7 +4238,7 @@ namespace osui
                               .withSizeKeepingCentre (72, 20));
 
         //  Read right to left - the way out, the one action that leaves the
-        //  machine, the habit - and the build identity painted in what is left
+        //  machine, the habit - and the build identity in what is left
         //  between the title and the switch.
         checkUpdates_.setBounds (header_.withWidth (150)
                                      .withX (header_.getRight() - 72 - 8 - 150)
@@ -4225,8 +4250,10 @@ namespace osui
                                      .withX (header_.getRight() - 72 - 8 - 150 - 20 - 138 - 12 - 136)
                                      .withSizeKeepingCentre (136, 22));
 
-        versionArea_ = header_.withTrimmedLeft (Layout::gutter + 14)
-                              .withTrimmedRight (72 + 8 + 150 + 20 + 138 + 12 + 136 + 18);
+        auto versionArea = header_.withTrimmedLeft (Layout::gutter + 14)
+                                  .withTrimmedRight (72 + 8 + 150 + 20 + 138 + 12 + 136 + 18);
+        auto button = versionArea.removeFromRight (212);
+        versionPath_.setBounds (button.withSizeKeepingCentre (button.getWidth(), 20));
 
         // The preview owns what is left of the card while it is up. One layout
         // with an early return, rather than two sets of bounds that would have
@@ -4535,7 +4562,7 @@ namespace osui
                          (juce::Component*) &logDir_,      (juce::Component*) &diagState_,
                          (juce::Component*) &controlPort_, (juce::Component*) &controlPortNote_,
                          (juce::Component*) &agentButton_, (juce::Component*) &openLogs_, (juce::Component*) &saveDiag_,
-                         (juce::Component*) &startupCard_, (juce::Component*) &checkUpdates_,
+                         (juce::Component*) &startupCard_, (juce::Component*) &checkUpdates_, (juce::Component*) &versionPath_,
                          (juce::Component*) &setupTabs_ })
             c->setVisible (! on);
 

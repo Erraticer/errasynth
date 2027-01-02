@@ -35,6 +35,33 @@ int main (int argc, char** argv)
             || ! t.command().endsWith ("--session 9768 " + t.id)
             || ! t.command().startsWith ("XDG_CONFIG_HOME='/tmp/A B' ")
             || ! t.prompt (true).contains (t.id) || ! t.prompt (false).contains ("port:9768")) return 101;
+       #if JUCE_LINUX
+        using osui::agentcheck::Stage;
+        if (t.stage() != Stage::posixReady) return 109;
+        auto changed = t;
+        changed.revision = "another file set";
+        if (changed.same (t)) return 110;
+        changed = t;
+        changed.id = "ffffffffffffffffffffffffffffffff";
+        if (changed.same (t)) return 111;
+        changed = t;
+        changed.interpreter.clear();
+        if (changed.stage() != Stage::posixPython || changed.config().isNotEmpty()) return 112;
+        changed.script.clear();
+        if (changed.stage() != Stage::posixBridge) return 113;
+        for (bool zh : { false, true })
+        {
+            const auto prompt = t.prompt (zh);
+            if (! prompt.contains (t.command() + " get_status") || ! prompt.contains ("pluginKind = instrument")
+                || ! prompt.contains ("version = " ERRA_VERSION) || ! prompt.contains ("editTarget")) return 114;
+            const auto summary = osui::agentcheck::summary (t.stage(), zh);
+            if (juce::StringArray::fromLines (summary).size() != 5 || ! summary.contains ("Linux")
+                || ! summary.contains (ERRA_VERSION) || ! summary.contains (osui::agentcheck::status (t.stage(), zh))
+                || summary.contains (t.id) || summary.contains ("9768") || summary.contains (t.script)
+                || summary.contains (t.interpreter) || summary.contains (t.xdg)) return 115;
+        }
+        std::puts ("PASS Linux Agent prompt identity, stale target and private summary");
+       #endif
         const auto obj = juce::JSON::parse (t.config()).getProperty ("mcpServers", {}).getProperty ("errasynth", {});
         const auto args = obj.getProperty ("args", {});
         const auto env = obj.getProperty ("env", {});

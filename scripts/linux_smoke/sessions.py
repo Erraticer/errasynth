@@ -169,6 +169,12 @@ def exercise(root, smoke):
                                 and hello["version"] == smoke.VERSION and hello["patch"]["pluginKind"] == "instrument"
                                 and not hello["patch"].get("unavailable")
                                 and len(hello["patch"]["oscillators"]) == 3, "partial_session")
+                        # Same read-only suffix the POSIX panel now puts in COPY PROMPT.
+                        status = cli(*t, "get_status")
+                        require(status["ok"] is True and status["target"] == "port:" + t[1]
+                                and status["instanceId"] == t[-1] and status["version"] == smoke.VERSION
+                                and status["pluginKind"] == "instrument" and not status.get("unavailable"),
+                                "prompt_status_mismatch")
                         catalog = cli(*t, "modules", data={"action": "list"})
                         require(set(catalog["available"]) == {"factory:" + s for s in
                                 ("color_machine", "duck_shape", "glitch_crush", "lofi_tape", "Tidefold", "tide_teeth")},

@@ -65,7 +65,7 @@ clang++ -std=c++17 -DNDEBUG -I "$deps/JUCE/modules/juce_audio_processors/format_
         python3 -I -B portable.py "$run/deliver" "${hidden[@]}"
 )
 cmake --build "$deps/build" --target ErraLinuxIndex ErraLiveDemoTest ErraAgentProbe ErraUpdateCheckProbe
-printf '%s\n' '{"platform":"linux-x86_64","version":"0.4.31"}' > "$run/linux.json"
+printf '%s\n' '{"platform":"linux-x86_64","version":"0.4.32"}' > "$run/linux.json"
 timeout -k 5s 40s xvfb-run -a "$deps/build/ErraUpdateCheckProbe" "$run/linux.json"
 timeout -k 5s 40s xvfb-run -a "$deps/build/ErraAgentProbe" --posix-agent
 timeout -k 10s 600s xvfb-run -a python3 -I -B "$tests/regression.py" "$deps/build" "$run"

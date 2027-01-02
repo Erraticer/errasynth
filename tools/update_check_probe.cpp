@@ -47,7 +47,33 @@ int main (int argc, char** argv)
         reject (payload);
 
     const auto winPage = releasePageUrl (Channel::windows);
+   #if ERRA_FX_ONLY
+    check (winPage == "https://errasynth.pages.dev/#windows-fx", "FX download tab");
+   #else
     check (winPage == "https://errasynth.pages.dev/#windows", "Windows download tab");
+   #endif
+    const auto path = loadedBinaryPath();
+   #if JUCE_WINDOWS
+    check (path.endsWithIgnoreCase (".exe"), "probe resolves its own executable");
+   #endif
+    check (path.isEmpty() || juce::File::isAbsolutePath (path), "no guessed relative path");
+    for (const auto zh : { false, true })
+    {
+        auto win = upgradeAdvice (Channel::windows, zh);
+        check (win.contains ("ZIP") && win.contains ("VST3") && win.contains ("Bridge")
+               && win.contains (".vst3") && win.contains ("Contents")
+               && win.contains (juce::String::fromUTF8 (zh ? "原安装范围" : "original user scope"))
+               && win.contains (juce::String::fromUTF8 (zh ? "新的空目录" : "new empty folder")),
+               "setup and ZIP have different upgrade paths");
+        auto arm = upgradeAdvice (Channel::macArm, zh);
+        auto intel = upgradeAdvice (Channel::macIntel, zh);
+        auto linuxGuide = upgradeAdvice (Channel::linuxX64, zh);
+        check (arm.contains ("arm64") && ! arm.contains ("Intel") && arm.contains ("AU")
+               && intel.contains ("x86_64") && ! intel.contains ("arm64") && intel.contains ("AU")
+               && linuxGuide.contains ("Linux x86_64") && ! linuxGuide.contains ("AU")
+               && linuxGuide.contains (".vst3") && linuxGuide.contains ("Contents")
+               && upgradeAdvice (Channel::unsupported, zh).isEmpty(), "channel-specific upgrade hints");
+    }
     auto r = windows (R"({"version":"  V0.4.24  ","url":"site"})", "0.4.9");
     check (r.state == State::newer && r.version == "0.4.24" && r.url == winPage, "site");
     r = windows (R"({"tag_name":"v0.4.24","draft":false,"prerelease":false,"url":"api","html_url":"page"})", "0.4.23");

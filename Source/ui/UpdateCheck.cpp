@@ -3,6 +3,15 @@
 #include <juce_events/juce_events.h>
 #include <limits>
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#elif JUCE_MAC || JUCE_LINUX
+ #include <dlfcn.h>
+#endif
+
 namespace osui
 {
 namespace update
@@ -289,6 +298,75 @@ juce::String releasePageUrl (Channel c, bool chinese)
     if (c == Channel::windows) product += "-fx";
    #endif
     return juce::String ("https://errasynth.pages.dev/") + (chinese ? "zh/#" : "#") + product;
+}
+
+juce::String loadedBinaryPath()
+{
+    // A host can load several copies of this build. Use an address local to
+    // this image. Do not guess a directory from a registry entry or the cwd.
+    static int anchor;
+    juce::String path;
+   #if JUCE_WINDOWS
+    HMODULE module = nullptr;
+    if (! ::GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                  | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                 reinterpret_cast<LPCWSTR> (&anchor), &module) || module == nullptr)
+        return {};
+    constexpr DWORD capacity = 32768;
+    juce::HeapBlock<wchar_t> buffer (capacity);
+    const auto n = ::GetModuleFileNameW (module, buffer.getData(), capacity);
+    if (n == 0 || n >= capacity) return {};
+    path = juce::String (buffer.getData(), n);
+   #elif JUCE_MAC || JUCE_LINUX
+    Dl_info info {};
+    if (! ::dladdr (&anchor, &info) || info.dli_fname == nullptr || info.dli_fname[0] != '/') return {};
+    if (! juce::CharPointer_UTF8::isValidString (info.dli_fname, std::numeric_limits<int>::max())) return {};
+    path = juce::String::fromUTF8 (info.dli_fname);
+   #endif
+    return juce::File::isAbsolutePath (path) && ! path.containsAnyOf ("\r\n\t")
+             ? path : juce::String();
+}
+
+juce::String upgradeAdvice (Channel channel, bool chinese)
+{
+    auto text = [chinese] (const char* en, const char* zh)
+    {
+        return juce::String::fromUTF8 (chinese ? zh : en);
+    };
+    auto note = text ("Back up projects, presets and settings. Quit the host, app and Bridge.\n\n",
+                      "先备份工程、预设和设置，退出宿主、独立程序和 Bridge。\n\n");
+    switch (channel)
+    {
+        case Channel::windows:
+            note += text ("For Setup, choose the original user scope and folder. No uninstall needed.\n"
+                          "For ZIP, extract everything to a new empty folder. Copies may share presets.\n"
+                          "For manual VST3 updates, copy the entire .vst3 folder including Contents. Scan only one copy.\n",
+                          "安装版沿用原安装范围和目录，无需先卸载。\n"
+                          "ZIP 版完整解压到新的空目录。不同副本可能共用预设库。\n"
+                          "手动更新 VST3 时，复制包含 Contents 的整个 .vst3 文件夹，让宿主只扫描一份。\n");
+            break;
+        case Channel::macArm:
+        case Channel::macIntel:
+            note += text ("Replace the entire app, VST3 or AU bundle for ", "请整体替换对应的 app、VST3 或 AU 包，使用 ")
+                  + (channel == Channel::macArm ? "Apple Silicon (arm64)" : "Intel (x86_64)")
+                  + text (".\n", " 版。\n");
+            break;
+        case Channel::linuxX64:
+            note += text ("Unpack Linux x86_64 into a new empty folder. For VST3, copy the entire .vst3 folder including Contents.\n",
+                          "Linux x86_64 版解压到新的空目录。手动更新 VST3 时，复制包含 Contents 的整个 .vst3 文件夹。\n");
+            break;
+        default: return {};
+    }
+    note += text ("\nAfter rescanning, verify the version and path here.\n",
+                  "\n重新扫描后，在这里核对版本和路径。\n");
+   #if ERRA_FX_ONLY
+    note += text ("FX uses the instrument's Bridge. Check its path and copy a fresh prompt from the target FX instance.",
+                  "FX 使用乐器版的 Bridge。核对其路径，再从目标 FX 实例复制新提示。");
+   #else
+    note += text ("For external agents, check the Bridge path and copy a fresh prompt from the target instance.",
+                  "如需外接助手，核对 Bridge 路径，再从目标实例复制新提示。");
+   #endif
+    return note;
 }
 
 bool isNewerVersion (const juce::String& candidate, const juce::String& current)

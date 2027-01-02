@@ -1,13 +1,13 @@
 # ErraSynth Linux 实验版
 
-0.4.31 轻包面向 Ubuntu 24.04 x86_64。源码提交为 `@REV@`。包含独立乐器和 VST3 乐器、六个模块、四套内置主题及随附的 Python Bridge。轻包不带 Sessions 音色库。已有完整 1,616 项库的用户可直接沿用，若需要音色库，可选带库包或从[官网](https://errasynth.pages.dev/zh/#sessions)单独下载。请先备份，勿覆盖同名自制内容。无 FX、VST2、转录模型、离线草稿进程和安装器。Linux 更新检查使用系统 libcurl.so.4 的 HTTPS 能力和 CA 证书，只引导到[本平台页面](https://errasynth.pages.dev/zh/#linux-x86_64)。请用独立测试账户和新工程，避免替换已有插件。
+0.4.32 轻包面向 Ubuntu 24.04 x86_64。源码提交为 `@REV@`。包含独立乐器和 VST3 乐器、六个模块、四套内置主题及随附的 Python Bridge。轻包不带 Sessions 音色库。已有完整 1,616 项库的用户可直接沿用，若需要音色库，可选带库包或从[官网](https://errasynth.pages.dev/zh/#sessions)单独下载。请先备份，勿覆盖同名自制内容。无 FX、VST2、转录模型、离线草稿进程和安装器。Linux 更新检查使用系统 libcurl.so.4 的 HTTPS 能力和 CA 证书，只引导到[本平台页面](https://errasynth.pages.dev/zh/#linux-x86_64)。请用独立测试账户和新工程，避免替换已有插件。
 
 ## 从源码构建
 
 在新目录中打开 Bash。按 [英文构建说明](LINUX_FIRST.md) 安装构建依赖。编译、试运行和安装插件均使用普通账户。
 
 ```bash
-git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0431-release \
+git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0432-release \
   https://github.com/Erraticer/errasynth.git erra-linux
 cd erra-linux
 git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'
@@ -36,3 +36,5 @@ bash scripts/linux_smoke/pilot.sh "$work"
 在目标实例打开 AI → External Agent，确认解释器和脚本，用 COPY PROMPT 交给同机同账户的助手先只读核对实例 ID、类型和版本。可选 COPY MCP CONFIG。实例重开后重新复制，目录移动后更新客户端配置。独立版打开后，也可在解压目录执行 python3 -I -B Standalone/AgentBridge/tools/errasynth_mcp.py --discover 核对目标。请使用该实例返回的 sessionArgs。重开后重新确认，勿复用旧编号。VST3 脚本位于 Contents/Resources/AgentBridge。正常演奏无需运行脚本。
 
 CI 临时工件有三份归档和内部校验表。轻包对应的公开清单 SHA256SUMS 列四项，分别为轻包程序、工程源码、已打补丁的依赖源码和 Wasmtime 49.0.1 完整上游源码。带库包使用单独的 SHA256SUMS-With-Sessions.txt。上游源码与重建说明见程序包内的 licences/supplement/WASMTIME-SOURCE.md。
+
+打开设置，点击版本和路径按钮，确认正在使用的文件。若未显示路径，请核对宿主插件列表或独立程序启动路径。找到 Python 路径和 Bridge 文件只代表文件检查通过。求助时可用「复制排查摘要」，粘贴后先确认只有五行摘要，勿分享私密提示、配置或个人路径。

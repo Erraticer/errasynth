@@ -2,17 +2,23 @@
 
 在目标实例打开 **AI → External Agent**。使用能运行本机命令的桌面助手时，无需先配置 MCP。
 
-- **Windows 乐器**　从 0.4.30 起，点击「检查并复制 / CHECK & COPY」，等本机核验通过，再粘给 Codex。检查期间请停留在面板中，保留当前剪贴板内容。若检查取消，请回到目标实例重试。使用 0.4.29 或 Windows FX 时，先点 TEST CONNECTION，再点 COPY PROMPT。也可以在自己电脑上的 PowerShell 中，只运行该插件刚生成的 `&` 开头的整条命令。
+- **Windows 乐器**　从 0.4.31 起，点击「检查并复制 / CHECK & COPY」，等本机核验通过，再粘给 Codex。检查期间请停留在面板中，保留当前剪贴板内容。若检查取消，请回到目标实例重试。使用 0.4.29 或 Windows FX 时，先点 TEST CONNECTION，再点 COPY PROMPT。也可以在自己电脑上的 PowerShell 中，只运行该插件刚生成的 `&` 开头的整条命令。
 - **macOS 0.4.31 实验版**　Apple Silicon 和 Intel 各有独立压缩包。乐器的 .app、VST3 和 AU 内均附带 `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`。请保留完整包。FX 可使用乐器附带的脚本。早期 0.4.15 Beta 1 的成品没有这个脚本。
-- **Linux 0.4.31 实验版**　独立乐器脚本在解压目录下的 `Standalone/AgentBridge/tools/errasynth_mcp.py`，VST3 乐器在包内的 `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`。保留完整目录。旧 0.4.23 Pilot 1 也附带了当时版本的脚本。
+- **Linux 0.4.32 实验版**　独立乐器脚本在解压目录下的 `Standalone/AgentBridge/tools/errasynth_mcp.py`，VST3 乐器在包内的 `Contents/Resources/AgentBridge/tools/errasynth_mcp.py`。保留完整目录。旧 0.4.23 Pilot 1 也附带了当时版本的脚本。
+
+**Linux 0.4.32 的连接状态**　面板仅检查本机监听、Python 路径和 Bridge 文件。请让助手执行只读检查，核对目标、实例 ID、类型和版本。求助时只分享「复制排查摘要」中的五行，先检查实际粘贴内容。
 
 **macOS 和 Linux 的两种入口**　请先确认同机有可用的 Python 3.10 或更高版本。正常演奏不用 Python。在 AI → External Agent 核对解释器和脚本，使用 COPY PROMPT 交给能运行本机命令的助手，或把 COPY MCP CONFIG 的内容合并到本地 MCP 客户端，重新连接。如果客户端的运行环境不同，请把解释器改为该环境里可用的 Python 绝对路径，保留 `-I -B -X utf8` 和单独的脚本路径参数。更换目录后重新复制配置。插件不会替你注册或启动客户端。Python 版没有 Windows Skill 注册和离线 Draft 助手。
 
 **macOS FX 或按钮不可用时**　FX 包内没有第二份脚本。先在同版本的乐器上复制并配置 MCP，再回到目标 FX 点 COPY PROMPT。若面板没有找到可运行的解释器和完整脚本，COPY MCP CONFIG 会变灰，COPY PROMPT 只提供已有 MCP 连接的核验提示。检查乐器包和解释器后重新打开面板。请勿把乐器的实例提示当成 FX 的目标。
 
-本机核验只确认当前端口和实例 ID，不能证明外部客户端已经连上。先请助手只读报告实例、类型和版本，核对后再改音色。重开实例后重新复制，切勿使用别人的端口或旧会话。
+本机核验只确认当前端口和实例 ID，不能证明外部客户端已经连上。先请同一台电脑、同一账户下的助手只读核对端口和实例 ID，并报告类型和版本，核对后再改音色。重开实例后重新复制，切勿使用别人的端口或旧会话。
 
-从 Windows 0.4.29 乐器安装器起，仅选 VST3 也会随包安装并更新 Agent Bridge。独立程序和个人 Skill 注册仍可选。FX 安装器不单独提供 Bridge。插件和 Bridge 可以装在不同盘。
+**Windows 面板出现三项状态时**　「本机控制已监听」表示插件正在等待本机请求。「本机已核验此实例」表示本机 Bridge 已核对目标。面板看不到助手的实际连接结果，「外部助手待确认」会保留。请在助手端核对只读结果。
+
+如果助手仍找不到目标，回到原插件点 TEST CONNECTION。可点「复制排查摘要」手动分享产品、平台、版本、错误阶段和下一步，共五项。核验通过后的「找不到实例？复制排查摘要」会在摘要中注明你报告助手找不到实例。检查期间点摘要会取消本次检查和待复制的提示。若复制失败，先手动复制框中的五项，再粘贴。请勿公开私密提示、MCP 配置或包含这些内容的截图。
+
+从 Windows 0.4.31 乐器安装器起，仅选 VST3 也会随包安装并更新 Agent Bridge。独立程序和个人 Skill 注册仍可选。FX 安装器不单独提供 Bridge。插件和 Bridge 可以装在不同盘。
 
 升级后先保存工程并重启宿主。用目标插件刚复制的路径，保留引号，把 `--session` 及后面的参数换成 `--version`，查看实际运行的 Bridge 版本。旧聊天、旧 Skill 或 MCP 客户端可能仍指向其他目录。只有使用 MCP 且路径已经变化时才需要更新相应配置并重启连接。请勿发送完整命令、配置或个人路径。
 
@@ -102,15 +108,15 @@ MCP 写操作需要额外传 `instance="port:端口"` 和刚查到的 `instanceI
 
 已有当前实例的提示时，直接使用其中的 `--session` 命令。否则，MCP 先用 `list_instances()`，命令行可用 `--discover` 列出本机实例。Windows 用已安装的 Bridge 程序，Python 版用同一解释器、启动参数和脚本路径。这些检查均只读。Bridge 1.8 起按返回的 state 选择下一步。
 
-单个可验证实例可以直接编辑。多开时核对版本、类型、端口和预设，不能按启动顺序猜目标。支持 `editTarget` 的 MCP 用所选项的 `target` 读取，每次修改将同一项的 `editTarget` 原样传给 `instance`。模块操作仍需 `instanceId`。Bridge 命令行复用 `sessionArgs`，源码命令行用 `--port 端口 --instance-id 实例ID`。唯一 PID 仍按当前实例解析，跨调用时建议使用端口和 ID。
+请先确认用户指定的目标和编辑需求。已有窗口提示时，先只读核对原端口和实例 ID。即使只剩一个实例，也不能用它替代原目标。多开时核对版本、类型、端口和预设，不能按启动顺序猜目标。支持 `editTarget` 的 MCP 用所选项的 `target` 读取，每次修改将同一项的 `editTarget` 原样传给 `instance`。模块操作仍需 `instanceId`。Bridge 命令行复用 `sessionArgs`，源码命令行用 `--port 端口 --instance-id 实例ID`。唯一 PID 仍按当前实例解析，跨调用时建议使用端口和 ID。
 
 **旧脚本迁移**　枚举和只读查询仍可只给端口或索引。修改时只要指定了 `--port`、`--index` 或环境变量 `ERRA_SYNTH_PORT`，即使只开一个窗口也要带 `--instance-id 实例ID`。遇到选择提示，先核实目标窗口和音色，再复制对应的 `cliArgs`。MCP 重连后也要给出完整的 `editTarget`。已有 Bridge 的 `--session 端口 实例ID` 调用保持不变。端口被复用时不要自动重放修改。
 
-遇到 `AMBIGUOUS_INSTANCE`、`STALE_INSTANCE` 或换窗口时先停写，重新列出并确认目标，勿自动重试。旧合成器没有 ID 时只读。旧 Bridge 没有 `editTarget` 时优先从目标窗口复制新的 COPY PROMPT。
+遇到 `AMBIGUOUS_INSTANCE`、`STALE_INSTANCE` 或换窗口时先停写，并从目标窗口重新取得提示，勿自动重试。使用 MCP 写入前，在 `list_instances` 里同时匹配原端口和实例 ID。找不到唯一匹配项时停写。旧合成器没有 ID 时只读。旧 Bridge 没有 `editTarget` 时优先从目标窗口复制新的 COPY PROMPT。
 
 - `ready` 表示只找到一个可用实例。核对预设名后直接查看 patch 里的三个振荡器、调制数量、Pattern 音符数和 workflow，省去重复调用 get_status。
 - `choose` 表示找到多个实例。核对用户指定的预设和端口。用户明确给出的 PID 只有在唯一匹配时才能定位目标，同一宿主有多个实例时需确认端口。开发版 Bridge 1.10.0 可用 `--version` 查看自身版本，在选中目标的 sessionArgs 后加 `--help` 查看可用的只读示例。MCP 写入按上文绑定，命令行复用该项 sessionArgs。
-- `no_instance` 时先打开独立版或在宿主中加载插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
+- `no_instance` 时保留原插件及工程，核对助手是否在同一台电脑、同一账户执行本机命令。已有目标时请勿另开独立版或新增轨道来替代它。仅在尚未打开目标时才启动需要的独立版或加载目标插件。`busy` 时释放闲置连接。`partial`、`verify`、`retry` 或身份变化时先重新核对目标，暂停写入。
 - 旧 Bridge 没有 state 时用 get_status 补齐信息。旧插件缺少实例 ID 时不能使用绑定身份的命令行会话。
 
 ### 参数单位与只读预演（开发版）
@@ -228,7 +234,7 @@ loadPct 是累计回调耗时占音频时长的百分比。windowLoadPct 给出�
 
 ## Windows 安装版快速连接
 
-Windows 乐器 0.4.29 起，安装器会安装或更新 Agent Bridge，仅装 VST3 也包含它。当前用户的 Skill 注册可以取消，技能位于 `~/.agents/skills/errasynth`。单独安装 FX 不会安装 Bridge。
+Windows 乐器 0.4.31 起，安装器会安装或更新 Agent Bridge，仅装 VST3 也包含它。当前用户的 Skill 注册可以取消，技能位于 `~/.agents/skills/errasynth`。单独安装 FX 不会安装 Bridge。
 支持技能和本机命令的助手可以通过 --discover 只读查找实例。无需修改 PATH 或 MCP 配置。
 在安装目录打开 PowerShell，用 .\AgentBridge\ErraSynthBridge.exe --skill status 检查注册。
 把 status 换成 install 或 remove 即可注册或移除。已有同名或用户修改过的文件会保留。
@@ -237,7 +243,7 @@ Windows 乐器 0.4.29 起，安装器会安装或更新 Agent Bridge，仅装 VS
 
 在 AI 页选择 CHAT IN ERRASYNTH，填写服务地址、模型和 API 密钥即可使用内置对话。要使用外部助手，在启动卡或 AI 页选 EXTERNAL AGENT，原有聊天内容会保留。也可以从 SETTINGS → AI AGENT 进入。
 
-**临时连接**  适用于可以执行本机命令的桌面助手。Windows 0.4.30 乐器优先点 CHECK & COPY，等核验成功后粘贴。Windows 也可点 TEST CONNECTION 检查，再点 COPY PROMPT。macOS 和 Linux 实验版请直接点 COPY PROMPT，先让助手按提示只读核对目标。把完整提示交给可信的本机助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。提示里无需附密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。
+**临时连接**  适用于可以执行本机命令的桌面助手。Windows 0.4.32 乐器优先点 CHECK & COPY，等核验成功后粘贴。Windows 也可点 TEST CONNECTION 检查，再点 COPY PROMPT。macOS 和 Linux 实验版请直接点 COPY PROMPT，先让助手按提示只读核对目标。把完整提示交给可信的本机助手，末尾补充需求，例如“制作从柔和逐渐变亮的波表音色，另存新预设，验证后报告”。提示里无需附密钥。单独发送提示只要求它读取状态。提示包含本机 Bridge 路径和当前实例标识，重开插件后请重新复制。临时命令不开放实时录音。
 
 **长期使用**  适用于支持本地 stdio MCP 的宿主。Windows 可在外部面板点 TEST CONNECTION，确认 Bridge 可访问当前实例。macOS 和 Linux 可通过 COPY PROMPT 中的只读检查核对目标。用 COPY MCP CONFIG 复制配置，将 errasynth 条目合并到宿主的本地 stdio MCP 服务列表，保留已有服务。宿主格式不同可分别填写 command、args 和 env。重新连接后调用 list_instances，再核对目标实例 ID。Windows 随包桥无需另装 Python。macOS 和 Linux 请使用本机可运行的 Python 3.10 或更高版本。Bridge 由宿主按需启动。测试成功只说明 Bridge 连通合成器。
 

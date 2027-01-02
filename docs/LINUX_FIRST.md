@@ -1,6 +1,6 @@
 # ErraSynth Linux instrument pilot
 
-This source experiment targets Ubuntu 24.04 x86_64. It builds the 0.4.31 instrument for Standalone and VST3. The pilot is identified by its full Git commit. It is not a stable release. Windows helpers, VST2, FX and melody transcription are excluded. Test in a disposable user account. A writable filesystem with executable files and network access to GitHub are required for the build.
+This source experiment targets Ubuntu 24.04 x86_64. It builds the 0.4.32 instrument for Standalone and VST3. The pilot is identified by its full Git commit. It is not a stable release. Windows helpers, VST2, FX and melody transcription are excluded. Test in a disposable user account. A writable filesystem with executable files and network access to GitHub are required for the build.
 
 ## Prepare Ubuntu
 
@@ -21,7 +21,7 @@ Runtime HTTPS requires libcurl4t64 and ca-certificates on Ubuntu 24.04. The pack
 Run the following in Bash from a fresh directory. The filtered checkout leaves out the old fonts, other installers' dependencies, model directory and mascot packs. Check the SHA against the pilot's run before building. The copy of this guide inside a test archive records the precise source revision as `@REV@`.
 
 ```bash
-git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0431-release \
+git clone --no-checkout --depth=1 --single-branch --filter=blob:none --branch ci/linux-0432-release \
   https://github.com/Erraticer/errasynth.git erra-linux
 cd erra-linux
 git sparse-checkout set --no-cone '/*' '!/site/' '!/resources/fonts/MiSans*' '!/resources/mascots/' '!/third_party/vst2sdk/' '!/third_party/onnxruntime/' '!/resources/models/'

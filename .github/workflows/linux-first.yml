@@ -1,14 +1,14 @@
-name: Ubuntu 0.4.31 instrument pilot
+name: Ubuntu 0.4.32 instrument pilot
 "on":
   push:
-    branches: [ci/linux-0431-release]
+    branches: [ci/linux-0432-release]
 permissions: {}
 concurrency:
-  group: erra-linux-0431-release
+  group: erra-linux-0432-release
   cancel-in-progress: false
 jobs:
   pilot:
-    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.ref == 'refs/heads/ci/linux-0431-release' && github.event.forced == false && github.event.deleted == false
+    if: github.repository == 'Erraticer/errasynth' && github.event.repository.private == false && github.event.repository.fork == false && github.ref == 'refs/heads/ci/linux-0432-release' && github.event.forced == false && github.event.deleted == false
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -43,7 +43,8 @@ jobs:
           test ! -e third_party/vst2sdk && test ! -e third_party/onnxruntime
           test ! -e resources/models && test ! -e site
           ! compgen -G 'resources/fonts/MiSans*' || exit 1
-          grep -Fxq 'project(ErraSynth VERSION 0.4.31)' CMakeLists.txt
+          grep -Fxq 'project(ErraSynth VERSION 0.4.32)' CMakeLists.txt
+          test -f Source/ui/AgentCheck.h
           test -f Source/ui/PosixAgentPanel.h
           grep -Fq 'PosixAgentPanel.h' Source/ui/ErraSynthEditor.cpp
           test -f tools/pack_agent_bridge.py
@@ -103,7 +104,7 @@ jobs:
           python3 -B tools/pack_agent_bridge.py --check "$run/replay/AgentBridge"
           cmp "$run/replay/AgentBridge/tools/errasynth_mcp.py" "$PILOT_SOURCE/tools/errasynth_mcp.py"
           mkdir "$RUNNER_TEMP/pilot-checked"
-          stem="ErraSynth-0.4.31-Linux-x86_64-pilot-${GITHUB_SHA:0:10}"
+          stem="ErraSynth-0.4.32-Linux-x86_64-pilot-${GITHUB_SHA:0:10}"
           cd "$run/review"
           test "$(wc -l < SHA256SUMS)" -eq 3
           for file in "$stem.tar.gz" "$stem-project-source.tar.gz" "$stem-patched-source.tar.gz" SHA256SUMS; do
