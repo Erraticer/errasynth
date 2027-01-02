@@ -1,6 +1,6 @@
-# ErraSynth 0.4.31 · macOS 13+ · Beta 1
+# ErraSynth 0.4.32 · macOS 13+ · Beta 1
 
-[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.31-macos-beta.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.31-macos-beta.1/docs/MACOS_BUILD.md) · [Release notes](https://errasynth.pages.dev/changelog/#macos) · [更新日志](https://errasynth.pages.dev/zh/changelog/#macos)
+[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.32-macos-beta.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.32-macos-beta.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.32-macos-beta.1/docs/MACOS_BUILD.md) · [Release notes](https://errasynth.pages.dev/changelog/#macos) · [更新日志](https://errasynth.pages.dev/zh/changelog/#macos)
 
 Choose **arm64** for Apple Silicon or **x86_64** for Intel. Each ZIP contains the instrument and FX as standalone apps, VST3 bundles and Audio Units. Compare `shasum -a 256` for your file with the release checksum table. Extract to a new folder and keep each bundle intact. The builds use ad hoc signatures and lack Developer ID signing and Apple notarization. If macOS blocks a file, stop and report the message.
 
@@ -18,7 +18,7 @@ For FX, configure MCP from the instrument, then use **COPY PROMPT** on the inten
 
 ## Native build / 原生构建
 
-Use the matching architecture’s source archive, its `START.md` and the [tagged instructions](https://github.com/Erraticer/errasynth/blob/v0.4.31-macos-beta.1/docs/MACOS_BUILD.md). From its root on a native Mac with Xcode command line tools, CMake, Ninja and Python 3.10+, run `bash build-macos.sh --verify` first. The full build uses `bash build-macos.sh --jobs 2 --fx --all-formats --probes --fetch`. The fetch step can download the pinned Wasmtime C API.
+Use the matching architecture’s source archive, its `START.md` and the [tagged instructions](https://github.com/Erraticer/errasynth/blob/v0.4.32-macos-beta.1/docs/MACOS_BUILD.md). From its root on a native Mac with Xcode command line tools, CMake, Ninja and Python 3.10+, run `bash build-macos.sh --verify` first. The full build uses `bash build-macos.sh --jobs 2 --fx --all-formats --probes --fetch`. The fetch step can download the pinned Wasmtime C API.
 
 请用对应架构的源码包，在全新目录按标签说明构建。自动检查覆盖范围以本次发布记录为准。VST3 测试宿主和 AU 文件检查不能证明 AU 注册成功、真实 DAW 兼容或硬件工作正常。
 
@@ -29,7 +29,7 @@ Use the matching architecture’s source archive, its `START.md` and the [tagged
 [Historical build notes / 早期构建记录](https://github.com/Erraticer/errasynth/blob/bcde8b5c7e20feb545cbc36294b2df0036323451/docs/MACOS_BUILD.md) apply to an older source layout.
 
 <details>
-<summary>Archive only · 060610c macOS · 历史记录，不适用于 0.4.31</summary>
+<summary>Archive only · 060610c macOS · 历史记录，不适用于 0.4.32</summary>
 
 > These earlier instructions do not apply to the current packages. Keep platform security protections enabled.
 > 以下内容仅供旧版查阅。请勿按旧步骤改变安全设置。
