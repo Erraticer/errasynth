@@ -12,6 +12,9 @@
 
 | 版本 | 发布日期 | 平台 | 主要变化 | 官网 |
 | --- | --- | --- | --- | --- |
+| [0.4.31-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) | 2027-01-02 | Ubuntu 24.04 x86_64 | Ubuntu 24.04 x86_64 乐器实验版，包含 Bridge 1.15.2 和可选的 1,616 个 Sessions 预设。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-linux-pilot.1) |
+| [0.4.31-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) | 2027-01-02 | macOS arm64 + x86_64 | macOS 13+ 双架构实验包，分别提供 Apple Silicon 和 Intel 下载，乐器包含 Bridge 1.15.2。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-macos-beta.1) |
+| [0.4.31](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31) | 2027-01-02 | Windows x64 | Windows 乐器和 FX 正式更新，完善切片、PROJECT 试听、诊断包和升级流程。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31) |
 | [0.4.30-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) | 2027-01-01 | Ubuntu 24.04 x86_64 | Ubuntu 24.04 x86_64 乐器实验版。完整版含 1,616 个预设，已有音色库可只下程序。两个包都含 Bridge 1.15.2。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30-linux-pilot.1) |
 | [0.4.30-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) | 2027-01-01 | macOS arm64 + x86_64 | macOS 13 起可用。Intel Mac 和 Apple Silicon 分包下载，乐器与 FX 均含独立版、VST3 和 AU。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30-macos-beta.1) |
 | [0.4.30](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30) | 2027-01-01 | Windows x64 | Windows 乐器新增「检查并复制」，可把当前实例的连接提示交给外部 Agent。更新时会打开对应的乐器或 FX 下载区。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30) |
@@ -43,6 +46,40 @@
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | 改进多连接下的控制响应、工具链和预设入口。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | 安装器在写入前检查目标文件是否被占用。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | 合成器与 ErraSynth FX 分包发布，修复 FX 调制链。 | [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.0) |
+
+## 0.4.31-linux-pilot.1 更新详情
+
+[原始附件 · 7](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-linux-pilot.1) · [构建 9944777](https://github.com/Erraticer/errasynth/commit/99447772188e9276568a92e7198779870be4c841) · [构建验证 · Ubuntu · x86_64 · 9944777](https://github.com/Erraticer/errasynth/actions/runs/53140211999)
+
+- 独立乐器和 VST3，未签名，无安装器、FX、VST2、音频转 MIDI 或离线 Draft。完整版用 SHA256SUMS-With-Sessions.txt 校验。仅程序包与三份源码用 SHA256SUMS 校验。
+- 先备份，退出宿主，完整解压到新目录。首次使用完整版，运行 ./Start-with-Sessions.sh。已有内容目录优先。两个包均可用 ./Standalone/ErraSynth 或完整的 VST3。保留 Modules 和 AgentBridge。
+- 两种 Linux 包都含 Bridge 1.15.2。用 Python 3.10+，在 AI → EXTERNAL AGENT 点 COPY PROMPT，让同机、同账户的助手执行提示中的只读命令。核对实例 ID、pluginKind 和版本。使用本地 MCP 时可复制 COPY MCP CONFIG 中的配置。
+- VST3 使用随包音色时，将 SETTINGS → CONTENT 指向解压后的 Sessions，在 PRESETS → Options 刷新。要保留当前个人设置，只补缺失文件。更新检查依赖系统 HTTPS 和 CA 证书，提示会打开 Linux 下载区，需手动换包。
+- 在 Xvfb、ALSA 空设备和测试宿主中，已验证命令行与 MCP 读取、同进程双 VST3 实例隔离、拒绝旧实例 ID，以及调制轮数据修改后还原。
+- 真实声卡、MIDI 设备、常用 DAW、桌面 X11 和 XWayland 仍需验证。原生 Wayland、JACK、直接使用 PipeWire 以及其他发行版尚未测试。
+
+## 0.4.31-macos-beta.1 更新详情
+
+[原始附件 · 6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-macos-beta.1) · [构建 9c2010f](https://github.com/Erraticer/errasynth/commit/9c2010fffa145b96552123db7af3bb65aef265da) · [构建验证 · Apple Silicon · 9c2010f](https://github.com/Erraticer/errasynth/actions/runs/53141510932) · [构建验证 · Intel Mac · 9c2010f](https://github.com/Erraticer/errasynth/actions/runs/53141510932)
+
+- 在苹果菜单的「关于本机」查看处理器和系统版本。Intel 选 x86_64，M 系列芯片选 arm64。每台 Mac 只需一份 ZIP 和 SHA256SUMS。macOS 12 及更早版本不在本次支持范围内。
+- 先保存工程，退出宿主和独立版，备份旧包及个人音色。解压到新目录，先运行独立版。更换插件请保留完整的 .vst3 或 .component 包，同一产品只扫描一份。
+- 两种架构的乐器都含 Bridge 1.15.2。用 Python 3.10+，在 AI → EXTERNAL AGENT 点 COPY PROMPT，让同机、同账户的助手执行提示中的只读命令。核对实例 ID、pluginKind 和版本。使用本地 MCP 时可复制 COPY MCP CONFIG 中的配置。
+- 更新提示打开对应芯片的下载区，程序不会自动换包。此版不含 Windows 离线 Draft、Skill 注册和音频转 MIDI。Sessions 仍是同一批 1,616 个预设，可独立下载。
+- 实验包只有临时签名，没有 Developer ID 签名，未经 Apple 公证。若系统拦截，请停止并反馈提示，不要关闭安全保护。请用空白工程试用。
+- 两种架构在测试宿主中验证了乐器与 FX 的 VST3 离线渲染，并用乐器 VST3 测试了 Bridge 发现、MCP 读取、过期实例 ID 拒绝和调制轮数据修改后还原。AU 只查包与元数据。真实 DAW、声卡、AU 注册及 Gatekeeper 放行仍待验证。
+
+## Windows 0.4.31 更新详情
+
+[原始附件 · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31) · [图文详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31) · [构建 1001a1d](https://github.com/Erraticer/errasynth/commit/1001a1d89002a0501326770b36ddb531c7763647)
+
+- 在要调音的乐器实例打开 AI → EXTERNAL AGENT，点 CHECK & COPY。程序先核对本机端口和实例 ID，再复制提示。粘贴给同一电脑、同一账户下的本地助手。
+- 切走面板、更换实例，或在检查期间复制其他内容，都会取消这次复制。重新打开工程后请再复制一次，避免多轨时连错实例。
+- 检查通过说明 Bridge 能联系到这个实例。接入助手后，先让它读回当前音色名。手动连接可用 TEST CONNECTION 和 COPY PROMPT，支持本地 MCP 的客户端可用 COPY MCP CONFIG。
+- Windows 乐器安装器会安装或更新 Agent Bridge 1.15.2，只选 VST3 也一样。个人 Skill 注册可取消。FX 可复用乐器的 Bridge，FX 安装包不另带一份。
+- 安装器会先显示安装范围和个人内容所属账户。只有勾选 Sessions 安装乐器才会装补库工具。若换用另一管理员账户授权后找不到音色，请用目标账户以普通权限运行安装目录下的 Sessions\AddSessions.exe。
+- 升级前备份音色、保存工程并退出宿主、独立版、Bridge 和 Draft。安装版沿用原范围和目录，无需卸载。ZIP 请完整解压到新目录。每款 VST3 只让宿主扫描一份，旧工程用的 VST2 请保留。
+- Windows x64 乐器和 FX 均有独立版及 VST3，未签名，不含 VST2。Sessions 仍是同一批 1,616 个预设，含 420 个常规和 1,196 个预览。已有完整库无需重下。
 
 ## 0.4.30-linux-pilot.1 更新详情
 
@@ -344,6 +381,9 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 
 | Version | Released | Platform | Highlights | Website |
 | --- | --- | --- | --- | --- |
+| [0.4.31-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) | 2027-01-02 | Ubuntu 24.04 x86_64 | Ubuntu 24.04 x86_64 instrument pilot with Bridge 1.15.2 and an optional 1,616-preset Sessions library. | [Details](https://errasynth.pages.dev/changelog/#v0.4.31-linux-pilot.1) |
+| [0.4.31-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) | 2027-01-02 | macOS arm64 + x86_64 | macOS 13+ experimental builds for Apple Silicon and Intel, with Bridge 1.15.2 in the instrument. | [Details](https://errasynth.pages.dev/changelog/#v0.4.31-macos-beta.1) |
+| [0.4.31](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31) | 2027-01-02 | Windows x64 | Windows instrument and FX release with improved slicing, PROJECT audition, diagnostic bundles and upgrade flow. | [Details](https://errasynth.pages.dev/changelog/#v0.4.31) |
 | [0.4.30-linux-pilot.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) | 2027-01-01 | Ubuntu 24.04 x86_64 | Instrument pilot for Ubuntu 24.04 x86_64. Get the full package with 1,616 presets or the smaller download if you already have the library. Both include Bridge 1.15.2. | [Details](https://errasynth.pages.dev/changelog/#v0.4.30-linux-pilot.1) |
 | [0.4.30-macos-beta.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) | 2027-01-01 | macOS arm64 + x86_64 | For macOS 13 and later, Intel and Apple Silicon Macs have separate downloads. Each includes the synth and FX in standalone, VST3 and AU formats. | [Details](https://errasynth.pages.dev/changelog/#v0.4.30-macos-beta.1) |
 | [0.4.30](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30) | 2027-01-01 | Windows x64 | CHECK & COPY verifies the current Windows instrument instance before copying a prompt for an external Agent. Update links now open the matching synth or FX download. | [Details](https://errasynth.pages.dev/changelog/#v0.4.30) |
@@ -375,6 +415,40 @@ Version numbers open the GitHub releases. Details include screenshots, original 
 | [0.4.2](https://github.com/Erraticer/errasynth/releases/tag/v0.4.2) | 2026-12-13 | Windows x64 | Improved control responsiveness with multiple clients, external tools and preset access. | [Details](https://errasynth.pages.dev/changelog/#v0.4.2) |
 | [0.4.1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.1) | 2026-12-12 | Windows x64 | The installer checks for busy files before writing. | [Details](https://errasynth.pages.dev/changelog/#v0.4.1) |
 | [0.4.0](https://github.com/Erraticer/errasynth/releases/tag/v0.4.0) | 2026-12-08 | Windows x64 | Separate instrument and ErraSynth FX installers. Fixed modulation processing in FX. | [Details](https://errasynth.pages.dev/changelog/#v0.4.0) |
+
+## 0.4.31-linux-pilot.1
+
+[Original files · 7](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) · [Details](https://errasynth.pages.dev/changelog/#v0.4.31-linux-pilot.1) · [Build 9944777](https://github.com/Erraticer/errasynth/commit/99447772188e9276568a92e7198779870be4c841) · [Build check · Ubuntu · x86_64 · 9944777](https://github.com/Erraticer/errasynth/actions/runs/53140211999)
+
+- Unsigned standalone and VST3 instrument. No installer, FX, VST2, audio-to-MIDI or offline Draft. Use SHA256SUMS-With-Sessions.txt for the full download, or SHA256SUMS for the app-only package and the three source archives.
+- Back up, close the host and extract to a new folder. For a fresh setup run ./Start-with-Sessions.sh in the full package. Existing content settings take priority. Both downloads include ./Standalone/ErraSynth and the VST3. Keep Modules and AgentBridge.
+- Both Linux downloads include Bridge 1.15.2. Use Python 3.10+ and choose AI → EXTERNAL AGENT → COPY PROMPT. Ask the assistant on the same machine and user account to run the read-only command. Check the instance ID, pluginKind and version. For local MCP use COPY MCP CONFIG.
+- For VST3, set SETTINGS → CONTENT to the extracted Sessions folder and refresh under PRESETS → Options. To keep your existing setup, copy only missing files. Update checks require HTTPS and system CA certificates. The prompt opens the Linux download panel for a manual update.
+- Tests with Xvfb, the ALSA null device and a test host covered CLI and MCP reads, two isolated VST3 instances in one process, stale instance ID rejection and reversible mod-wheel edits.
+- Real audio and MIDI devices, production DAWs, desktop X11 and XWayland still need testing. Native Wayland, JACK, direct PipeWire and other distributions remain untested.
+
+## 0.4.31-macos-beta.1
+
+[Original files · 6](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) · [Details](https://errasynth.pages.dev/changelog/#v0.4.31-macos-beta.1) · [Build 9c2010f](https://github.com/Erraticer/errasynth/commit/9c2010fffa145b96552123db7af3bb65aef265da) · [Build check · Apple Silicon · 9c2010f](https://github.com/Erraticer/errasynth/actions/runs/53141510932) · [Build check · Intel Mac · 9c2010f](https://github.com/Erraticer/errasynth/actions/runs/53141510932)
+
+- Check the processor and system version in About This Mac. Choose x86_64 for Intel or arm64 for Apple Silicon. Get one ZIP and SHA256SUMS. This build requires macOS 13 or later.
+- Save your projects and quit the host and standalone apps. Back up the previous bundles and your presets. Extract to a new folder and start with the standalone app. Replace entire .vst3 or .component bundles and scan only one copy per product.
+- The instrument on both chips includes Bridge 1.15.2. Use Python 3.10+ and choose AI → EXTERNAL AGENT → COPY PROMPT. Ask the assistant on the same machine and user account to run the read-only command. Check the instance ID, pluginKind and version. For local MCP use COPY MCP CONFIG.
+- Updates open downloads for the matching chip. Replace files manually. This build omits the Windows offline Draft worker, Skill registration and audio-to-MIDI. The same 1,616 Sessions presets are available separately.
+- These experimental bundles are ad hoc signed without Developer ID or Apple notarization. If macOS blocks them, stop and report the message. Keep security protections on and try a blank project.
+- A test host rendered both VST3s offline on both architectures. Tests with the instrument VST3 covered Bridge discovery, MCP reads, stale instance ID rejection and reversible mod-wheel edits. AU checks covered bundles and metadata only. Real DAWs, audio hardware, AU registration and Gatekeeper approval remain unverified.
+
+## Windows 0.4.31
+
+[Original files · 11](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31) · [Details](https://errasynth.pages.dev/changelog/#v0.4.31) · [Build 1001a1d](https://github.com/Erraticer/errasynth/commit/1001a1d89002a0501326770b36ddb531c7763647)
+
+- Open AI → EXTERNAL AGENT in the instrument you want to edit and choose CHECK & COPY. ErraSynth checks the local port and instance ID before copying the prompt. Paste it into a local assistant running on the same computer and user account.
+- Leaving the panel, changing instances or copying something else during the check cancels the pending copy. Copy again after reopening a project to avoid targeting the wrong track.
+- A successful check confirms that Bridge can reach this instance. Ask your assistant for the current preset name to confirm its connection. Manual setup still offers TEST CONNECTION, COPY PROMPT and COPY MCP CONFIG for local MCP clients.
+- The Windows synth installer installs or updates Agent Bridge 1.15.2 even for VST3-only setups. Per-user Skill registration is optional. FX can reuse the synth’s Bridge and does not bundle another copy.
+- The installer shows the install scope and account for personal content. Only synth installs with Sessions selected include the import utility. If another administrator approved the install and the library is missing, run Sessions\AddSessions.exe from the installation folder as the intended user without elevation.
+- Back up presets, save projects and quit the host, standalone apps, Bridge and Draft. Run the matching installer in the original scope and folder without uninstalling. Unzip ZIP builds to fresh folders. Scan only one VST3 copy per product and keep existing VST2 files for old projects.
+- Both unsigned Windows x64 packages include standalone and VST3 builds, with no VST2. Sessions keeps the same 1,616 presets, including 420 regular and 1,196 preview sounds. No need to download a complete library again.
 
 ## 0.4.30-linux-pilot.1
 

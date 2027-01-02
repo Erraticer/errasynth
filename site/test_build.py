@@ -122,7 +122,9 @@ class InstallerTests(unittest.TestCase):
             current = json.loads((root / "facts.json").read_text("utf8"))
             row = native_channels.load(root, current)[native_channels.APPLE]
             self.assertIn(native_channels.panel(root, native_channels.APPLE, row), mac)
-            self.assertNotIn(beta["tag"], mac)
+            # The active panel must link to its own prerelease tag. It must not
+            # accidentally link to the other architecture's package.
+            self.assertIn(beta["tag"], mac)
             self.assertNotIn("<details", before)
             for word in ("Apple Silicon", "VST3", "AU", "临时签名", "未经 Apple 公证",
                          "拦截", "DAW", "空白工程", "备份", "not notarized", "may block"):
@@ -266,7 +268,7 @@ class LinuxAndChangelogTests(unittest.TestCase):
             import native_channels
             row = native_channels.load(self.site, self.facts)[native_channels.LINUX]
             self.assertIn(native_channels.panel(self.site, native_channels.LINUX, row), panel)
-            self.assertNotIn(self.pin["tag"], panel)
+            self.assertIn(self.pin["tag"], panel)
             for label in ("Ubuntu 24.04", "x86_64", "未签名", "Unsigned", "VST3", "无安装器"):
                 self.assertIn(label, before)
             for label in ("/issues/1", "sha256sum -c -", "/tree/" + row["build"]):

@@ -1,6 +1,6 @@
-# ErraSynth 0.4.30 · Ubuntu 24.04 x86_64 · Pilot 1
+# ErraSynth 0.4.31 · Ubuntu 24.04 x86_64 · Pilot 1
 
-[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md) · [Release notes](https://errasynth.pages.dev/changelog/#linux) · [更新日志](https://errasynth.pages.dev/zh/changelog/#linux)
+[Downloads / 下载](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) · [Tagged source / 对应源码](https://github.com/Erraticer/errasynth/tree/v0.4.31-linux-pilot.1) · [Build guide / 构建说明](https://github.com/Erraticer/errasynth/blob/v0.4.31-linux-pilot.1/docs/LINUX_FIRST.md) · [Release notes](https://errasynth.pages.dev/changelog/#linux) · [更新日志](https://errasynth.pages.dev/zh/changelog/#linux)
 
 This unsigned pilot contains the Standalone and VST3 **instruments** and Bridge 1.15.2. The two downloads use identical programs. There is no FX, VST2, transcription or offline draft worker. The update check uses system HTTPS and does not install updates.
 
@@ -8,8 +8,8 @@ This unsigned pilot contains the Standalone and VST3 **instruments** and Bridge 
 
 | Download / 下载 | Intended use / 适用情况 | SHA-256 |
 | --- | --- | --- |
-| [With Sessions / 带音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4-with-sessions.tar.gz) · 193.4 MiB | 1,616 presets with MIDI demos / 420 个常规音色、1,196 个预览音色，均含示范 MIDI | [Full / 带库版](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS-With-Sessions.txt) |
-| [Program only / 仅程序](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/ErraSynth-0.4.30-Linux-x86_64-pilot-77de8d1eb4.tar.gz) · 42.9 MiB | Keep your library / 已有完整库无需重下 | [Program and sources / 程序与源码](https://github.com/Erraticer/errasynth/releases/download/v0.4.30-linux-pilot.1/SHA256SUMS) |
+| [With Sessions / 带音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.31-linux-pilot.1/ErraSynth-0.4.31-Linux-x86_64-pilot-9944777218-with-sessions.tar.gz) · 193.4 MiB | 1,616 presets with MIDI demos / 420 个常规音色、1,196 个预览音色，均含示范 MIDI | [Full / 带库版](https://github.com/Erraticer/errasynth/releases/download/v0.4.31-linux-pilot.1/SHA256SUMS-With-Sessions.txt) |
+| [Program only / 仅程序](https://github.com/Erraticer/errasynth/releases/download/v0.4.31-linux-pilot.1/ErraSynth-0.4.31-Linux-x86_64-pilot-9944777218.tar.gz) · 42.9 MiB | Keep your library / 已有完整库无需重下 | [Program and sources / 程序与源码](https://github.com/Erraticer/errasynth/releases/download/v0.4.31-linux-pilot.1/SHA256SUMS) |
 
 ## First launch / 首次使用
 
@@ -31,7 +31,7 @@ Keep the instrument open. In **AI → External Agent**, use **COPY PROMPT**. Ask
 
 ## Rebuild and test / 构建与验证
 
-Follow the [paired-source instructions](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md#from-the-paired-source-archives) or [中文指南](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_ZH.md). Use the release tag above in place of any moving test branch. Verify both source archives and their inner manifests. Set `ERRA_PATCHED_SOURCE` to the absolute path of the matching patched-source directory. From project-source run `bash scripts/linux_smoke/pilot.sh`. Do not reapply the JUCE or Vital patches.
+Follow the [paired-source instructions](https://github.com/Erraticer/errasynth/blob/v0.4.31-linux-pilot.1/docs/LINUX_FIRST.md#from-the-paired-source-archives) or [中文指南](https://github.com/Erraticer/errasynth/blob/v0.4.31-linux-pilot.1/docs/LINUX_ZH.md). Use the release tag above in place of any moving test branch. Verify both source archives and their inner manifests. Set `ERRA_PATCHED_SOURCE` to the absolute path of the matching patched-source directory. From project-source run `bash scripts/linux_smoke/pilot.sh`. Do not reapply the JUCE or Vital patches.
 
 使用对应实验标签，勿套用 Windows 主线构建步骤。先校验两份源码，再按说明构建。Xvfb、ALSA 空设备和 JUCE 测试宿主仅用于自动化检查。真实 DAW、实体音频和 MIDI 硬件、Wayland 与其他发行版需独立验证。
 
@@ -40,7 +40,7 @@ Follow the [paired-source instructions](https://github.com/Erraticer/errasynth/b
 [0.4.23 Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1) · [Original guide / 旧版完整说明](https://github.com/Erraticer/errasynth/blob/bcde8b5c7e20feb545cbc36294b2df0036323451/docs/LINUX.md) · [Original source / 原始源码](https://github.com/Erraticer/errasynth/tree/24093852b2d6fb8189a110cdb196af1d1257956f)
 
 <details>
-<summary>Archive only · 0.4.23 Ubuntu Pilot 1 · 历史记录，不适用于 0.4.30</summary>
+<summary>Archive only · 0.4.23 Ubuntu Pilot 1 · 历史记录，不适用于 0.4.31</summary>
 
 > These earlier instructions do not apply to the current packages. Keep platform security protections enabled.
 > 以下内容仅供旧版查阅。请勿按旧步骤改变安全设置。

@@ -2,6 +2,30 @@
 
 [各版更新与原包](docs/release-notes/README.md) · [Published versions](docs/release-notes/README.md#published-versions) · [早期开发记录 / Development history](docs/release-notes/development.md) · [Downloads](https://github.com/Erraticer/errasynth/releases)
 
+## 2027-01-01 · ErraSynth 0.4.31 · Windows x64
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.31) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31)
+
+Windows 乐器与 FX 正式包更新 Agent Bridge 1.15.2、安装器原位升级和 ZIP 下载，Sessions 保持 1,616 个预设及内嵌 MIDI。
+
+Windows instrument and FX packages update Agent Bridge 1.15.2, in-place installer upgrades and ZIP downloads. Sessions keeps 1,616 presets with embedded MIDI.
+
+## 2027-01-01 · ErraSynth 0.4.31 · macOS · Beta 1
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-macos-beta.1) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.31-macos-beta.1) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1)
+
+Intel 与 Apple Silicon 分包，含乐器、FX、VST3、AU 和本机 Bridge。
+
+Separate Intel and Apple Silicon packages include the instrument, FX, VST3, AU and local Bridge.
+
+## 2027-01-01 · ErraSynth 0.4.31 · Ubuntu 24.04 x86_64 · Linux Pilot 1
+
+[中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.31-linux-pilot.1) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.31-linux-pilot.1) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1)
+
+Linux 乐器实验包含 Bridge 1.15.2，带库版含 1,616 个预设。真实硬件与其他桌面环境仍需独立验证。
+
+The Linux instrument pilot includes Bridge 1.15.2. The full package includes 1,616 presets. Real hardware and other desktop environments still need separate validation.
+
 ## 2027-01-01 · ErraSynth 0.4.30 · Ubuntu 24.04 x86_64 · Linux Pilot 1
 
 [中文更新详情](https://errasynth.pages.dev/zh/changelog/#v0.4.30-linux-pilot.1) · [Release notes](https://errasynth.pages.dev/changelog/#v0.4.30-linux-pilot.1) · [GitHub](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1)

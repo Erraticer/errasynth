@@ -1,5 +1,32 @@
 [
   {
+    "date": "2027-01-02",
+    "target": "linux-x86_64",
+    "commit": "99447772188e9276568a92e7198779870be4c841",
+    "run": 53140211999,
+    "tag": "v0.4.31-linux-pilot.1",
+    "zh": "Ubuntu 24.04 x86_64 实验包通过构建、解压、Xvfb、ALSA 空设备和测试宿主检查，含 Bridge 1.15.2。",
+    "en": "The Ubuntu 24.04 x86_64 pilot passed build, extraction, Xvfb, ALSA-null and test-host checks with Bridge 1.15.2."
+  },
+  {
+    "date": "2027-01-02",
+    "target": "macos-arm64",
+    "commit": "9c2010fffa145b96552123db7af3bb65aef265da",
+    "run": 53141510932,
+    "tag": "v0.4.31-macos-beta.1",
+    "zh": "Apple Silicon 六个原生目标通过构建与 VST3 离线检查，实验包含 Bridge 1.15.2。",
+    "en": "The six Apple Silicon targets passed native builds and offline VST3 checks. The experimental bundle includes Bridge 1.15.2."
+  },
+  {
+    "date": "2027-01-02",
+    "target": "macos-x86_64",
+    "commit": "9c2010fffa145b96552123db7af3bb65aef265da",
+    "run": 53141510932,
+    "tag": "v0.4.31-macos-beta.1",
+    "zh": "Intel Mac 六个原生目标通过构建与 VST3 离线检查，实验包包含 Bridge 1.15.2。",
+    "en": "The six Intel Mac targets passed native builds and offline VST3 checks. The experimental bundle includes Bridge 1.15.2."
+  },
+  {
     "date": "2027-01-01",
     "target": "linux-x86_64",
     "commit": "ba45146790d2515ffdffbb4b983afd5df96aa024",

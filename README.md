@@ -25,15 +25,15 @@ click **DEMO** and switch the first oscillator to **3D** on the **OSC** tab.
 
 | Platform | Packages and release status |
 | --- | --- |
-| Windows 10 / 11 x64 | [Windows 0.4.30 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
-| macOS 13+, Apple Silicon or Intel | [0.4.30 Beta 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) · [Choose a build](docs/MACOS_BUILD.md). Separate arm64 and x86_64 ZIPs. Each includes the instrument and FX as apps, VST3 and AU. Ad hoc signed, without Apple notarization. |
-| Ubuntu 24.04 x86_64 | [0.4.30 Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned Standalone and VST3 instruments with Bridge 1.15.2. Choose the full Sessions bundle or the smaller download if you already have the presets. |
+| Windows 10 / 11 x64 | [Windows 0.4.31 installers, ZIPs, sources and checksums](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31). Both the instrument and FX include standalone and VST3 builds. Windows binaries are unsigned. |
+| macOS 13+, Apple Silicon or Intel | [0.4.31 Beta 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) · [Choose a build](docs/MACOS_BUILD.md). Separate arm64 and x86_64 ZIPs. Each includes the instrument and FX as apps, VST3 and AU. Ad hoc signed, without Apple notarization. |
+| Ubuntu 24.04 x86_64 | [0.4.31 Pilot 1 downloads](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) · [Verify, run or build](docs/LINUX.md). Unsigned Standalone and VST3 instruments with Bridge 1.15.2. Choose the full Sessions bundle or the smaller download if you already have the presets. |
 
 Release notes by platform · [Windows](https://errasynth.pages.dev/changelog/#windows) · [macOS](https://errasynth.pages.dev/changelog/#macos) · [Linux](https://errasynth.pages.dev/changelog/#linux)
 
-**Windows ZIPs** · [Instrument (216.9 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Windows_x64_v0.4.30_f6e6496.zip) · [FX (31.3 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Windows-ZIP.txt)
+**Windows ZIPs** · [Instrument (219.8 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth_Windows_x64_v0.4.31_1001a1d.zip) · [FX (31.3 MiB)](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth_FX_Windows_x64_v0.4.31_1001a1d.zip) · [ZIP checksums](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/SHA256SUMS-Windows-ZIP.txt)
 
-**Sessions for Windows, macOS and Linux** · [1,616 presets](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth-Sessions-1616-v0.4.30.zip) · [SHA-256](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Sessions.txt). Follow the included instructions and keep your own edits.
+**Sessions for Windows, macOS and Linux** · [1,616 presets](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth-Sessions-1616-v0.4.31.zip) · [SHA-256](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/SHA256SUMS-Sessions.txt). Follow the included instructions and keep your own edits.
 
 **Older Mac release** · Apple Silicon 0.4.15 Beta 1 can browse and load presets but cannot play embedded DEMOs or their CC1 mod-wheel curves. Saving a preset in this beta drops the embedded MIDI and tags from the new file. Keep the original files and ZIP. Save edits under a new name.
 
@@ -61,7 +61,7 @@ to import the library. Existing files with matching names are preserved.
 The FX packages omit Sessions.
 
 Keep old VST2 plug-ins in their original locations for existing projects.
-Windows 0.4.30 does not ship VST2 or convert projects to VST3.
+Windows 0.4.31 does not ship VST2 or convert projects to VST3.
 
 ## Play a note and soften its attack
 
@@ -128,14 +128,14 @@ Query the connected build for its supported controls and capabilities.
 
 ## 中文快速入门
 
-实验版请先用空白工程试用。[macOS 13 及以上 Beta 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-macos-beta.1) 分 Apple Silicon 和 Intel 两包，各含乐器与 FX 的独立版、VST3 和 AU。
-[Ubuntu 24.04 x86_64 Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.30-linux-pilot.1) 提供独立乐器和 VST3 乐器，均带 Bridge 1.15.2。首次使用可选带库版，已有完整库可只下载程序。请按[苹果平台说明](docs/MACOS_BUILD.md)或 [Linux 指南](docs/LINUX.md)核对下载。
+实验版请先用空白工程试用。[macOS 13 及以上 Beta 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-macos-beta.1) 分 Apple Silicon 和 Intel 两包，各含乐器与 FX 的独立版、VST3 和 AU。
+[Ubuntu 24.04 x86_64 Pilot 1](https://github.com/Erraticer/errasynth/releases/tag/v0.4.31-linux-pilot.1) 提供独立乐器和 VST3 乐器，均带 Bridge 1.15.2。首次使用可选带库版，已有完整库可只下载程序。请按[苹果平台说明](docs/MACOS_BUILD.md)或 [Linux 指南](docs/LINUX.md)核对下载。
 
 分平台更新日志 · [Windows](https://errasynth.pages.dev/zh/changelog/#windows) · [macOS](https://errasynth.pages.dev/zh/changelog/#macos) · [Linux](https://errasynth.pages.dev/zh/changelog/#linux)
 用向导更新时先退出宿主、独立版和 Bridge，沿用原安装范围和目录，无需先卸载。
-Windows 0.4.30 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
+Windows 0.4.31 的乐器和 FX 均提供独立版和 VST3。旧工程请保留原 VST2 插件及目录，安装器不会自动转换工程。
 
-跨平台[独立音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth-Sessions-1616-v0.4.30.zip)含 1,616 份预设，可用[专用校验表](https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Sessions.txt)验证。请按随包说明导入并保留个人改动。
+跨平台[独立音色库](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth-Sessions-1616-v0.4.31.zip)含 1,616 份预设，可用[专用校验表](https://github.com/Erraticer/errasynth/releases/download/v0.4.31/SHA256SUMS-Sessions.txt)验证。请按随包说明导入并保留个人改动。
 
 **旧版 Mac 兼容性**　Apple Silicon 版 0.4.15 Beta 1 只能浏览和载入音色，不播放内嵌 DEMO 或其中的 CC1 调制轮曲线。另存的新文件会丢失原有 MIDI 和标签。请保留原件和 ZIP，把编辑结果另存为新文件，切勿覆盖原件。
 
@@ -248,8 +248,8 @@ The local [sync-build.sh](sync-build.sh) workflow expects VST2 artefacts. Review
 
 Use the matching tag and source archives for each platform. Keep the supplied modules and Bridge files together. Start with a blank project. Automated host tests do not establish compatibility with your DAW or audio interface.
 
-- [macOS source](https://github.com/Erraticer/errasynth/tree/v0.4.30-macos-beta.1) · [Build instructions](https://github.com/Erraticer/errasynth/blob/v0.4.30-macos-beta.1/docs/MACOS_BUILD.md) · [Previous Apple Silicon beta](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)
-- [Ubuntu source](https://github.com/Erraticer/errasynth/tree/v0.4.30-linux-pilot.1) · [Build instructions](https://github.com/Erraticer/errasynth/blob/v0.4.30-linux-pilot.1/docs/LINUX_FIRST.md) · [Previous Linux pilot](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)
+- [macOS source](https://github.com/Erraticer/errasynth/tree/v0.4.31-macos-beta.1) · [Build instructions](https://github.com/Erraticer/errasynth/blob/v0.4.31-macos-beta.1/docs/MACOS_BUILD.md) · [Previous Apple Silicon beta](https://github.com/Erraticer/errasynth/releases/tag/v0.4.15-macos-beta.1)
+- [Ubuntu source](https://github.com/Erraticer/errasynth/tree/v0.4.31-linux-pilot.1) · [Build instructions](https://github.com/Erraticer/errasynth/blob/v0.4.31-linux-pilot.1/docs/LINUX_FIRST.md) · [Previous Linux pilot](https://github.com/Erraticer/errasynth/releases/tag/v0.4.23-linux-pilot.1)
 
 ## Source and documentation
 

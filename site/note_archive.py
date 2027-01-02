@@ -35,7 +35,7 @@ def name_for(image):
 
 def windows_sources(version):
     # These releases ship the same compiler archive under their own release tag.
-    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29", "0.4.30") else version
+    kit = "0.4.24" if version in ("0.4.25", "0.4.26", "0.4.27", "0.4.28", "0.4.29", "0.4.30", "0.4.31") else version
     return [f"errasynth-source-{version}.tar.gz", f"errasynth-vital-source-{version}.tar.gz",
             f"ErraSynth-ModuleKit-Windows-source-{kit}.zip"]
 
@@ -92,9 +92,11 @@ def check_downloads(row, match, facts):
         if number >= (0, 4, 6):
             expected.append("SHA256SUMS.txt")
         # .27 originally had six assets. Its two ZIPs arrived after the release.
-        # From .28 to .30 the two Windows ZIPs and the independent library are required.
+        # From .28 onward the two Windows ZIPs and the independent library are
+        # required. The .27 ZIP pair is accepted only when its separate table
+        # is actually present because the original release shipped without it.
         bundled = tag in ("v0.4.28", "v0.4.29", "v0.4.30")
-        if bundled or number == (0, 4, 27) or (number > (0, 4, 30) and WINDOWS_SUMS in names):
+        if bundled or (number == (0, 4, 27) and WINDOWS_SUMS in names) or (number > (0, 4, 30) and WINDOWS_SUMS in names):
             expected += [f"ErraSynth{fx}_Windows_x64_{tag}_{build[:7]}.zip" for fx in ("", "_FX")]
             expected.append(WINDOWS_SUMS)
         if bundled or (number > (0, 4, 30) and SESSIONS_SUMS in names):

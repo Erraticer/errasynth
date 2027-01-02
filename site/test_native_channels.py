@@ -59,16 +59,21 @@ class NativeTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
         facts = self.facts = read_json(HERE, "facts.json")
-        facts["version"] = "0.4.30"
         facts["native_channels"] = {}
+        current_tags = {facts["release_tag"], facts["mac_prerelease"]["tag"],
+                        facts["linux_pilot"]["tag"]}
         rows = [row for row in read_json(HERE, "release-history.json")
-                if not row["prerelease"] or row["tag"] in native.OLDER]
+                if not row["prerelease"] or row["tag"] in native.OLDER
+                or row["tag"] in current_tags]
         jobs = [e for e in read_json(HERE, "platform-history.json")
-                if "tag" not in e or e["tag"] in native.OLDER]
+                if "tag" not in e or e["tag"] in native.OLDER
+                or e["tag"] in current_tags]
         day = max(rows[0]["date"], jobs[0]["date"])
         self.samples = []
         for i, label in enumerate(("macOS arm64 + x86_64", "Ubuntu 24.04 x86_64")):
-            row, checks = fixture(root, label, facts["version"], day, i + 1)
+            # Use a synthetic historical channel version so the real current
+            # .31 rows remain in the archive without colliding with fixtures.
+            row, checks = fixture(root, label, "0.4.30", day, i + 1)
             rows.insert(0, row)
             jobs[:0] = checks
             self.samples.append(row)

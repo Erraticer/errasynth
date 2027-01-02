@@ -11,7 +11,7 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth 快速入门 · 试听 Sessions 音色">
 <meta property="og:description" content="下载 Windows、macOS 和 Linux 共用的 Sessions 音色库。用屏幕琴键试听，在 Windows 版打开示范乐句，试用效果器和 Agent Bridge。">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.30-f6e6496-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.31-1001a1d-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/zh/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=routes30">
@@ -32,12 +32,12 @@
     <h2>导入音色库</h2>
     <div>
       <p>解压<a href="/zh/#sessions">独立音色库</a>，把内层的 <strong>ErraSynth Sessions</strong> 整个文件夹复制到 <strong>SETTINGS → CONTENT</strong> 所示目录下的 <strong>Presets</strong>。若已有同名文件，请先备份，只补缺少的音色。</p>
-      <p><strong>Windows 0.4.30</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>，可直接打开当前音色目录。复制后回到同一菜单，点 <strong>Refresh library</strong>。</p>
-      <p><strong>Linux 0.4.30</strong>　首次使用完整版，解压后运行 <code>./Start-with-Sessions.sh</code>。已有内容目录优先。VST3 可将 <strong>SETTINGS → CONTENT</strong> 指向解压后的 <code>Sessions</code>，再选 <strong>PRESETS → Options → Refresh library</strong>。</p>
+      <p><strong>Windows 0.4.31</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>，可直接打开当前音色目录。复制后回到同一菜单，点 <strong>Refresh library</strong>。</p>
+      <p><strong>Linux 0.4.31</strong>　首次使用完整版，解压后运行 <code>./Start-with-Sessions.sh</code>。已有内容目录优先。VST3 可将 <strong>SETTINGS → CONTENT</strong> 指向解压后的 <code>Sessions</code>，再选 <strong>PRESETS → Options → Refresh library</strong>。</p>
       <p>要保留当前内容目录，只将 <code>Sessions/Presets/ErraSynth Sessions</code> 中缺少的音色补到当前 <code>Presets/ErraSynth Sessions</code>，保留原有改动。已有整库可选仅程序包。</p>
-      <p><strong>macOS 0.4.30</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>。复制后选 <strong>Refresh library</strong>。</p>
+      <p><strong>macOS 0.4.31</strong>　在 <strong>PRESETS → Options</strong> 选 <strong>Open presets folder</strong>。复制后选 <strong>Refresh library</strong>。</p>
       <p><strong>旧版 Mac 0.4.15 Beta 1</strong>　在 Finder 按 ⇧⌘G，前往 <code>~/Documents/ErraSynth/Presets/</code>。复制后点 <strong>PRESETS → REFRESH</strong>。此版不播放内嵌 DEMO。另存会丢失示范 MIDI 和标签，请保留原件。</p>
-      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.30 为例。</p>
+      <p>搜索 <strong>Acrylic Racket</strong>，选中后按琴键试听。Mac 和 Linux 已核对文件格式和加载逻辑，尚未在真机上试听整库。以下操作以 Windows 0.4.31 为例。</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -86,14 +86,14 @@
       </details>
       <details id="agent-macos" open>
         <summary>macOS</summary>
-        <p><strong>0.4.30</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
+        <p><strong>0.4.31</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
         <p>只显示 MCP 或配置按钮不可用？检查 Python 3.10+ 和乐器的 AgentBridge 文件夹，再重开面板。显示「未监听」时，先保存工程再重开插件。</p>
         <p>两种芯片的乐器包均含 Bridge 1.15.2。请保留 <code>Contents/Resources/AgentBridge</code>。FX 可用已有的本机 MCP 连接。</p>
         <p><strong>Apple Silicon 0.4.15 Beta 1</strong>　应用包没有控制脚本。解压同版项目源码，在本机 MCP 客户端用 Python 3 启动 <code>tools/errasynth_mcp.py</code>。脚本的完整路径单独填为参数。</p>
       </details>
       <details id="agent-linux" open>
         <summary>Linux</summary>
-        <p><strong>0.4.30</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
+        <p><strong>0.4.31</strong>　看到 <strong>Python Bridge</strong> 后点 <strong>COPY PROMPT</strong>，让同机、同账户的助手执行提示中的只读命令，核对实例 ID、pluginKind 和版本。</p>
         <p>只显示 MCP 或配置按钮不可用？检查 Python 3.10+ 和乐器的 AgentBridge 文件夹，再重开面板。显示「未监听」时，先保存工程再重开插件。</p>
         <p>完整版和仅程序包都带 Bridge 1.15.2。请保留独立版的 <code>Standalone/AgentBridge</code> 或 VST3 内的 <code>Contents/Resources/AgentBridge</code>。</p>
         <p><strong>0.4.23 Pilot 1</strong>　已附 Python 3 脚本，需手动配置本地 MCP。</p>

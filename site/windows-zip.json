@@ -1,31 +1,31 @@
 {
-  "tag_name": "v0.4.30",
-  "html_url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.30",
+  "tag_name": "v0.4.31",
+  "html_url": "https://github.com/Erraticer/errasynth/releases/tag/v0.4.31",
   "draft": false,
   "prerelease": false,
-  "published_at": "2027-01-01T04:13:14Z",
+  "published_at": "2027-01-02T04:00:38Z",
   "assets": [
     {
-      "name": "ErraSynth_Windows_x64_v0.4.30_f6e6496.zip",
-      "size": 227468434,
-      "digest": "sha256:a8c66d7fa694930247e6dc02e26f9d4824614c6ddb8c5c33269c9a716538ee47",
+      "name": "ErraSynth_Windows_x64_v0.4.31_1001a1d.zip",
+      "size": 230502807,
+      "digest": "sha256:0a0f8e3b2b61e9c6ac57f0dba7725c3884ec4600c193ff363673f1c8b8257649",
       "state": "uploaded",
-      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_Windows_x64_v0.4.30_f6e6496.zip"
+      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth_Windows_x64_v0.4.31_1001a1d.zip"
     },
     {
-      "name": "ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip",
-      "size": 32799841,
-      "digest": "sha256:4b4e70bd4eab3e0bd1dcdc20f59ffb61839903bd8411b0977aa224e17957e664",
+      "name": "ErraSynth_FX_Windows_x64_v0.4.31_1001a1d.zip",
+      "size": 32831921,
+      "digest": "sha256:dc37e508b08a5b490ba46b849906304d5a1928a11042436d3baffc171d7e7c8d",
       "state": "uploaded",
-      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.30/ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip"
+      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.31/ErraSynth_FX_Windows_x64_v0.4.31_1001a1d.zip"
     },
     {
       "name": "SHA256SUMS-Windows-ZIP.txt",
       "size": 219,
-      "digest": "sha256:c51b001a56cf61244f98d3c421dc1b34d7c6b1e184283f9d396457861566855e",
+      "digest": "sha256:80a4c6842fe7870aa05bff7193821395a54cb4628708765628d91771b2ea4b5d",
       "state": "uploaded",
-      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.30/SHA256SUMS-Windows-ZIP.txt"
+      "browser_download_url": "https://github.com/Erraticer/errasynth/releases/download/v0.4.31/SHA256SUMS-Windows-ZIP.txt"
     }
   ],
-  "checksum_text": "4b4e70bd4eab3e0bd1dcdc20f59ffb61839903bd8411b0977aa224e17957e664  ErraSynth_FX_Windows_x64_v0.4.30_f6e6496.zip\na8c66d7fa694930247e6dc02e26f9d4824614c6ddb8c5c33269c9a716538ee47  ErraSynth_Windows_x64_v0.4.30_f6e6496.zip\n"
+  "checksum_text": "dc37e508b08a5b490ba46b849906304d5a1928a11042436d3baffc171d7e7c8d  ErraSynth_FX_Windows_x64_v0.4.31_1001a1d.zip\n0a0f8e3b2b61e9c6ac57f0dba7725c3884ec4600c193ff363673f1c8b8257649  ErraSynth_Windows_x64_v0.4.31_1001a1d.zip\n"
 }

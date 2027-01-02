@@ -158,8 +158,9 @@ def mac_release_values(facts, repo):
         raise ValueError("Expected a separate macOS prerelease tag")
     version, beta = match.groups()
     base = f"ErraSynth-{version}-macOS"
-    if (mac["name"] != f"{base}-arm64-beta.{beta}.zip"
-            or mac["source"] != f"{base}-source-beta.{beta}.tar.gz"
+    expected_beta = (f"{base}-arm64-beta.{beta}.zip", f"{base}-source-beta.{beta}.tar.gz")
+    expected_experiment = (f"{base}-arm64-experiment.zip", f"{base}-arm64-experiment-source.tar.gz")
+    if ((mac["name"], mac["source"]) not in (expected_beta, expected_experiment)
             or type(mac["bytes"]) is not int or mac["bytes"] <= 0
             or not re.fullmatch(r"[0-9a-f]{64}", mac["sha256"])):
         raise ValueError("Invalid macOS prerelease package, source, size or SHA-256")
@@ -515,8 +516,8 @@ def build(check_only, verify_downloads=None, verify_mac=None, verify_linux=None)
 
     # Show the one-click workflow only for a version that actually ships it.
     one_click = tuple(map(int, facts["version"].split("."))) >= (0, 4, 30)
-    if one_click and facts["version"] == "0.4.30" and facts.get("agent_bridge_version") != "1.15.2":
-        return die("Windows 0.4.30 requires the instrument's Agent Bridge 1.15.2")
+    if one_click and facts.get("agent_bridge_version") != "1.15.2":
+        return die(f"Windows {facts['version']} requires the instrument's Agent Bridge 1.15.2")
     action_zh = ("点 CHECK &amp; COPY（检查并复制），通过后把提示粘贴给助手。"
                  if one_click else "点 TEST CONNECTION 检查实例，再用 COPY PROMPT 复制提示。")
     action_en = ("choose CHECK &amp; COPY. Paste the prompt into your assistant after the check succeeds."

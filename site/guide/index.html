@@ -11,7 +11,7 @@
 <link rel="alternate" hreflang="x-default" href="https://errasynth.pages.dev/guide/">
 <meta property="og:title" content="ErraSynth quick start · Preview a Sessions preset">
 <meta property="og:description" content="Get the Sessions library for Windows, macOS and Linux. Play a preset on the on-screen keys and try DEMO playback, effects and Agent Bridge on Windows.">
-<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.30-f6e6496-r1">
+<meta property="og:image" content="https://errasynth.pages.dev/assets/og.png?v=0.4.31-1001a1d-r1">
 <meta property="og:url" content="https://errasynth.pages.dev/guide/">
 <link rel="icon" href="/assets/favicon.ico">
 <link rel="stylesheet" href="/assets/studio.css?v=routes30">
@@ -32,12 +32,12 @@
     <h2>Import the library</h2>
     <div>
       <p>Unzip the <a href="/#sessions">separate library</a>. Copy the inner <strong>ErraSynth Sessions</strong> folder into <strong>Presets</strong> under the location shown in <strong>SETTINGS → CONTENT</strong>. Back up any existing folder and copy only missing presets.</p>
-      <p><strong>Windows 0.4.30</strong> · In <strong>PRESETS → Options</strong>, choose <strong>Open presets folder</strong> to open the active folder. After copying, choose <strong>Refresh library</strong> from the same menu.</p>
-      <p><strong>Linux 0.4.30</strong> · For a fresh setup, extract the full package and run <code>./Start-with-Sessions.sh</code>. A saved content path takes priority. For VST3, set <strong>SETTINGS → CONTENT</strong> to the extracted <code>Sessions</code> folder, then choose <strong>PRESETS → Options → Refresh library</strong>.</p>
+      <p><strong>Windows 0.4.31</strong> · In <strong>PRESETS → Options</strong>, choose <strong>Open presets folder</strong> to open the active folder. After copying, choose <strong>Refresh library</strong> from the same menu.</p>
+      <p><strong>Linux 0.4.31</strong> · For a fresh setup, extract the full package and run <code>./Start-with-Sessions.sh</code>. A saved content path takes priority. For VST3, set <strong>SETTINGS → CONTENT</strong> to the extracted <code>Sessions</code> folder, then choose <strong>PRESETS → Options → Refresh library</strong>.</p>
       <p>To keep an existing content folder, copy only missing sounds from <code>Sessions/Presets/ErraSynth Sessions</code> to the current <code>Presets/ErraSynth Sessions</code>. This preserves your edits. If your library is complete, choose the app-only version.</p>
-      <p><strong>macOS 0.4.30</strong> · Choose <strong>PRESETS → Options → Open presets folder</strong>. After copying, choose <strong>Refresh library</strong>.</p>
+      <p><strong>macOS 0.4.31</strong> · Choose <strong>PRESETS → Options → Open presets folder</strong>. After copying, choose <strong>Refresh library</strong>.</p>
       <p><strong>Older Mac 0.4.15 Beta 1</strong> · In Finder press ⇧⌘G and go to <code>~/Documents/ErraSynth/Presets/</code>. After copying, click <strong>PRESETS → REFRESH</strong>. This version does not play embedded demos. Saving a preset drops demo MIDI and tags, so keep the original.</p>
-      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.30.</p>
+      <p>Search for <strong>Acrylic Racket</strong>, select it and play a note. Mac and Linux checks covered formats and loading code. The full library has not been auditioned on either platform. The steps below use Windows 0.4.31.</p>
     </div>
   </section>
   <section class="copy" id="demo-transport">
@@ -86,14 +86,14 @@
       </details>
       <details id="agent-macos" open>
         <summary>macOS</summary>
-        <p><strong>0.4.30</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
+        <p><strong>0.4.31</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
         <p>Only seeing MCP or a disabled config button? Check Python 3.10+ and the instrument’s AgentBridge folder, then reopen the panel. For “Not listening”, save your project and reopen the plug-in.</p>
         <p>The instrument includes Bridge 1.15.2 on both chips. Keep <code>Contents/Resources/AgentBridge</code> intact. FX can use an existing local MCP connection.</p>
         <p><strong>Apple Silicon 0.4.15 Beta 1</strong> · These apps omit the control scripts. Extract the matching project source. In your local MCP client run <code>tools/errasynth_mcp.py</code> with Python 3, passing the full script path as a separate argument.</p>
       </details>
       <details id="agent-linux" open>
         <summary>Linux</summary>
-        <p><strong>0.4.30</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
+        <p><strong>0.4.31</strong> · When the panel shows <strong>Python Bridge</strong>, choose <strong>COPY PROMPT</strong>. Ask the local assistant to run the read-only command and confirm the instance ID, pluginKind and version.</p>
         <p>Only seeing MCP or a disabled config button? Check Python 3.10+ and the instrument’s AgentBridge folder, then reopen the panel. For “Not listening”, save your project and reopen the plug-in.</p>
         <p>Both packages include Bridge 1.15.2. Keep <code>Standalone/AgentBridge</code> for the app or <code>Contents/Resources/AgentBridge</code> in the VST3 bundle.</p>
         <p><strong>0.4.23 Pilot 1</strong> · The included Python 3 scripts need manual local MCP configuration.</p>

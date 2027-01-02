@@ -1,83 +1,87 @@
 {
   "_comment": "站点上出现的每个数字都从这里来。build.py 会把它与 scripts/_acceptance.py 里实际生效的断言交叉核对 —— 对不上就构建失败。",
-
   "product": "ErraSynth",
-  "version": "0.4.30",
+  "version": "0.4.31",
   "platforms": "Windows 10 / 11 x64",
   "platforms_unavailable": "",
-  "formats": ["Standalone", "VST3"],
-  "sessions_tag": "v0.4.30",
-  "windows_sessions": {"retained": 420, "preview": 1196, "total": 1616},
-  "native_channels": {
-    "linux-x86_64": "v0.4.30-linux-pilot.1",
-    "macos-arm64": "v0.4.30-macos-beta.1",
-    "macos-x86_64": "v0.4.30-macos-beta.1"
+  "formats": [
+    "Standalone",
+    "VST3"
+  ],
+  "sessions_tag": "v0.4.31",
+  "windows_sessions": {
+    "retained": 420,
+    "preview": 1196,
+    "total": 1616
   },
-  "formats_macos": ["Standalone", "VST3", "AU"],
+  "native_channels": {
+    "linux-x86_64": "v0.4.31-linux-pilot.1",
+    "macos-arm64": "v0.4.31-macos-beta.1",
+    "macos-x86_64": "v0.4.31-macos-beta.1"
+  },
+  "formats_macos": [
+    "Standalone",
+    "VST3",
+    "AU"
+  ],
   "mac_prerelease": {
-    "tag": "v0.4.15-macos-beta.1",
-    "name": "ErraSynth-0.4.15-macOS-arm64-beta.1.zip",
-    "source": "ErraSynth-0.4.15-macOS-source-beta.1.tar.gz",
-    "bytes": 107084605,
-    "sha256": "02fb83b346fca6d3d010e099b3a7018f94407413763faaf8e3cdde38687d48b9"
+    "tag": "v0.4.31-macos-beta.1",
+    "name": "ErraSynth-0.4.31-macOS-arm64-experiment.zip",
+    "source": "ErraSynth-0.4.31-macOS-arm64-experiment-source.tar.gz",
+    "bytes": 111015912,
+    "sha256": "ab809c60844759491c4ad65a3edeb90dabefa430e36ff81bfac3ebafb4d955da",
+    "checksums": "SHA256SUMS",
+    "commit": "9c2010fffa145b96552123db7af3bb65aef265da"
   },
   "linux_pilot": {
-    "tag": "v0.4.23-linux-pilot.1",
-    "commit": "24093852b2d6fb8189a110cdb196af1d1257956f",
-    "name": "ErraSynth-0.4.23-Linux-x86_64-pilot-24093852b2.tar.gz",
-    "bytes": 44579514,
+    "tag": "v0.4.31-linux-pilot.1",
+    "commit": "99447772188e9276568a92e7198779870be4c841",
+    "name": "ErraSynth-0.4.31-Linux-x86_64-pilot-9944777218.tar.gz",
+    "bytes": 45114724,
     "wasmtime": "wasmtime-v49.0.1-src.tar.gz",
-    "sha256": "d547c8c7d4d7771e4490798ca03b155ccd15173d471f8e7dce9f101cce18c127"
+    "sha256": "b086d827b699a8501b0f167acce531478f32fd4bf71cbd2c948aa9172363f4d0"
   },
   "licence": "GPLv3",
-
   "site_url": "https://errasynth.pages.dev",
   "_site_url_comment": "站点对外的绝对地址。og:image / og:url 必须是绝对 URL —— 微信和 QQ 不解析相对路径，填错就是一张白卡。部署到别处或买了域名之后，改这一行，两页的分享卡同时跟着变。",
-
   "repo_url": "https://github.com/Erraticer/errasynth",
   "_repo_url_comment": "仓库自己，不是镜像：https://github.com/Erraticer/errasynth（裸 origin，不带尾斜杠）。为空 = 还没公开：Licence 块按「源码随安装包附带」表述，模板里的源码链接整条不渲染 —— 空值不会变成死链。填了之后 build.py 会自动把两个页面的这句话换成带链接的「源码在 GitHub 公开」。2026-12-13 21:05 主库转 public 之后从 errasynth-public 改到这里；那个镜像已于 2026-12-13 归档（archived；此前一直 private，从未对外）。**链接能不能打开取决于仓库可见性**，填值本身不保证 —— deploy 仍排在确认公开生效之后。",
-
   "release_state": "public",
   "_release_state_comment": "beta / source-open / public 三档，彼此独立，别合并：源码可见 ≠ 能公开下载（那由代码签名决定）≠ 允许被搜索引擎索引（那由 deploy.py --root 决定）。2026-12-13 白天进 source-open（公开仓 + tag v0.4.1 + 源码 Release，站点仍不出下载块）；当晚进 public —— 首页换成发布页、下载区直接指 GitHub Release 上的两个 exe、robots 改 Allow。**这一档的前提是三条同时成立**：仓库 public、Release 上有该版本的 exe、`installer_override` 与本文件 version 一致。公开安装包适用于 Windows x64，未签名。两份 SHA-256 分别对应发布清单中的合成器和 FX 文件。",
-
   "installer_override": {
-    "version": "0.4.30",
-    "commit": "f6e6496",
+    "version": "0.4.31",
+    "commit": "1001a1d",
     "fx": {
-      "name": "ErraSynth_FX_Setup_v0.4.30_f6e6496.exe",
+      "name": "ErraSynth_FX_Setup_v0.4.31_1001a1d.exe",
       "size": "24.5 MB",
-      "bytes": "25,718,607",
-      "sha256": "5a9c56e6f3ab39f1d49e5eed14dff24f302c6dc4a0a42d388a7dfc3509328f10"
+      "bytes": "25739523",
+      "sha256": "a4aafc99e1cf5c2bb26fbbbbb76bbf3bd6f5db39906a330f751da054576d0922"
     },
     "synth": {
-      "name": "ErraSynth_Setup_v0.4.30_f6e6496.exe",
+      "name": "ErraSynth_Setup_v0.4.31_1001a1d.exe",
       "size": "88.4 MB",
-      "bytes": "92,646,792",
-      "sha256": "8fd51495cdeb7347d12925ac254b5e6a51c978a696071e3af4ad0944ba10f7e2"
+      "bytes": "92723562",
+      "sha256": "e31a870d0875e25ed60cf2a076f3bcfbdd75af2ac802f9c5e3e066a196b3e795"
     }
   },
-
-  "release_tag": "v0.4.30",
-  "release_date": "2027-01-01",
+  "release_tag": "v0.4.31",
+  "release_date": "2027-01-02",
   "agent_bridge_version": "1.15.2",
   "source_assets": [
-    "errasynth-source-0.4.30.tar.gz",
-    "errasynth-vital-source-0.4.30.tar.gz",
+    "errasynth-source-0.4.31.tar.gz",
+    "errasynth-vital-source-0.4.31.tar.gz",
     "ErraSynth-ModuleKit-Windows-source-0.4.24.zip"
   ],
-  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。0.4.25 至 0.4.30 沿用 ModuleKit 0.4.24 的文件名，下载时使用各自的发布标签。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
-
+  "_release_tag_comment": "release_tag 必须匹配 Windows 正式版本。source_assets 按顺序列出同一正式版的项目源码、Vital 引擎源码和 Windows ModuleKit 源码 ZIP。三个文件与两个安装器都要按 SHA256SUMS.txt 校验。0.4.25 至 0.4.31 沿用 ModuleKit 0.4.24 的文件名，下载时使用各自的发布标签。完整 Wasmtime 源码复用 Linux 实验版的同名归档，单独链接。",
   "download_mirrors": [
     "https://hk.gh-proxy.com/"
   ],
   "_download_mirrors_comment": "下载区和独立预设库共用第一个 HTTPS 中转前缀。自动模式只在官网同域返回 CN 时使用中转，其他情况直连 GitHub。手动选择优先，与显示语言无关。清空数组可停用中转。",
-
   "beta": {
     "_comment": "官网使用此 QQ 群收集反馈。Mac 实验版从独立的 GitHub Pre-release 下载。",
     "channel": "QQ",
     "group": "1098376974"
   },
-
   "controls": {
     "_comment": "runtime/engine_params 是运行期真值（=_acceptance.py 的 WANT_*）。engine_base 是引擎本体基数，另有 module_slots 个用户模块槽与 extra_controls 个零散控制；三者相加才是真值。把零散控制折进 base 会让「引擎自己多了一堆参数」和「多了一个功能自己的控制」看起来一样，所以分开记。",
     "runtime": 855,
